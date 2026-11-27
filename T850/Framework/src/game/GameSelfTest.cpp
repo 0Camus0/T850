@@ -1836,6 +1836,24 @@ void TestShaderFlowConfiguration() {
   Config unknownConfig;
   Require(!config::LoadRuntimeConfig(unknownConfigPath, unknownConfig),
     "runtime config with an unknown field was accepted");
+  // Every launcher writes its state file and passes it straight to --config: the Windows
+  // launcher (scripts/Launcher.ps1, BOM + launcher metadata), the Linux launcher
+  // (steamdeck/T850DeckLauncher.py) and the packaged steamdeck/T850.sh entry.
+  const auto launcherConfigPath = files.Add("_launcher_config.json");
+  {
+    std::ofstream stream(launcherConfigPath, std::ios::binary);
+    stream << "\xEF\xBB\xBF"
+              R"({"api":"vulkan","targetPlatform":"linux","architecture":"x64",)"
+              R"("configuration":"Release","androidDeviceSerial":"","webBrowser":"",)"
+              R"("display":{"scene":8,"width":1280,"height":800,"fullscreen":false},)"
+              R"("devTools":{"logLevel":"info"}})";
+  }
+  Config launcherConfig;
+  Require(config::LoadRuntimeConfig(launcherConfigPath, launcherConfig),
+    "launcher config file was rejected (launcher metadata or UTF-8 BOM)");
+  Require(launcherConfig.startScene == 8 && launcherConfig.width == 1280 &&
+      launcherConfig.api == "vulkan",
+    "launcher config values were not applied");
   Config invalidRecoveryBudget;
   invalidRecoveryBudget.webgpuDeviceRecoveryAttempts = 0;
   bool rejectedRecoveryBudget = false;

@@ -24,6 +24,8 @@ DayScene starts from a fresh `Config` object every process. The effective order 
 
 Unknown JSON keys are rejected with a source-position diagnostic. Use documented field names and treat a failed config load as an authoring error.
 
+Launcher state files are valid configs. The launchers (`scripts/Launcher.ps1`, `steamdeck/T850DeckLauncher.py`, and the packaged `steamdeck/T850.sh`) write `targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial` and `webBrowser` beside the runtime settings and pass the same file to `--config`; those five keys are parsed and ignored because they describe how the launcher picked the executable. A UTF-8 BOM, which PowerShell `Out-File` adds to `config.json`, is skipped before parsing. Every other unknown key still fails the load.
+
 ## Hardcoded Defaults
 
 | Field | Default |

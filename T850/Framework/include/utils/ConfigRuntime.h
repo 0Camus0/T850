@@ -133,6 +133,16 @@ struct RuntimeConfigJson {
   std::optional<std::string> sceneProfile;
   std::optional<std::string> postProcessMode;
 
+  // Launcher metadata. scripts/Launcher.ps1, steamdeck/T850DeckLauncher.py and the packaged
+  // steamdeck/T850.sh entry write these beside the runtime settings and hand the same file to
+  // --config, so the runtime must accept them; nothing here changes the running configuration.
+  // They stay declared as named fields so unknown-key rejection still catches real typos.
+  std::optional<std::string> targetPlatform;
+  std::optional<std::string> architecture;
+  std::optional<std::string> configuration;
+  std::optional<std::string> androidDeviceSerial;
+  std::optional<std::string> webBrowser;
+
   std::optional<DisplayJson> display;
   std::optional<ReplaySnapshotJson> replaySnapshot;
   std::optional<DumpJson> dump;

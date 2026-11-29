@@ -359,6 +359,13 @@ bool LoadRuntimeConfig(const std::filesystem::path& path, Config& cfg) {
   }
 
   RuntimeConfigJson json;
+  // PowerShell saves config.json with a UTF-8 BOM, which glaze rejects at the first byte.
+  if (content.size() >= 3 &&
+      static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB &&
+      static_cast<unsigned char>(content[2]) == 0xBF) {
+    content.erase(0, 3);
+  }
   auto err = glz::read<glz::opts{.error_on_unknown_keys = true}>(json, content);
   if (err) {
     std::cerr << "[config] Invalid JSON in '" << path.string() << "': "

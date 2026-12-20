@@ -9,7 +9,7 @@ the current implementation.
 [![Build](https://github.com/0Camus0/T850/actions/workflows/build.yml/badge.svg)](https://github.com/0Camus0/T850/actions/workflows/build.yml)
 &nbsp;&nbsp;![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Browser%20%7C%20Android%20%7C%20Steam%20Deck-blue)
 &nbsp;&nbsp;![APIs](https://img.shields.io/badge/APIs-D3D11%20%7C%20D3D12%20%7C%20Vulkan%20%7C%20OpenGL%20%7C%20WebGPU-green)
-&nbsp;&nbsp;![License](https://img.shields.io/badge/license-MIT-yellow)
+&nbsp;&nbsp;[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-yellow)](LICENSE)
 
 **A C++23 rendering/game engine with five native Windows graphics backends, a cloud-backed Emscripten/WebGPU release, JSON render graphs, glTF/PBR, animation, Jolt physics, Recast/Detour navigation, gameplay simulation, and a built-in scene editor.**
 
@@ -348,5 +348,6 @@ Start with [Documentation index](documentation/README.md) and [Current status](d
 
 ## License
 
-T850 is licensed under the [MIT License](LICENSE). Third-party dependencies retain
-their own licenses and notices.
+T850 is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+Third-party components retain their own licenses and notices. Copies previously
+released under the MIT License remain licensed under those terms.

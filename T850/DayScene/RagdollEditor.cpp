@@ -2422,8 +2422,9 @@ void RagdollEditor::UpdateCameraProjectionForRenderViewport() {
 }
 
 void RagdollEditor::InitVars() {
-
-
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  m_externalMesh = t850::PrimitiveInst{};
 
   // Free camera
   Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 0.1f, 5000.0f);
@@ -3963,6 +3964,9 @@ void RagdollEditor::DestroyAssets() {
     m_renderContainer.Destroy(pFramework->pVideoDriver);
   }
   PrimitiveMgr.DestroyPrimitives();
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  m_externalMesh = t850::PrimitiveInst{};
 }
 
 void RagdollEditor::OnUpdate(float _DtSecs) {

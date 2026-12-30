@@ -142,7 +142,8 @@ class DayScene : public t850::SceneBase
   void ApplyBenchmarkMatrixRun(std::size_t runIndex, bool recreateRenderer);
   void ResetBenchmarkSameApiRun();
   void RebindRenderGraphOutputs();
-  void ResetSceneStateForBenchmarkRun();
+  bool ResetSceneStateForBenchmarkRun();
+  void ClearPrimitiveInstances();
   void FinishBenchmarkRun(float durationSecs);
   void WriteBenchmarkMatrixReport() const;
   void DrawBenchmarkMatrixGui(t850::DevGuiContext& gui);
@@ -197,7 +198,7 @@ class DayScene : public t850::SceneBase
     std::string finalFramePath;
   };
 
-  float DtSecs;
+  float DtSecs = 0.0f;
   t850::PrimitiveManager PrimitiveMgr;
   t850::PrimitiveInst	Cubes[10];
   t850::PrimitiveInst	Triangles[10];
@@ -209,13 +210,14 @@ class DayScene : public t850::SceneBase
   t850::SceneSetup  m_sceneSetup;
   t850::RenderGraph  m_renderGraph;
   t850::FrameDumper  m_dumper;
+  bool m_sceneAssetsReady = false;
   bool m_sceneProfileReady = false;
   bool m_sceneProfileDirty = false;
   int m_selectedProfileTargetIndex = 0;
   t850::SandboxProfileDesc m_sceneProfileBaselineState;
   t850::SandboxProfileDesc m_sceneProfileSavedState;
 
-  Camera			*ActiveCam;
+  Camera			*ActiveCam = nullptr;
 
   XVECTOR3		Position;
   XVECTOR3		Orientation;
@@ -277,7 +279,7 @@ class DayScene : public t850::SceneBase
   int       m_currentCubemapIndex = 0;
   std::string m_pendingCubemap; // deferred load for D3D12 safety
 
-  t850::SplineWireframe* splineWire;
+  t850::SplineWireframe* splineWire = nullptr;
   t850::PrimitiveInst splineInst;
   t850::WireframeSphere m_wireframeSphere;
   t850::WireframeArrow m_wireframeArrow;

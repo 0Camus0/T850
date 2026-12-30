@@ -499,11 +499,11 @@ void App::CreateAssets() {
     t850::LoadingProgress::ScopedStep sceneStep("Loading scene", "Creating scene assets", 35.0f);
     m_actualScene->CreateAssets();
   }
-  {
+  if (t850::T8Device) {
     t850::LoadingProgress::ScopedStep fontStep("Loading font", "Fonts/Martius-LV9L4.ttf", 4.0f);
     m_textRender.LoadFromFile(36,"Fonts/Martius-LV9L4.ttf",512.0f);
   }
-  {
+  if (t850::T8Device) {
     t850::LoadingProgress::ScopedStep primitiveStep("Preparing primitives", "Runtime draw helpers", 6.0f);
     PrimitiveMgr.SetEngineContext(&t850::GetEngineContext());
     PrimitiveMgr.Init();

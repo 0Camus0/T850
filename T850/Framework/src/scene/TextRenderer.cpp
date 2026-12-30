@@ -22,6 +22,10 @@ namespace t850 {
   extern DeviceContext*     T8DeviceContext;
   void TextRenderer::LoadFromFile(float fontSize, std::string path, float textureSize)
   {
+    // Release any previous (partial or full) state first: a failed reload
+    // must not leave stale buffers, and Destroy() is safe when nothing was
+    // created yet.
+    Destroy();
     m_fontSize = fontSize;
     m_textureSize = (int)textureSize;
     m_fontPath = path;
@@ -63,6 +67,10 @@ namespace t850 {
       }
     }
 
+    if (!T8Device) {
+      T8_LOG_ERROR("[TextRenderer] T8Device is null; skipping font atlas and buffers");
+      return; // m_quad/m_CB/m_batch* stay null (Destroy() is safe); callers check ftex
+    }
     ftex = T8Device->CreateTextureFromMemory(temp_bitmap.data(), m_textureSize, m_textureSize, 1, path);
     if (ftex) {
       ftex->params = TextBasicParams::CLAMP_TO_EDGE;
@@ -153,6 +161,7 @@ namespace t850 {
   }
   void TextRenderer::Draw(float x, float y,const XVECTOR3& color, std::string text)
   {
+    if (!m_shader || !m_CB || !ftex || !m_quad.m_VB || !m_quad.m_IB || !T8DeviceContext) return;
     T8_DRAW_WORK("render.overlay.text");
     g_pBaseDriver->SetBlendState(BaseDriver::BlendStates::ALPHA_BLEND);
     g_pBaseDriver->SetDepthStencilState(BaseDriver::DepthStencilStates::READ);
@@ -210,6 +219,9 @@ namespace t850 {
   }
 
   float TextRenderer::MeasurePixel(const std::string& text, int screenW, int screenH) {
+    // ftex is only set after the glyph atlas has been baked, so this also
+    // covers a LoadFromFile() that failed before baking.
+    if (m_textureSize <= 0 || !ftex) return 0.0f;
     // Simulate stbtt_GetBakedQuad advances without drawing.
     // The advance is in texture-space pixels, convert to screen pixels.
     float texX = 0.0f;
@@ -242,6 +254,8 @@ namespace t850 {
   float TextRenderer::DrawPixelScaled(float px, float py, float scaleX, float scaleY,
                                        int screenW, int screenH,
                                        const XVECTOR3& color, const std::string& text) {
+    if (!m_shader || !m_CB || !ftex || !m_quad.m_VB || !m_quad.m_IB || !T8DeviceContext || m_textureSize <= 0)
+      return 0.0f;
     T8_DRAW_WORK("render.overlay.text");
     g_pBaseDriver->SetBlendState(BaseDriver::BlendStates::ALPHA_BLEND);
     g_pBaseDriver->SetDepthStencilState(BaseDriver::DepthStencilStates::READ);
@@ -298,6 +312,7 @@ namespace t850 {
   }
 
   void TextRenderer::BeginBatch() {
+    if (!m_shader || !ftex || !m_batchVB || !m_batchIB || !T8DeviceContext) return;
     T8_LOG_TRACE("[TextRenderer] BeginBatch");
     m_batchActive = true;
     g_pBaseDriver->SetBlendState(BaseDriver::BlendStates::ALPHA_BLEND);
@@ -327,6 +342,8 @@ namespace t850 {
   float TextRenderer::DrawPixelScaledBatched(float px, float py, float scaleX, float scaleY,
                                               int screenW, int screenH,
                                               const XVECTOR3& color, const std::string& text) {
+    if (!m_CB || !m_batchVB || !m_batchIB || !T8DeviceContext || m_textureSize <= 0)
+      return 0.0f;
     // Update color CB (small — just 12 bytes)
     m_CB->UpdateFromBuffer(*T8DeviceContext, &color.x);
     m_CB->Set(*T8DeviceContext);
@@ -416,16 +433,28 @@ namespace t850 {
     }
 
     if (ftex) ftex->release();
+    if (!T8Device) {
+      ftex = nullptr;
+      return;
+    }
     ftex = T8Device->CreateTextureFromMemory(temp_bitmap.data(), m_textureSize, m_textureSize, 1, m_fontPath);
     printf("[TextRenderer] Rebaked font at size %.1f\n", newFontSize);
   }
 
   void TextRenderer::Destroy()
   {
+    // Idempotent: safe when LoadFromFile() never ran, failed before the
+    // quad/shader/CB existed, or Destroy() already ran. Every member is
+    // nullptr-initialized in the header, so the checks below never read
+    // indeterminate state (the old Scene 4 SIGSEGV at 0x0).
+    m_batchActive = false;
     m_quad.Destroy();
     if (m_CB) { m_CB->release(); m_CB = nullptr; }
     if (m_batchVB) { m_batchVB->release(); m_batchVB = nullptr; }
     if (m_batchIB) { m_batchIB->release(); m_batchIB = nullptr; }
     if (ftex) { ftex->release(); ftex = nullptr; }
+    // m_shader is a borrowed pointer into BaseDriver::m_shaders (see
+    // GetShaderIdx); the driver owns it, so only clear the borrow.
+    m_shader = nullptr;
   }
 }

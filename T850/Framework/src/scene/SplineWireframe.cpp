@@ -86,8 +86,9 @@ void SplineWireframe::Transform(float * t)
 }
 void SplineWireframe::Draw(float * t, float * vp)
 {
-
+  if (!s || !IB || !VB || !CB || !T8DeviceContext || !pScProp) return;
   Camera *pActualCamera = pScProp->GetPrimaryCamera();
+  if (!pActualCamera) return;
   constantBuff.WVP = pActualCamera->VP;
   MeshDrawStateTracker& tracker = MeshDrawStateTracker::Get();
   tracker.BindIndexedGeometry(*T8DeviceContext,
@@ -105,8 +106,13 @@ void SplineWireframe::Draw(float * t, float * vp)
 }
 void SplineWireframe::Destroy()
 {
+  // Idempotent: pointers are nullptr-initialized and cleared here.
   if (VB) { VB->release(); VB = nullptr; }
   if (IB) { IB->release(); IB = nullptr; }
   if (CB) { CB->release(); CB = nullptr; }
+  s = nullptr;
+  shaderID = -1;
+  vertices.clear();
+  indices.clear();
 }
 }

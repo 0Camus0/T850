@@ -68,10 +68,10 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
   desc.videoMode = t850::VideoMode::WINDOWED;
   desc.title     = host.title.c_str();
 
-  // Minimal CLI: --api {d3d12|d3d11|vulkan|gl}, --width N, --height N,
+  // Minimal CLI: --api {d3d12|d3d11|vulkan|gl|metal (Apple only)}, --width N, --height N,
   // --logFile PATH, --logLevel {error|info|debug|verbose|trace|0..4}, --mesh PATH,
   // --dump-frame N.
-  // Default API is D3D12.
+  // Default API is D3D12 (Metal on Apple).
   int   logLevel = 3;
   std::string logFile;
   std::string meshPath;
@@ -89,7 +89,11 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
       else if (v == "d3d11" || v == "D3D11" || v == "dx11")   desc.api = t850::GraphicsApi::D3D11;
       else if (v == "vulkan" || v == "Vulkan" || v == "vk")   desc.api = t850::GraphicsApi::VULKAN;
       else if (v == "gl" || v == "GL" || v == "opengl")       desc.api = t850::GraphicsApi::OPENGL;
+#if defined(OS_MAC)
+      // Metal exists only on Apple hosts; elsewhere --api metal is ignored
+      // so the default (D3D12) survives instead of the Windows factory throw.
       else if (v == "metal" || v == "Metal")                  desc.api = t850::GraphicsApi::METAL;
+#endif
     }
     else if (a == "--width"  && i + 1 < argc) desc.width  = std::stoi(argv[++i]);
     else if (a == "--height" && i + 1 < argc) desc.height = std::stoi(argv[++i]);

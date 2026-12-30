@@ -1112,9 +1112,9 @@ bool RenderGraph::CreateRenderTargets(BaseDriver* driver, const SceneProps& prop
     const int handle = allocation.formats.empty()
       ? driver->CreateRT(rt.color_count, allocation.color, allocation.depth, w, h, generateMips, allocation.storage)
       : driver->CreateRT(rt.color_count, allocation.formats, allocation.depth, w, h, generateMips, allocation.storage);
-    if (handle < 0) {
-      T8_LOG_ERROR("[RenderGraph][AllocationFailed] pass='%s' target='%s' backend=%s",
-                   targetPass(rt.name).c_str(), rt.name.c_str(), driver->ApiTag());
+    if (handle < 0 || handle >= static_cast<int>(driver->RTs.size()) || !driver->RTs[handle]) {
+      T8_LOG_ERROR("[RenderGraph][AllocationFailed] pass='%s' target='%s' backend=%s handle=%d",
+                   targetPass(rt.name).c_str(), rt.name.c_str(), driver->ApiTag(), handle);
       DestroyRenderTargets(driver);
       return false;
     }
@@ -1709,6 +1709,7 @@ void RenderGraph::Execute(
   int finalOutputRT,
   CustomDrawCallback customDraw)
 {
+  if (!driver) return;
   if (m_initializedTargetsPending) {
     for (const RTDesc& target : m_effectiveDesc.render_targets) {
       if (!target.initialized) continue;
@@ -1780,6 +1781,11 @@ void RenderGraph::ExecutePass(
   const CustomDrawCallback& customDraw)
 {
   const auto& pass = *node.desc;
+  const auto rtAt = [&](int handle) -> BaseRT* {
+    if (!driver || handle < 0 || handle >= static_cast<int>(driver->RTs.size()))
+      return nullptr;
+    return driver->RTs[handle];
+  };
   T8_LOG_TRACE("[RenderGraph] Begin pass='%s' target=%d finalOutput=%d push=%d pop=%d execution=%s currentRT=%d",
                pass.name.c_str(), node.rt_handle, finalOutputRT, pass.push ? 1 : 0,
                pass.pop ? 1 : 0, pass.execution.c_str(), driver ? driver->CurrentRT : -1);
@@ -1894,12 +1900,13 @@ void RenderGraph::ExecutePass(
   }
 
   // Cubemap loop pass
-  if (pass.cube_faces > 0 && node.rt_handle >= 0) {
+  BaseRT* cubeRT = rtAt(node.rt_handle);
+  if (pass.cube_faces > 0 && cubeRT) {
     driver->PushRT(node.rt_handle);
 
     // Clear all faces first
     for (int face = 0; face < pass.cube_faces; face++) {
-      driver->RTs[node.rt_handle]->ChangeCubeDepthTexture(face);
+      cubeRT->ChangeCubeDepthTexture(face);
       driver->Clear();
     }
 
@@ -1908,7 +1915,7 @@ void RenderGraph::ExecutePass(
       if (pass.per_face_camera == "omni" && omniCams) {
         props.SetPrimaryCamera(&omniCams[face]);
       }
-      driver->RTs[node.rt_handle]->ChangeCubeDepthTexture(face);
+      cubeRT->ChangeCubeDepthTexture(face);
 
       // Phase C step 3: open a pass-scoped state tracker so the
       // per-RenderMesh state (IBL textures, EnvMap, IB pool, shader)
@@ -1966,18 +1973,19 @@ void RenderGraph::ExecutePass(
                           (float)pass.viewport[2], (float)pass.viewport[3]);
       driver->SetScissorRect(pass.viewport[0], pass.viewport[1],
                              pass.viewport[2], pass.viewport[3]);
-    } else if (node.rt_handle >= 0) {
+    } else if (BaseRT* target = rtAt(node.rt_handle)) {
       // Reset to the full target viewport for non-tile passes.
-      const int tw = driver->RTs[node.rt_handle]->w;
-      const int th = driver->RTs[node.rt_handle]->h;
+      const int tw = target->w;
+      const int th = target->h;
       driver->SetViewport(0.0f, 0.0f, (float)tw, (float)th);
       driver->SetScissorRect(0, 0, tw, th);
-    } else if (finalOutputPass && finalOutputRT >= 0) {
-      const int tw = driver->RTs[finalOutputRT]->w;
-      const int th = driver->RTs[finalOutputRT]->h;
+    } else if (finalOutputPass && finalOutputRT >= 0 && rtAt(finalOutputRT)) {
+      BaseRT* target = rtAt(finalOutputRT);
+      const int tw = target->w;
+      const int th = target->h;
       driver->SetViewport(0.0f, 0.0f, (float)tw, (float)th);
       driver->SetScissorRect(0, 0, tw, th);
-    } else if (node.rt_handle < 0) {
+    } else {
       // Default-output passes must not inherit a viewport from the previous RT.
       driver->SetViewport(0.0f, 0.0f, (float)driver->width, (float)driver->height);
       driver->SetScissorRect(0, 0, driver->width, driver->height);

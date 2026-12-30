@@ -2366,16 +2366,23 @@ namespace {
                                      const std::vector<XMATRIX44>& animationShaderMatrices,
                                      const std::vector<XMATRIX44>& physicsShaderMatrices) {
     std::error_code ec;
-    std::filesystem::create_directories("Logs", ec);
+#if defined(OS_IOS)
+    // iOS: relative writes go under the writable Application Support cache directory.
+    const std::filesystem::path logDir =
+        t850::ResourceLocator::Instance().ResolveCachePath("Logs");
+#else
+    const std::filesystem::path logDir = std::filesystem::path("Logs");
+#endif
+    std::filesystem::create_directories(logDir, ec);
     if (ec) {
       T8_LOG_ERROR("[SceneTemplate] Failed to create Logs directory for ragdoll matrix dump");
       return false;
     }
 
     const xF::xSkeleton* skeleton = skinned.GetAnimController().GetAnimSkeleton();
-    const std::filesystem::path shaderPath = std::filesystem::path("Logs") / "ragdoll_f5_shader_compare.csv";
-    const std::filesystem::path combinedPath = std::filesystem::path("Logs") / "ragdoll_f5_combined_overrides.csv";
-    const std::filesystem::path bodyPath = std::filesystem::path("Logs") / "ragdoll_f5_physics_bodies.csv";
+    const std::filesystem::path shaderPath = logDir / "ragdoll_f5_shader_compare.csv";
+    const std::filesystem::path combinedPath = logDir / "ragdoll_f5_combined_overrides.csv";
+    const std::filesystem::path bodyPath = logDir / "ragdoll_f5_physics_bodies.csv";
 
     std::ofstream shaderFile(shaderPath, std::ios::out | std::ios::trunc);
     if (!shaderFile.is_open()) {
@@ -2879,7 +2886,11 @@ void SceneTemplate::ResizeRenderTargets(int width, int height, int finalOutputRT
     return;
   }
   m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height)) {
+    T8_LOG_ERROR("[SceneTemplate] Failed to recreate render graph targets at %dx%d", width, height);
+    // Still refresh the handles below so stale handles resolve to -1
+    // instead of pointing at the destroyed targets.
+  }
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
       GBufferPass,
@@ -2923,8 +2934,12 @@ void SceneTemplate::UpdateCameraProjectionForRenderViewport() {
 }
 
 void SceneTemplate::InitVars() {
-
-
+  // Drop bindings to primitives freed by the previous DestroyAssets() before
+  // anything can touch them again (CreateAssets() applies startup profiles
+  // via GetRuntimeMeshCount()/GetSkinnedMeshForIndex()).
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  m_assetsCreated = false;
 
   // Free camera
   Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 0.1f, 5000.0f);
@@ -3375,6 +3390,7 @@ bool SceneTemplate::UpdateSceneSplinePlayback(float deltaSeconds) {
 }
 
 int SceneTemplate::GetRuntimeMeshCount() const {
+  if (Meshes.empty()) return 0;
   return (std::max)(m_meshCount, Meshes[0].pBase ? 1 : 0);
 }
 
@@ -5343,6 +5359,7 @@ void SceneTemplate::UpdateNavTestAgents(float dtSecs) {
 }
 
 void SceneTemplate::CreateAssets() {
+  m_assetsCreated = false;
   if (!m_sceneDocument || !m_sceneDocumentError.empty()) {
     T8_LOG_ERROR("[SceneTemplate] %s", m_sceneDocumentError.c_str());
     return;
@@ -5393,6 +5410,11 @@ void SceneTemplate::CreateAssets() {
     if (baseProfile) ApplySandboxProfileState(*baseProfile);
     if (runtimeProfile && runtimeProfile != baseProfile) ApplySandboxProfileState(*runtimeProfile);
   };
+  // Before m_renderGraph.Load()/CreateRenderTargets() so profile
+  // shadow_map_resolution/god_rays_resolution size the initial RTs (HEAD
+  // order). Safe w.r.t. freed primitives: InitVars()/DestroyAssets() null
+  // every Meshes[]/Quads[] pBase, so GetRuntimeMeshCount()/
+  // GetSkinnedMeshForIndex() see null (as on first load) until binding.
   applyStartupProfilesForRenderTargets();
 
   if (!m_renderGraph.Load(renderGraphPath)) {
@@ -5403,10 +5425,12 @@ void SceneTemplate::CreateAssets() {
   if (renderGraphPath == "Scenes/SceneTemplate_RenderGraph.json") {
     m_renderGraph.DisablePass("Light Add");
   }
-  if (m_renderWidth > 0 && m_renderHeight > 0) {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight);
-  } else {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  const bool renderTargetsCreated = (m_renderWidth > 0 && m_renderHeight > 0)
+      ? m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight)
+      : m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!renderTargetsCreated) {
+    T8_LOG_ERROR("[SceneTemplate] Failed to create render graph targets");
+    return;
   }
   const bool dofOn = SceneProp.ToogleDOF != 0;
   m_renderGraph.SetPassEnabled("CoC", dofOn);
@@ -5527,6 +5551,7 @@ void SceneTemplate::CreateAssets() {
   m_lightArrowVB = t850::LineRenderer::CreatePositionVB(arrowVerts, 10, BufferUsage::DINAMIC);
   m_lightArrowIB = t850::LineRenderer::CreateIndexBuffer16(arrowIndices, 10);
   m_lightArrowIndexCount = 10;
+  m_assetsCreated = true;
 
   if (false &&
       ActiveSceneFilePath().empty() &&
@@ -5626,6 +5651,7 @@ void SceneTemplate::ResetViewInput() {
 }
 
 void SceneTemplate::DestroyAssets() {
+  m_assetsCreated = false;
   m_gameLogic.Shutdown();
   SceneProp.SSAOKernel.Destroy();
   bool hasPhysicsLinks = m_floorBody.IsValid();
@@ -5727,6 +5753,10 @@ void SceneTemplate::DestroyAssets() {
   m_navMesh.Clear();
   m_navMeshBuildAttempted = false;
   PrimitiveMgr.DestroyPrimitives();
+  // DestroyPrimitives() freed every PrimitiveBase; drop the bindings so a
+  // reload/quit never dereferences freed meshes or quads.
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
   if (pFramework && pFramework->pVideoDriver) {
     m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   }
@@ -5744,6 +5774,8 @@ void SceneTemplate::OnUpdate(float _DtSecs) {
   T8_TELEMETRY_SCOPE("sandbox.update");
   DtSecs = _DtSecs;
   SceneProp.FrameDeltaSec = DtSecs;
+  if (!m_assetsCreated)
+    return; // CreateAssets() returned early (no scene file / load failure)
 
   // Apply deferred cubemap change BEFORE any rendering begins.
   // D3D12 texture upload submits a temp command list + fence wait, which
@@ -5886,8 +5918,14 @@ void SceneTemplate::OnUpdate(float _DtSecs) {
     T8_TELEMETRY_SCOPE("sandbox.update.dump_matrices");
     static int s_matDumpFrame = 0;
     static std::ofstream s_matFile;
+#if defined(OS_IOS)
+    const std::string matrixDumpPath =
+        t850::ResourceLocator::Instance().ResolveCachePath("matrix_dump.csv").string();
+#else
+    const std::string matrixDumpPath = "matrix_dump.csv";
+#endif
     if (s_matDumpFrame == 0) {
-      s_matFile.open("matrix_dump.csv", std::ios::out | std::ios::trunc);
+      s_matFile.open(matrixDumpPath, std::ios::out | std::ios::trunc);
       s_matFile << "frame,";
       s_matFile << "cam_eye_x,cam_eye_y,cam_eye_z,";
       s_matFile << "cam_pitch,cam_roll,cam_yaw,";
@@ -5933,7 +5971,7 @@ void SceneTemplate::OnUpdate(float _DtSecs) {
     s_matDumpFrame++;
     if (s_matDumpFrame >= g_config.dumpMatricesFrames) {
       s_matFile.close();
-      T8_LOG_INFO("[dumpMatrices] Wrote %d frames to matrix_dump.csv", s_matDumpFrame);
+      T8_LOG_INFO("[dumpMatrices] Wrote %d frames to %s", s_matDumpFrame, matrixDumpPath.c_str());
       exit(0);
     }
   }
@@ -15147,6 +15185,21 @@ void SceneTemplate::SaveSandboxProfile() {
 void SceneTemplate::OnDraw() {
   T8_TELEMETRY_SCOPE("sandbox.draw");
   SceneProp.ShowCullingDebug = m_showCullStats;
+  if (!m_assetsCreated) {
+    // No render graph / render targets were created (e.g. --scene 4 with no
+    // --sceneFile). Still run the FrameDumper so --dump-frame N dumps the
+    // blank backbuffer and exits: ShouldDump() must tick every frame for
+    // its counter to reach the requested frame, and ShouldExit() is only
+    // set by DumpFrame(). No RT handles exist yet, so pass an empty list.
+    const bool wantDump = m_dumper.ShouldDump(DtSecs);
+    if (wantDump && pFramework && pFramework->pVideoDriver) {
+      m_dumper.DumpFrame(pFramework->pVideoDriver, Cam, LightCam, SceneProp,
+                         std::vector<t850::RTDumpEntry>{}, DtSecs,
+                         nullptr, nullptr, nullptr);
+      if (m_dumper.ShouldExit()) exit(0);
+    }
+    return;
+  }
   static float sLuminanceReadbackAccum = 0.0f;
   if (g_sandboxConsoleOpen && SceneProp.DebugLuminanceEnabled) {
     sLuminanceReadbackAccum += DtSecs;

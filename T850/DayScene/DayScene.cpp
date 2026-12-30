@@ -22,6 +22,9 @@
 #ifdef OS_WINDOWS
 #include <core/windows/Win32Framework.h>
 #endif
+#if defined(OS_MAC)
+#include <core/LinuxFramework.h>
+#endif
 #ifdef OS_ANDROID
 #include <android/input.h>
 #include <core/android/AndroidFramework.h>
@@ -69,6 +72,18 @@ double Percentile(const std::vector<double>& sortedValues, double percentile) {
 bool NearlyEqual(float lhs, float rhs, float epsilon = 0.0001f) {
   return std::fabs(lhs - rhs) <= epsilon;
 }
+
+#if defined(OS_MAC)
+// On Apple the framework is LinuxFramework: clear its public m_alive so
+// UpdateApplication()'s loop ends after the current frame and the caller
+// then runs OnDestroyApplication() (DestroyAssets, RuntimeTelemetry::Shutdown,
+// Log::Shutdown). Prefer this over exit(0), which skips that shutdown.
+void RequestAppleBenchmarkQuit(t850::RootFramework* framework) {
+  if (auto* linuxFramework = dynamic_cast<t850::LinuxFramework*>(framework)) {
+    linuxFramework->m_alive = false;
+  }
+}
+#endif
 
 const t850::FloatOverrideDesc* FindFloatOverride(const std::vector<t850::FloatOverrideDesc>& values, const std::string& name) {
   for (const auto& value : values)
@@ -480,7 +495,22 @@ std::string TimestampForFilename() {
 #define LOW_QUALITY
 #endif
 
+void DayScene::ClearPrimitiveInstances() {
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  for (auto& instance : Cubes) instance.pBase = nullptr;
+  for (auto& instance : Triangles) instance.pBase = nullptr;
+  QuadInst.pBase = nullptr;
+  splineInst.pBase = nullptr;
+  splineWire = nullptr;
+  for (auto& quad : m_flare.m_quads) quad.pBase = nullptr;
+}
+
 void DayScene::InitVars() {
+  m_sceneAssetsReady = false;
+  m_sceneProfileReady = false;
+  ActiveCam = nullptr;
+  ClearPrimitiveInstances();
   SceneProp = SceneProps{};
   m_renderGraph = t850::RenderGraph{};
   EnvMaps = t850::EnvironmentMapSet{};
@@ -496,7 +526,6 @@ void DayScene::InitVars() {
   BrightPassPass = ExtraHelperPass = Extra16FPass = GodRaysCalcPass = GodRaysCalcExtraPass = -1;
   AdaptedLumCurrentPass = AdaptedLumPrevPass = CoCPass = CoCHelperPass = CoCHelperPass2 = -1;
   DOFPass = CombineCoCPass = Extra16FPass5x5 = -1;
-  splineWire = nullptr;
   m_pendingCubemap.clear();
 
   Position = XVECTOR3(0.0f, 0.0f, 0.0f);
@@ -639,16 +668,19 @@ void DayScene::InitVars() {
   m_dumper.Init(dumpCfg);
 }
 void DayScene::CreateAssets() {
+  m_sceneAssetsReady = false;
   //Create RT's via RenderGraph
   if (!m_sceneSetup.runtimeScene || !m_renderGraph.Load(m_sceneSetup.runtimeScene->render_graph)) {
     T8_LOG_ERROR("[DayScene] Failed to load render graph");
     return;
   }
   LoadSceneProfile();
-  if (g_config.flags.benchmark) {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, g_config.width, g_config.height);
-  } else {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  const bool targetsCreated = g_config.flags.benchmark
+      ? m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, g_config.width, g_config.height)
+      : m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!targetsCreated) {
+    T8_LOG_ERROR("[DayScene] Failed to create render graph targets");
+    return;
   }
   m_renderGraph.PrintGraph();
   m_benchmarkOffscreenOutputRT = -1;
@@ -721,9 +753,12 @@ void DayScene::CreateAssets() {
     }
   }
 
-  index = PrimitiveMgr.CreateSpline(m_sceneSetup.splines[0]);
-  splineWire = (SplineWireframe*)PrimitiveMgr.GetPrimitive(index);
-  splineInst.CreateInstance(splineWire, &VP);
+  if (!m_sceneSetup.splines.empty()) {
+    index = PrimitiveMgr.CreateSpline(m_sceneSetup.splines[0]);
+    splineWire = (SplineWireframe*)PrimitiveMgr.GetPrimitive(index);
+    if (splineWire)
+      splineInst.CreateInstance(splineWire, &VP);
+  }
   m.Identity();
   Quads[0].CreateInstance(PrimitiveMgr.GetPrimitive(PrimitiveManager::QUAD), &m);
   RebindRenderGraphOutputs();
@@ -746,13 +781,16 @@ void DayScene::CreateAssets() {
   m_navMeshBuildAttempted = false;
   m_debugText.LoadFromFile(24, "Fonts/Martius-LV9L4.ttf", 512.0f);
 
-  t850::Spline& m_spline = m_sceneSetup.splines[0];
-  t850::SplineAgent& m_agent = m_sceneSetup.agents[0];
-  m_agent.m_actualPoint = m_spline.GetPoint(m_spline.GetNormalizedOffset(0));
-  const int attachedCamera = m_sceneSetup.descriptor.splines[0].attached_camera;
-  if (Camera* splineCamera = m_sceneSetup.GetCamera(attachedCamera)) {
-    splineCamera->AttachAgent(m_agent);
-    splineCamera->m_lookAtCenter = false;
+  if (!m_sceneSetup.splines.empty() && !m_sceneSetup.agents.empty()) {
+    t850::Spline& m_spline = m_sceneSetup.splines[0];
+    t850::SplineAgent& m_agent = m_sceneSetup.agents[0];
+    m_agent.m_actualPoint = m_spline.GetPoint(m_spline.GetNormalizedOffset(0));
+    const int attachedCamera = m_sceneSetup.descriptor.splines.empty()
+        ? 0 : m_sceneSetup.descriptor.splines[0].attached_camera;
+    if (Camera* splineCamera = m_sceneSetup.GetCamera(attachedCamera)) {
+      splineCamera->AttachAgent(m_agent);
+      splineCamera->m_lookAtCenter = false;
+    }
   }
   ApplyActiveCameraSelection(m_activeCameraIndex);
 
@@ -797,11 +835,13 @@ void DayScene::CreateAssets() {
   Meshes[0].SetParallaxShadowEnabled(SceneProp.ToogleParallaxShadow != 0);
 
   // Initialize light camera direction so LightDir is valid from the first frame
-  {
+  if (!m_sceneSetup.lightCameras.empty()) {
     Camera& LightCam = m_sceneSetup.lightCameras[0];
     LightCam.Update(0.0f);
-    SceneProp.Lights[0].Position = LightCam.Eye;
-    SceneProp.Lights[0].Direction = LightCam.Look;
+    if (!SceneProp.Lights.empty()) {
+      SceneProp.Lights[0].Position = LightCam.Eye;
+      SceneProp.Lights[0].Direction = LightCam.Look;
+    }
   }
 
   // Sync cubemap index to match loaded environment_map
@@ -817,6 +857,7 @@ void DayScene::CreateAssets() {
       break;
     }
   }
+  m_sceneAssetsReady = true;
 }
 
 void DayScene::OnLoadScene() {
@@ -1236,14 +1277,16 @@ void DayScene::RebindRenderGraphOutputs() {
               GBufferPass, DeferredPass, Extra16FPass, DepthPass, EnvMapTexIndex);
 }
 
-void DayScene::ResetSceneStateForBenchmarkRun() {
+bool DayScene::ResetSceneStateForBenchmarkRun() {
+  m_sceneAssetsReady = false;
+  ActiveCam = nullptr;
   t850::Texture* preservedSSAONoise = SceneProp.SSAOKernel.NoiseTex;
   SceneProp = SceneProps{};
   SceneProp.SSAOKernel.NoiseTex = preservedSSAONoise;
   VP.Identity();
   if (!m_sceneSetup.Load("Scenes/DayScene.json")) {
     T8_LOG_ERROR("[BenchmarkMatrix] Failed to reload DayScene descriptor for benchmark reset");
-    return;
+    return false;
   }
   if (m_sceneSetup.cameras.size() < 2 && !m_sceneSetup.cameras.empty()) {
     Camera& mainCam = m_sceneSetup.cameras[0];
@@ -1287,14 +1330,15 @@ void DayScene::ResetSceneStateForBenchmarkRun() {
   m_activeCameraIndex = 0;
   PrimitiveMgr.SetVP(&VP);
   PrimitiveMgr.SetSceneProps(&SceneProp);
-  if (!m_sceneSetup.splines.empty()) {
+  if (!m_sceneSetup.splines.empty() && !m_sceneSetup.agents.empty()) {
     if (splineWire) {
       splineWire->m_spline = &m_sceneSetup.splines[0];
     }
     t850::Spline& spline = m_sceneSetup.splines[0];
     t850::SplineAgent& agent = m_sceneSetup.agents[0];
     agent.m_actualPoint = spline.GetPoint(spline.GetNormalizedOffset(0));
-    const int attachedCamera = m_sceneSetup.descriptor.splines[0].attached_camera;
+    const int attachedCamera = m_sceneSetup.descriptor.splines.empty()
+        ? 0 : m_sceneSetup.descriptor.splines[0].attached_camera;
     if (Camera* splineCamera = m_sceneSetup.GetCamera(attachedCamera)) {
       splineCamera->AttachAgent(agent);
       splineCamera->m_lookAtCenter = false;
@@ -1312,6 +1356,7 @@ void DayScene::ResetSceneStateForBenchmarkRun() {
   dumpCfg.sceneIndex = g_config.startScene;
   m_dumper.Init(dumpCfg);
   ResetBenchmarkRunCapture();
+  return true;
 }
 
 void DayScene::ResetBenchmarkRunCapture() {
@@ -1414,14 +1459,19 @@ void DayScene::ResetBenchmarkSameApiRun() {
     }
   }
 
-  ResetSceneStateForBenchmarkRun();
+  if (!ResetSceneStateForBenchmarkRun()) {
+    return;
+  }
   m_renderGraph = t850::RenderGraph{};
   if (!m_sceneSetup.runtimeScene || !m_renderGraph.Load(m_sceneSetup.runtimeScene->render_graph)) {
     T8_LOG_ERROR("[BenchmarkMatrix] Failed to reload render graph for benchmark reset");
     return;
   }
   LoadSceneProfile();
-  m_renderGraph.CreateRenderTargets(driver, SceneProp, g_config.width, g_config.height);
+  if (!m_renderGraph.CreateRenderTargets(driver, SceneProp, g_config.width, g_config.height)) {
+    T8_LOG_ERROR("[BenchmarkMatrix] Failed to create render graph targets for benchmark reset");
+    return;
+  }
   RebindRenderGraphOutputs();
 
   if (m_benchmarkActiveOffscreen) {
@@ -1441,6 +1491,7 @@ void DayScene::ResetBenchmarkSameApiRun() {
   Meshes[0].SetParallaxSettings(SceneProp.ParallaxLowSamples, SceneProp.ParallaxHighSamples, SceneProp.ParallaxHeight);
   Meshes[0].SetParallaxShadowSettings(SceneProp.ParallaxShadowMinLayers, SceneProp.ParallaxShadowMaxLayers,
                                        SceneProp.ParallaxShadowSoftness, SceneProp.ParallaxShadowStrength);
+  m_sceneAssetsReady = true;
   T8_LOG_INFO("[BenchmarkMatrix] Same-API reset complete gbuffer=%d deferred=%d offscreenRT=%d textures=%zu rts=%zu",
               GBufferPass, DeferredPass, m_benchmarkOffscreenOutputRT, driver->Textures.size(), driver->RTs.size());
 }
@@ -1487,18 +1538,32 @@ void DayScene::FinishBenchmarkRun(float durationSecs) {
 
     m_benchmarkFinished = true;
     m_benchmarkStatus = "Benchmark matrix complete: " + m_benchmarkMatrixReportPath;
-    // Benchmark runs are batch jobs: after the report/JSON is on disk leave instead of
-    // freezing the simulation on the last frame until the window is closed.
-    T8_LOG_INFO("[Benchmark] Matrix complete; exiting");
-    exit(0);
+#if defined(OS_MAC)
+    // Benchmark runs are batch jobs: after the report/JSON is on disk leave
+    // through the normal quit path instead of freezing on the last frame.
+    T8_LOG_INFO("[Benchmark] Matrix complete; requesting normal quit");
+    RequestAppleBenchmarkQuit(pFramework);
+#else
+    // Non-Apple keeps the pre-port behaviour: stay in the app after the
+    // matrix (Windows launcher results screen, Android/Web runtime).
+    T8_LOG_INFO("[Benchmark] Matrix complete; staying in the app");
+#endif
+    // Restore the pre-port return: matrix completion must not fall through
+    // into the single-benchmark block, which would overwrite the status.
+    return;
   }
 
   m_benchmarkFinished = true;
   m_benchmarkStatus = "Benchmark complete: " + BuildBenchmarkOutputPath();
-  // Restore the pre-matrix behavior promised by --help ("write benchmark JSON, then exit").
-  // The GUI kept showing the frozen final frame forever after 4e13e373 dropped the old exit(0).
-  T8_LOG_INFO("[Benchmark] Complete; exiting");
-  exit(0);
+#if defined(OS_MAC)
+  // Single benchmark on Apple: leave through the normal quit path so
+  // RuntimeTelemetry::Shutdown (and Log::Shutdown) still run.
+  T8_LOG_INFO("[Benchmark] Complete; requesting normal quit");
+  RequestAppleBenchmarkQuit(pFramework);
+#else
+  // Non-Apple keeps the pre-port behaviour: stay in the app after the run.
+  T8_LOG_INFO("[Benchmark] Complete; staying in the app");
+#endif
 }
 
 void DayScene::WriteBenchmarkMatrixReport() const {
@@ -2012,6 +2077,8 @@ void DayScene::DrawAndroidVirtualControls(bool guiVisible) {
 #endif
 
 void DayScene::DestroyAssets() {
+  m_sceneAssetsReady = false;
+  ActiveCam = nullptr;
   if (m_benchmarkOffscreenOutputRT >= 0 && pFramework && pFramework->pVideoDriver) {
     pFramework->pVideoDriver->DestroyRT(m_benchmarkOffscreenOutputRT);
     m_benchmarkOffscreenOutputRT = -1;
@@ -2025,17 +2092,25 @@ void DayScene::DestroyAssets() {
   m_wireframeSphere.Destroy();
   m_wireframeArrow.Destroy();
   PrimitiveMgr.DestroyPrimitives();
-  pFramework->pVideoDriver->DestroyRTs();
+  ClearPrimitiveInstances();
+  if (pFramework && pFramework->pVideoDriver)
+    pFramework->pVideoDriver->DestroyRTs();
   //pFramework->pVideoDriver->DestroyShaders();
   //pFramework->pVideoDriver->DestroyTextures();
   //pFramework->pVideoDriver->DestroyTechniques();
 }
 
 void DayScene::OnUpdate(float _DtSecs) {
+  if (!m_sceneAssetsReady || m_sceneSetup.cameras.empty() || m_sceneSetup.lightCameras.empty()) {
+    DtSecs = _DtSecs;
+    SceneProp.FrameDeltaSec = DtSecs;
+    return;
+  }
   Camera& Cam = m_sceneSetup.cameras[0];
   Camera& LightCam = m_sceneSetup.lightCameras[0];
   Camera* lightCamPtr = SceneProp.pLightCameras.empty() ? &LightCam : SceneProp.pLightCameras[0];
-  t850::SplineAgent& m_agent = m_sceneSetup.agents[0];
+  if (!lightCamPtr) lightCamPtr = &LightCam;
+  t850::SplineAgent* agentPtr = m_sceneSetup.agents.empty() ? nullptr : &m_sceneSetup.agents[0];
   bool splineJourneyFinished = false;
   const bool benchmarkMode = g_config.flags.benchmark;
   const float benchmarkFixedDt = g_config.benchmarkFixedDt > 0.0f ? g_config.benchmarkFixedDt : kBenchmarkFixedDeltaSeconds;
@@ -2142,8 +2217,10 @@ void DayScene::OnUpdate(float _DtSecs) {
 
   // Normal camera/light updates (skipped when feed is active or dump pending)
   if (!m_dumper.SkipCameraUpdates()) {
-    m_agent.Update(DtSecs);
-    splineJourneyFinished = Cam.m_externalControl && m_agent.FinishedJourneyThisUpdate();
+    if (agentPtr) {
+      agentPtr->Update(DtSecs);
+      splineJourneyFinished = Cam.m_externalControl && agentPtr->FinishedJourneyThisUpdate();
+    }
     Cam.Update(DtSecs);
     if (ActiveCam && ActiveCam != &Cam && ActiveCam != lightCamPtr)
       ActiveCam->Update(DtSecs);
@@ -2167,6 +2244,8 @@ void DayScene::OnUpdate(float _DtSecs) {
 }
 
 void DayScene::OnInput(InputManager* IManager) {
+  if (!m_sceneAssetsReady || m_sceneSetup.cameras.empty() || !ActiveCam)
+    return;
   Camera& Cam = m_sceneSetup.cameras[0];
 
   bool changed = false;
@@ -2397,6 +2476,9 @@ void DayScene::OnInput(InputManager* IManager) {
 
 void DayScene::OnDraw() {
   SceneProp.ShowCullingDebug = m_showCullStats;
+  if (!m_sceneAssetsReady || !m_sceneSetup.runtimeScene ||
+      m_sceneSetup.cameras.empty() || m_sceneSetup.lightCameras.empty())
+    return;
   Camera& Cam = m_sceneSetup.cameras[0];
   Camera& LightCam = m_sceneSetup.lightCameras[0];
   Camera* viewCam = ActiveCam ? ActiveCam : &Cam;
@@ -2515,7 +2597,7 @@ void DayScene::OnDraw() {
   drawDebugOverlays();
 #endif
 
-  if (SceneProp.pCameras[0]->Eye.y > 80) {
+  if (!SceneProp.pCameras.empty() && SceneProp.pCameras[0] && SceneProp.pCameras[0]->Eye.y > 80) {
     m_flare.Draw();
   }
 
@@ -2617,6 +2699,8 @@ void DayScene::OnDraw() {
 }
 
 void  DayScene::ChangeSettingsOnPlus() {
+  if (m_sceneSetup.lightCameras.empty())
+    return;
   Camera& LightCam = m_sceneSetup.lightCameras[0];
   switch (SceneSettingSelection) {
   case CHANGE_EXPOSURE: {
@@ -2818,6 +2902,8 @@ void  DayScene::ChangeSettingsOnPlus() {
 }
 
 void  DayScene::ChangeSettingsOnMinus() {
+  if (m_sceneSetup.lightCameras.empty())
+    return;
   Camera& LightCam = m_sceneSetup.lightCameras[0];
   switch (SceneSettingSelection) {
   case CHANGE_EXPOSURE: {
@@ -3033,6 +3119,8 @@ void  DayScene::ChangeSettingsOnMinus() {
 }
 
 void DayScene::printCurrSelection() {
+  if (m_sceneSetup.lightCameras.empty())
+    return;
   Camera& LightCam = m_sceneSetup.lightCameras[0];
   switch (SceneSettingSelection) {
   case CHANGE_EXPOSURE: {

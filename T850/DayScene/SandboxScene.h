@@ -117,6 +117,7 @@ public:
   t850::PrimitiveInst Meshes[kMaxSandboxMeshes];
   t850::PrimitiveInst Quads[10];
   int m_meshCount = 0;
+  bool m_assetsCreated = false;
 
   t850::RenderGraph m_renderGraph;
   t850::SceneSetup m_controlSetup;

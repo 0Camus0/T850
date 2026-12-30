@@ -8,6 +8,8 @@ namespace t850 {
   extern DeviceContext*     T8DeviceContext;
   void Quad::Init()
   {
+    // Release any previous buffers first so a re-Init does not leak them.
+    Destroy();
     m_vertex[0] = { -1.0f,  1.0f, 0.0f, 1.0f,  0.0f, 0.0f };
     m_vertex[1] = { -1.0f, -1.0f, 0.0f, 1.0f,   0.0f, 1.0f };
     m_vertex[2] = { 1.0f, -1.0f, 0.0f, 1.0f,    1.0f,   1.0f };
@@ -20,6 +22,7 @@ namespace t850 {
     m_index[4] = 2;
     m_index[5] = 0;
 
+    if (!T8Device) return; // m_VB/m_IB stay null; Set() guards on them
     BufferDesc bdesc;
     bdesc.byteWidth = sizeof(Vertex) * 4;
     bdesc.usage = BufferUsage::DEFAULT;
@@ -33,12 +36,14 @@ namespace t850 {
 
   void Quad::Destroy()
   {
-    m_IB->release();
-    m_VB->release();
+    // Idempotent: safe when Init() never ran or Destroy() already ran.
+    if (m_IB) { m_IB->release(); m_IB = nullptr; }
+    if (m_VB) { m_VB->release(); m_VB = nullptr; }
   }
 
   void Quad::Set()
   {
+    if (!m_VB || !m_IB || !T8DeviceContext) return;
     unsigned int offset = 0;
     unsigned int stride = sizeof(Vertex);
     MeshDrawStateTracker::Get().BindIndexedGeometry(*T8DeviceContext,

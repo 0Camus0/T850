@@ -399,7 +399,7 @@ namespace t850 {
 	  SubmitNoPresent
 	};
 
-    BaseDriver() : CurrentRT(-1) , m_FaceCulling(FRONT_FACES) {  }
+    BaseDriver() : CurrentRT(-1) , m_FaceCulling(FRONT_FACES), width(0), height(0) {  }
 
     virtual bool UsesGLSL() const { return false; }
     virtual bool NeedsVFlip() const { return false; }

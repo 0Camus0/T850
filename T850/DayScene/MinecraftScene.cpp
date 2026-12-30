@@ -3406,6 +3406,10 @@ bool MinecraftScene::QueryTriggerTouch(const t850::CharacterTriggerQuery& query,
 
 // ── Scene lifecycle ──────────────────────────────────────────────────
 void MinecraftScene::InitVars() {
+  // Drop stale counts from a previous load so OnUpdate()/OnDraw() never
+  // walk freed meshes after a failed LoadAuthoredScene().
+  m_renderMeshCount = 0;
+  m_meshCount = 0;
   if (!g_config.sceneFilePath.empty())
     m_sceneFilePath = g_config.sceneFilePath;
   if (!LoadAuthoredScene())
@@ -3715,7 +3719,10 @@ void MinecraftScene::CreateAssets() {
     T8_LOG_ERROR("[Minecraft] Render graph configure failed: %s", cfgError.c_str());
     return;
   }
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp)) {
+    T8_LOG_ERROR("[Minecraft] Failed to create render graph targets");
+    return;
+  }
 
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
@@ -3834,6 +3841,10 @@ void MinecraftScene::DestroyAssets() {
   if (m_voxelDebugVB) { m_voxelDebugVB->release(); m_voxelDebugVB = nullptr; }
   if (m_voxelDebugIB) { m_voxelDebugIB->release(); m_voxelDebugIB = nullptr; }
   PrimitiveMgr.DestroyPrimitives();
+  // DestroyPrimitives() freed the quad PrimitiveBases; the per-mesh loop
+  // above already nulled Meshes[i].pBase for i < m_renderMeshCount.
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  m_meshCount = 0;
   if (pFramework && pFramework->pVideoDriver) {
     m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   }
@@ -4556,7 +4567,10 @@ void MinecraftScene::ApplyShadowSettings() {
         T8_LOG_ERROR("[Minecraft] Reconfigure failed: %s", cfgError.c_str());
         return;
       }
-      m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+      if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp)) {
+        T8_LOG_ERROR("[Minecraft] Failed to recreate render graph targets after shadow reconfigure");
+        return;
+      }
       t850::sandbox::RefreshDeferredPassHandles(
         m_renderGraph, GBufferPass, DeferredPass, Extra16FPass, DepthPass,
         ShadowAccumPass, ExtraHelperPass, BloomAccumPass,

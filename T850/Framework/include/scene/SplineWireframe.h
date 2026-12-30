@@ -13,7 +13,11 @@ namespace t850 {
     struct Vert {
       float x, y, z, w;
     };
-    SplineWireframe() {
+    // All pointers start nullptr so Destroy() (called by
+    // PrimitiveManager::DestroyPrimitives() even when Create() returned
+    // early on a failed shader load) never reads indeterminate state.
+    SplineWireframe() : shaderID(-1), m_spline(nullptr), s(nullptr),
+                        IB(nullptr), VB(nullptr), CB(nullptr) {
     }
     void Load(const char *) {};
     void Create();

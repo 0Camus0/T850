@@ -3242,7 +3242,11 @@ void Quake3Mock::ResizeRenderTargets(int width, int height, int finalOutputRT) {
     return;
   }
   m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height)) {
+    T8_LOG_ERROR("[Quake3Mock] Failed to recreate render graph targets at %dx%d", width, height);
+    // Still refresh the handles below so stale handles resolve to -1
+    // instead of pointing at the destroyed targets.
+  }
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
       GBufferPass,
@@ -3286,8 +3290,8 @@ void Quake3Mock::UpdateCameraProjectionForRenderViewport() {
 }
 
 void Quake3Mock::InitVars() {
-
-
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
 
   // Free camera
   Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 0.1f, 5000.0f);
@@ -5716,10 +5720,12 @@ void Quake3Mock::CreateAssets() {
     return;
   }
   m_renderGraph.DisablePass("Light Add");
-  if (m_renderWidth > 0 && m_renderHeight > 0) {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight);
-  } else {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  const bool renderTargetsCreated = (m_renderWidth > 0 && m_renderHeight > 0)
+      ? m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight)
+      : m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!renderTargetsCreated) {
+    T8_LOG_ERROR("[Quake3Mock] Failed to create render graph targets");
+    return; // Meshes/quads/debug text stay unbound; DestroyAssets() is null-safe
   }
 
   t850::sandbox::RefreshDeferredPassHandles(
@@ -6046,6 +6052,8 @@ void Quake3Mock::DestroyAssets() {
   m_navMesh.Clear();
   m_navMeshBuildAttempted = false;
   PrimitiveMgr.DestroyPrimitives();
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
   if (pFramework && pFramework->pVideoDriver) {
     m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   }

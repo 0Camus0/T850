@@ -159,6 +159,16 @@ namespace t850 {
 
 #include <utils/Checker.h>
 
+  namespace {
+    bool BaseDriverHasDevice(const char* operation) {
+      if (T8Device)
+        return true;
+      T8_LOG_ERROR("[BaseDriver] %s: graphics device is null (driver initialization failed or driver was destroyed)",
+                   operation);
+      return false;
+    }
+  }
+
 #if T850_DUMP_TEXTURE_UPLOADS
   namespace {
     constexpr uint32_t DDS_MAGIC = 0x20534444u;
@@ -756,15 +766,20 @@ namespace t850 {
   }
   Texture * BaseDriver::GetRTTexture(int id, int index)
   {
-    if (id < 0 || id >= (int)RTs.size())
-      exit(666);
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id]) {
+      T8_LOG_ERROR("[BaseDriver] GetRTTexture: invalid RT handle %d (count=%d)", id, (int)RTs.size());
+      return nullptr;
+    }
 
     if (index == DEPTH_ATTACHMENT) {
       return RTs[id]->pDepthTexture;
     }
-    else {
-      return RTs[id]->vColorTextures[index];
+    if (index < 0 || index >= (int)RTs[id]->vColorTextures.size()) {
+      T8_LOG_ERROR("[BaseDriver] GetRTTexture: RT %d has no color attachment %d (count=%d)",
+                   id, index, (int)RTs[id]->vColorTextures.size());
+      return nullptr;
     }
+    return RTs[id]->vColorTextures[index];
   }
   ShaderBase* BaseDriver::GetShader(ShaderKey key, ShaderFamilyId family)
   {
@@ -843,8 +858,12 @@ namespace t850 {
   }
   void BaseDriver::PushRT(int id)
   {
-    if (id < 0 || id >= (int)RTs.size())
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id])
       return;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] PushRT(%d): device context is null", id);
+      return;
+    }
 
     if (IsCurrentOffscreenTarget() && CurrentRT != id)
       CurrentRT = -1;
@@ -866,8 +885,12 @@ namespace t850 {
 
   void BaseDriver::PushRTLoad(int id)
   {
-    if (id < 0 || id >= (int)RTs.size())
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id])
       return;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] PushRTLoad(%d): device context is null", id);
+      return;
+    }
 
     if (IsCurrentOffscreenTarget() && CurrentRT != id)
       CurrentRT = -1;
@@ -963,6 +986,8 @@ namespace t850 {
         return i;
       }
     }
+    if (!BaseDriverHasDevice("CreateTexture"))
+      return -1;
     LoadingProgress::SetCurrent("Loading texture", path, "Creating GPU texture");
     LoadingProgress::ScopedStep loadingStep("Loading texture", path, 0.8f, false);
     Texture *pTex = T8Device->CreateTexture(path);
@@ -1002,6 +1027,8 @@ namespace t850 {
       if (Textures[i]->filepath == key) return static_cast<int>(i);
     }
 
+    if (!BaseDriverHasDevice("CreateTextureFromMemory"))
+      return -1;
     Texture* texture = T8Device->CreateTextureFromMemory(
       data, width, height, channels, key);
     if (!texture) {
@@ -1024,6 +1051,8 @@ namespace t850 {
 
   int BaseDriver::CreateCubeMap(const unsigned char * buff, int w, int h)
   {
+    if (!BaseDriverHasDevice("CreateCubeMap"))
+      return -1;
     Texture *pTex = T8Device->CreateCubeMap(buff,w,h);
     Textures.push_back(pTex);
     T8_TRACE_REGISTER_TEXTURE(pTex, "cubemap");
@@ -1031,6 +1060,8 @@ namespace t850 {
   }
   int BaseDriver::CreateFloatTexture(int w, int h, const float* data)
   {
+    if (!BaseDriverHasDevice("CreateFloatTexture"))
+      return -1;
     Texture *pTex = T8Device->CreateFloatTexture(w, h, data);
     if (!pTex)
       return -1;
@@ -1041,6 +1072,8 @@ namespace t850 {
   }
   int BaseDriver::CreateFloatCubeMap(int size, int mipCount, const float* data)
   {
+    if (!BaseDriverHasDevice("CreateFloatCubeMap"))
+      return -1;
     Texture *pTex = T8Device->CreateFloatCubeMap(size, mipCount, data);
     if (!pTex)
       return -1;
@@ -1066,6 +1099,8 @@ namespace t850 {
       (!vs_name.empty() || !fs_name.empty())
         ? (vs_name + " / " + fs_name)
         : std::string("runtime shader");
+    if (!BaseDriverHasDevice("CreateShader"))
+      return -1;
     LoadingProgress::SetCurrent("Compiling shader", shaderName, "Creating API shader/pipeline state");
     LoadingProgress::ScopedStep loadingStep("Compiling shader", shaderName, 0.45f, false);
     ShaderBase* shader = T8Device->CreateShader(src_vs, src_fs, key, vs_name, fs_name);
@@ -1095,6 +1130,8 @@ namespace t850 {
       T8_LOG_ERROR("%s", diagnostic.c_str());
       return -1;
     }
+    if (!BaseDriverHasDevice("CreateRT"))
+      return -1;
     LoadingProgress::ScopedStep loadingStep(
       "Creating render target",
       std::to_string(w) + "x" + std::to_string(h) + " (" + std::to_string(nrt) + " color)",
@@ -1128,6 +1165,8 @@ namespace t850 {
       T8_LOG_ERROR("%s", diagnostic.c_str());
       return -1;
     }
+    if (!BaseDriverHasDevice("CreateRT"))
+      return -1;
     LoadingProgress::ScopedStep loadingStep(
       "Creating render target",
       std::to_string(w) + "x" + std::to_string(h) + " (" + std::to_string(nrt) + " color)",
@@ -1167,6 +1206,8 @@ namespace t850 {
       T8_LOG_ERROR("[ModifyRT] invalid target=%d %s", RTID, diagnostic.c_str());
       return;
     }
+    if (!BaseDriverHasDevice("ModifyRT"))
+      return;
     BaseRT	*pRT = T8Device->CreateRT(nrt, cf, df, w, h, genMips);
     if (!pRT) return;
     pRT->number_RT = nrt;
@@ -1270,6 +1311,10 @@ namespace t850 {
     const int rt = GetActiveOffscreenRT();
     if (rt < 0 || rt >= static_cast<int>(RTs.size()) || !RTs[rt])
       return false;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] BindOffscreenTarget: device context is null");
+      return false;
+    }
 
     CurrentRT = rt;
     if (clear)

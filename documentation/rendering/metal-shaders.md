@@ -202,35 +202,30 @@ mismatched-count case fails as on the translator path).
   particles, post-process, pattern/self-test kernels) plus the
   `CS_SeparableBlur`/`CS_Volume*` self-test kernels.
 
-`build/metal-port/native-check/native_check` (`NATIVE-CHECK.md` there) parses and audits
-every native shader against the translator and the manifest:
-
-```bash
-./build/metal-port/native-check/native_check audit-all
-```
-
-It checks, for all 286 recorded graphics permutations + base/extra mesh/quad
-families (skinning, fluid surface, pass variants) and every compute
+The 75 native shaders were audited against the translated references and the
+compute manifest across all 286 recorded graphics permutations + base/extra
+mesh/quad families (skinning, fluid surface, pass variants) and every compute
 kernel/permutation: entry point, `[[buffer(n)]]`, argument kinds/bindings/flags
 (graphics native is a superset of the translated bindings; compute is exact),
 VS inputs/stride, compute threadgroup size, Metal compilation and pipeline
 reflection argument-buffer layout — including UBO and structured-buffer pointee
-struct member offsets/sizes. `build/metal-port/native-tools/check_compute_bindings.py`
-cross-checks compute member names/types against `compute_kernels.json` and the
-HLSL declarations (catches same-size binding swaps); it and the audit caught
-e.g. a `CS_PbfSolve` `ro3`/`ro4` swap during authoring.
+struct member offsets/sizes. The compute-binding check cross-checks compute
+member names/types against `compute_kernels.json` and the HLSL declarations
+(catches same-size binding swaps); it caught e.g. a `CS_PbfSolve` `ro3`/`ro4`
+swap during authoring.
 
 Verified on the final tree (Release, Apple M5, 2026-12-29):
 
-- `native_check audit-all`: PASS (0 failed, 0 missing; see
-  `build/metal-port/REVIEW-native-*.md` for the cross-review record).
+- Native-shader audit: PASS (363 checks, 0 failed, 0 missing across all 75
+  `.metal` files).
 - `--shaderFlow metal` (strict native, no translator): scenes 0–8, `--game-selftest`
   78 PASS, `--compute-selftest` PASS, `--fluid-selftest` PASS, scene 7
   `--backyard-selftest` 13 gates PASS, `backyard8_regression.py --shader-flow metal`
   9/9 captures + 2 levels PASS, T8ditor `--dump-frame 30` with editor UI, 0
   `[ERROR]` on scenes 1/7/8; logs show `source=native` for every named shader
   and kernel.
-- Pixel parity: `metal_flow_check.sh --flow metal` matches the Vulkan
+- Pixel parity: running scenes 1/7/8 with `--api metal --shaderFlow metal` and
+  comparing the dumps (with `scripts/compare_dumps.py`) matches the Vulkan
   baselines like the `spirv` flow (scene 1 ~0.0%, scene 7 ~0.5%) and the
   strict-metal dumps match strict-`spirv` dumps; scene 8's
   `backyard8_regression` passes with the native PBF kernels.
@@ -242,14 +237,13 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
 
 1. Change the HLSL source (source of truth) and the `.metal` twin with the same
    branch structure/defines.
-2. Compile-check the twin for the affected permutations:
-   `build/metal-port/compile_msl Assets/Shaders/<Stem>.metal [DEFINE ...]`
-   (see `build/metal-port/reference-msl/perm_defines/` for the recorded define
-   sets; `build/metal-port/reference-msl/` holds translated reference MSL and
-   metadata generated with `refgen`).
-3. Run `native_check check`, `audit-graphics`/`audit-compute` or `audit-all`,
-   then the strict-metal and default gates on the scenes that use the shader
-   (`--shaderFlow metal` vs `--shaderFlow spirv` dumps).
+2. Compile-check the twin by running a scene that uses the affected shader
+   with `--api metal --shaderFlow metal` (see the commands in
+   [macOS build and run](../platform/macos.md)); a missing or invalid `.metal`
+   fails with `[Metal] Native shader ... failed`.
+3. Run the strict-metal and default gates on the scenes that use the shader
+   (`--shaderFlow metal` vs `--shaderFlow spirv` dumps compared with
+   `scripts/compare_dumps.py`).
 4. When adding a new compute kernel, register it in `compute_kernels.json` and
    name the `T850Args` members with the manifest `binding_index` values.
 

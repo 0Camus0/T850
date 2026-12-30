@@ -28,7 +28,7 @@ DayScene starts from a fresh `Config` object every process. The effective order 
 .\DayScene.exe --config config.json --api d3d12 --width 1920 --height 1080
 ```
 
-Unknown JSON keys are rejected with a source-position diagnostic. Use documented field names and treat a failed config load as an authoring error. Two exceptions keep the checked-in launcher `config.json` loadable: a leading UTF-8 BOM is skipped, and the launcher-state keys (`targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial`, `webBrowser`) are accepted and ignored by the runtime. On iOS (no CLI arguments) the `config.json` bundled in `DayScene.app` is loaded automatically; see [iOS build and run](../platform/ios.md).
+Unknown JSON keys are rejected with a source-position diagnostic. Use documented field names and treat a failed config load as an authoring error. Two exceptions keep the checked-in launcher `config.json` loadable: a leading UTF-8 BOM is skipped, and the launcher-state keys (`targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial`, `webBrowser`) are accepted and ignored by the runtime. On iOS the `config.json` bundled in `DayScene.app` (from `T850/cmake/ios/config.json`) is loaded automatically when `--config` is absent, and CLI arguments work there too, overriding it; see [iOS build and run](../platform/ios.md).
 
 ## Hardcoded Defaults
 
@@ -124,7 +124,8 @@ case-insensitive; for `--api metal`, `metalShaderFlow` must be `auto`, `metal`
 or `spirv`. Native-only builds (`T850_METAL_NATIVE_ONLY`, always on for iOS)
 compile out the translator and reject `spirv` at validation time whatever
 `api` requests (these builds always run Metal); on iOS the same fields come
-from the `config.json` bundled in `DayScene.app` (no CLI). T8ditor's minimal CLI accepts `--shaderFlow` as well.
+from the `config.json` bundled in `DayScene.app` (from `T850/cmake/ios/config.json`),
+overridden by CLI arguments. T8ditor's minimal CLI accepts `--shaderFlow` as well.
 See [native Metal shaders](../rendering/metal-shaders.md) for the file
 conventions and validation gates, and
 [iOS build and run](../platform/ios.md) for the iOS bundle.

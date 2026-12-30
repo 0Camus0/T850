@@ -37,16 +37,35 @@ PBF water renders and `backyard8_regression.py --api metal` passes 9/9 captures
 + 2 levels; `--game-selftest` 78 PASS; `--compute-selftest --api metal` PASS;
 `--fluid-selftest --api metal` PASS; scene 7 `--backyard-selftest --api metal`
 13 gates PASS; `MTL_DEBUG_LAYER=1` clean; T8ditor `--api metal --dump-frame 30`
-exit 0 with full editor UI; `--benchmark --benchmarkFrames 600` 1280x720 ~10.7–12.8 ms
-average (78–93 fps) with `displaySyncEnabled=NO` and one frame in flight (the
-MoltenVK fallback measures ~6.1 ms / 164 fps with 3 frames in flight).
+exit 0 with full editor UI. On-screen `--benchmark --benchmarkFrames 600`
+at 1280×720 now measures 9.08 ms average, 8.82 ms median, 11.57 ms p95
+(600 frames, exit 0; earlier ~10.7–12.8 ms) with `displaySyncEnabled=NO`
+and one frame in flight (the MoltenVK fallback measures ~6.1 ms / 164 fps
+with 3 frames in flight).
 
-Remaining phase 5–6 work: 2–3 frames in flight (the MoltenVK fallback overlaps
-3 and measures 5.9–8.2 ms in the same benchmark), precompiled MSL /
-`MTLBinaryArchive` persistence, Metal GPU timestamps for `--profileGpu`,
-BC compressed texture upload, `--benchmarkMatrix` Metal runs, interactive
-T8ditor hosted viewports, and running the cross-compiled iOS bundle on a
-device/simulator (build/package wiring is done: [iOS build and run](../platform/ios.md)).
+Measured cause of the Metal gap, now fixed (scene 1,
+`--benchmark --benchmarkNoPresent --benchmarkFrames 1200` at 1280×720):
+before the private-texture change Metal measured 7.06 ms against Vulkan
+4.35 ms, with the CPU part only about 0.5–1 ms. Static sampled textures now
+use `MTLStorageModePrivate` via a batched staging blit (one shared staging
+buffer, one pending blit command buffer committed without per-texture
+waits); after the change the no-present run measured 5.66 ms average
+(median 5.24 ms, p95 7.77 ms), with a separate measurement at 5.43 ms
+average and repeated runs under background load varying upward. DXT textures
+upload directly as BC1/BC2/BC3 when `supportsBCTextureCompression` (Mac),
+otherwise CPU-decompress to RGBA8; float cube maps are RGBA32F where
+`supports32BitFloatFiltering` holds (Mac) and RGBA16F otherwise. Test
+overrides `T850_METAL_DISABLE_BC=1` / `T850_METAL_FORCE_HALF_CUBE=1` force
+the decompressed / half-cube paths. One frame in flight is a remaining
+limitation, and a first-few-hundred-frames group of frames at about 16.7 ms
+remains an open observation.
+
+Remaining phase 5–6 work: overlapping 2–3 frames in flight (the MoltenVK
+fallback overlaps 3 and measures 5.9–8.2 ms in the same benchmark),
+precompiled MSL / `MTLBinaryArchive` persistence, Metal GPU timestamps for
+`--profileGpu`, `--benchmarkMatrix` Metal runs, interactive T8ditor hosted
+viewports, and running the iOS bundle on a physical device (Simulator
+build/launch verification has landed: [iOS build and run](../platform/ios.md)).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
 hand-written native MSL twin under `Assets/Shaders/*.metal` (75 files: 16
@@ -56,7 +75,7 @@ directly and falls back per shader to the HLSL → SPIR-V → MSL translator;
 translation. Strict-metal gates: scenes 0–8, all self-tests, scene 7 backyard
 selftest, `backyard8_regression.py --shader-flow metal` (9/9 captures + water
 levels), T8ditor dump, `MTL_DEBUG_LAYER=1`, and the native-vs-translated dump
-comparison (scene 1 0.00%, max ≤2) all pass; `native_check audit-all` passes
+comparison (scene 1 0.00%, max ≤2) all pass; the native-shader audit passes
 363/363 across every recorded permutation and compute kernel. Conventions,
 flow details and validation commands are in
 [native Metal shaders](metal-shaders.md).
@@ -257,7 +276,19 @@ for one engineer familiar with the engine.
 - Performance: DayScene `--benchmark --benchmarkFrames 600` JSON (target: beat
   the MoltenVK reference 5.9–8.2 ms average at 1280x720 with no 16 ms
   drawable-wait tail), scene 7/8 frame times, MSL precompile vs runtime
-  translation time, startup time.
+  translation time, startup time. Use the no-present form to separate GPU
+  work from overlap: scene 1 measured Metal 7.06 ms vs Vulkan 4.35 ms
+  before the private-texture change, and 5.66 ms average (median 5.24 ms,
+  p95 7.77 ms) after it (`--benchmarkNoPresent --benchmarkFrames 1200`) —
+  on-screen it measures 9.08 ms average, 8.82 ms median, 11.57 ms p95
+  (`--benchmarkFrames 600`). Overlapping frames then targets ≤5.0 ms without
+  presenting and overlapping 2–3 frames; the 16.7 ms first-few-hundred-frames
+  group remains an open observation.
+- Default scene content for gates: scenes 2 (Quake3Mock) and 3
+  (RagdollEditor) load the demo helmet (`Models/DamagedHelmet.glb`) by
+  default, and scene 4 (SceneTemplate) is blank without a scene file — use
+  `--scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene` and `--scene 4
+  --sceneFile Scenes/HeightmapExample.t8scene` for real-content gates.
 - Correctness: Metal API validation on (`MTL_DEBUG_LAYER=1` + validation
   layer), Xcode GPU Frame Capture review of scene 1 and scene 8, no
   `[ERROR]`/device-lost lines in logs, resize/fullscreen/occlusion stress.

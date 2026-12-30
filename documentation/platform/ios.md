@@ -1,12 +1,15 @@
 # iOS Build and Run (Native Metal, Translator-Free)
 
-Status: cross-compiled and bundle-verified 2026-12-30 on macOS 27.3.1 arm64
-(Apple M5, Xcode 27.3 iPhoneOS/iPhoneSimulator SDKs, AppleClang 21, CMake
-4.5.2, pinned vcpkg submodule). The device (`arm64-ios`) and simulator
-(`arm64-ios-simulator`) bundles build, link, stage and sign; the app has not
-been launched on a device or in a simulator on this host because the macOS
-host has no CoreSimulator runtime and no attached device (see Known
-limitations).
+Status: verified 2026-12-30 on arm64 macOS (Apple M5, Xcode 27.3
+iPhoneOS/iPhoneSimulator SDKs, AppleClang 21, CMake 4.5.2, pinned vcpkg
+submodule). Both the device (`arm64-ios`) and simulator (`arm64-ios-simulator`)
+targets build from empty build directories, link, stage and sign, and the
+simulator app was launched on an iPhone 17e Simulator device.
+Argument forwarding, the bundled `cmake/ios/config.json` load and
+`Application Support` dump/log paths were confirmed by run; scene 3/4
+rendering on the simulator is still blocked by simulator pipeline limits
+(see Verification and Known limitations). No physical device has been run
+yet.
 
 DayScene on iOS is **100% native Metal**: the app bundle contains the
 hand-written `Assets/Shaders/*.metal` files and a Metal-only engine build
@@ -27,11 +30,11 @@ Related documents: [native Metal shaders](../rendering/metal-shaders.md),
 | CMake platform | `T850/CMakeLists.txt`: `APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS"` branch. Requires `-DCMAKE_OSX_ARCHITECTURES=arm64`; sets `T850_VS_PLATFORM=iOS` (device, `bin/iOS/<Config>`) or `iOS-Simulator` (`bin/iOS-Simulator/<Config>`), `T850_VCPKG_TRIPLET=arm64-ios` or `arm64-ios-simulator`, `T850_PLATFORM_IOS=ON`, `T850_PLATFORM_MACOS=ON` (reuses the SDL/Metal source list and `LinuxFramework`), `T850_METAL_NATIVE_ONLY=ON` (forced), `T850_BUILD_EDITOR=OFF` (default) |
 | Native-only option | `-DT850_METAL_NATIVE_ONLY=ON` (automatic on iOS, optional on macOS) defines `T850_METAL_NATIVE_ONLY=1` for Framework/FrameworkImGui/DayScene, drops `src/video/vulkan/*`, `ImGuiVulkanBackend.cpp`, glslang and SPIRV-Cross from the build, compiles out the translator in `MetalShaderTranslator.mm`/`MetalDriver.mm`/`MetalCompute.mm` and the Vulkan GPU-profiler backends |
 | App bundle | `t850_apply_app`: `MACOSX_BUNDLE`, `MACOSX_BUNDLE_INFO_PLIST` = configured `T850/cmake/ios/Info.plist.in` (`CFBundleIdentifier=com.t850.dayscene`, `CFBundleName=T850 DayScene`, `MinimumOSVersion=@CMAKE_OSX_DEPLOYMENT_TARGET@` or 17.0, `UIDeviceFamily=[1,2]`, `UIRequiredDeviceCapabilities=[arm64, metal]`, `UILaunchScreen={}`, `UIRequiresFullScreen=true`, all four orientations, `UIApplicationSceneManifest` → `SDLUIKitSceneDelegate`) |
-| Asset staging | `t850_stage_runtime` iOS branch: `copy_directory_if_different` of `Assets/{Shaders,Models,Fonts,Textures,Scenes,Layouts}` into `DayScene.app/<Asset>` (real files, not the macOS/Linux symlinks), `config.json` copied to the bundle root, then ad-hoc `codesign --force --sign - DayScene.app` (post-build) |
+| Asset staging | `t850_stage_runtime` iOS branch: `copy_directory_if_different` of `Assets/{Shaders,Models,Fonts,Textures,Scenes,Layouts}` into `DayScene.app/<Asset>` (real files, not the macOS/Linux symlinks), the bundle's own default `config.json` copied from `T850/cmake/ios/config.json` (not the desktop `T850/config.json`) to the bundle root, then ad-hoc `codesign --force --sign - DayScene.app` (post-build) |
 | Entry point | `Framework/Config.h` adds `OS_IOS` (`TARGET_OS_IPHONE` via `<TargetConditionals.h>`, on top of `OS_MAC`); `DayScene/App.cpp` includes `<SDL3/SDL_main.h>` under `OS_IOS`, so `main()` becomes `SDL_main` and SDL3's `SDL_RunApp`/`SDLUIKitSceneDelegate` runs it from `UIApplicationMain` when the window scene connects |
 | Window/driver | `Framework/src/core/LinuxFramework.cpp` (compiled as ObjC++ on Apple platforms): iOS forces `GraphicsApi::METAL` and fullscreen, creates the SDL window with `SDL_WINDOW_METAL \| SDL_WINDOW_FULLSCREEN \| SDL_WINDOW_HIGH_PIXEL_DENSITY \| SDL_WINDOW_RESIZABLE`, and constructs `MetalDriver` directly (no `VulkanDriver` code compiled). `UpdateApplication` wraps every frame in `@autoreleasepool` (SDL's classic main runs the loop inside UIKit's outer run-loop pool, which only drains when `main()` returns, so autoreleased Metal/UIKit objects would otherwise accumulate forever; the same pool now covers macOS). iOS background lifecycle: `SDL_EVENT_WILL_ENTER_BACKGROUND` flushes GPU resources and pauses rendering (`SDL_Delay(16)` while still pumping events) until `SDL_EVENT_WILL_ENTER_FOREGROUND` |
-| Paths | On iOS `OnCreateApplication` sets `ResourceLocator` base path from `SDL_GetBasePath()` (the `DayScene.app` resource dir, which is also where SDL sets the process cwd) and cache path from `SDL_GetPrefPath("T850", "DayScene")` (`Library/Application Support/T850/DayScene/` in the app container), so shader/nav-mesh/asset caches are writable outside the read-only bundle |
-| Configuration | iOS launches without CLI arguments: `DayScene/App.cpp` loads `config.json` from the bundle root when no `--config` argument is present (compiled defaults otherwise: `api=metal`, `metalShaderFlow=auto`, `startScene=0`, 1280x720 → resized to the screen at window creation). The runtime config loader skips a UTF-8 BOM and accepts (ignores) the launcher-state keys `targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial`, `webBrowser`, so the checked-in launcher `config.json` loads as-is (see Inputs and options) |
+| Paths | `ResourceLocator::ConfigureiOSDefaultPaths()` (`OS_IOS` only) sets the base path from `SDL_GetBasePath()` (the `DayScene.app` resource dir, read-only) and the cache path from `SDL_GetPrefPath("T850", "DayScene")` (`Library/Application Support/T850/DayScene/` in the app container). It is called early in `DaySceneMain` before config/log/dump handling and again in `LinuxFramework::OnCreateApplication` after `SDL_Init`. Frame dumps (`FrameDumper::BuildDumpDir` → `ResolveCachePath`) and log files (`DaySceneMain` → `ResolveCachePath`) go under that writable cache path, never the bundle |
+| Configuration | CLI arguments work on iOS (same options as the Mac build). Precedence is compiled defaults → bundled `T850/cmake/ios/config.json` → CLI. `DaySceneMain` normalises `argv` through `GetIOSLaunchArguments` (`NSProcessInfo` fallback), loads the staged `config.json` via `ResourceLocator::ResolveFilePath` when `--config` is absent, then applies `ApplyCommandLine`; `ResolveConfigPath` also resolves relative `--config` paths against the bundle. Under `OS_IOS`, `main` is `std::exit(DaySceneMain(...))` so `simctl launch --console` terminates when the loop returns (see Inputs and options) |
 | Metal layer | `Framework/src/video/metal/MetalDriver.mm`: on iOS the layer's `contentsScale` is left at the native scale that SDL's `SDL_uikitmetalview` sets for `SDL_WINDOW_HIGH_PIXEL_DENSITY` (macOS keeps `contentsScale=1.0`); `displaySyncEnabled` is skipped (macOS-only API); `drawableSize` uses the pixel size from `SDL_GetWindowSizeInPixels`, and rotation/resize arrives as `SDL_EVENT_WINDOW_RESIZED`/`SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` → `ResizeSwapchain` |
 | ImGui | `ImGuiMetalBackend.mm` (`imgui_impl_metal` + `imgui_impl_sdl3`) — the same backend as macOS; `ImGuiVulkanBackend.cpp` is excluded in native-only builds |
 | iOS-safe code | `XDataBase.cpp` skips `system("pause")` on iOS; `FrameworkImGui/CMakeLists.txt` keeps `ImGuiOpenGLBackend.cpp` (the iOS vcpkg imgui port enables `opengl3-binding` with `IMGUI_IMPL_OPENGL_ES3`) |
@@ -66,11 +69,11 @@ Verified for the macOS native-only build (`build/macos-native-only`, outputs in
 `bin/macOS-NativeOnly/Release`, Release, 2026-12-30): `--game-selftest
 --shaderFlow metal` 78 PASS / 0 FAIL;
 `--compute-selftest --api metal --shaderFlow metal` PASS; `--fluid-selftest
---api metal --shaderFlow metal` PASS; strict-metal scenes 1/7/8 via
-`build/metal-port/native_flow_check.sh --flow metal` PASS (0 `[ERROR]`, 0
-`source=translated`; scene 1 88 native, scene 7 112, scene 8 121; diffs vs
-Vulkan baselines 0.00% / 0.48% / 51.85%); `--shaderFlow spirv` exits 1 with
-the validation message above (also with `--config config.json`).
+--api metal --shaderFlow metal` PASS; strict-metal scenes 1/7/8 (`--api metal
+--shaderFlow metal`, dumps compared with `scripts/compare_dumps.py`) PASS
+(0 `[ERROR]`, 0 `source=translated`; scene 1 88 native, scene 7 112, scene 8
+121; diffs vs Vulkan baselines 0.00% / 0.48% / 51.85%); `--shaderFlow spirv`
+exits 1 with the validation message above (also with `--config config.json`).
 
 ## Roots and prerequisites
 
@@ -140,7 +143,7 @@ T850/Lib/Release/iOS-Simulator/libFramework.a, libFrameworkImGui.a
 DayScene.app/
   DayScene        # Mach-O arm64, LC_BUILD_VERSION platform IOS (or IOSSIMULATOR), minos 17.0
   Info.plist      # generated from cmake/ios/Info.plist.in
-  config.json     # copied from T850/config.json; loaded at startup on iOS
+  config.json     # copied from T850/cmake/ios/config.json (iOS defaults; see Inputs and options); loaded at startup on iOS unless --config overrides it
   Shaders/        # all HLSL/GLSL/WGSL twins plus the 75 native .metal files
   Models/  Fonts/  Textures/  Scenes/  Layouts/
   _CodeSignature/ # ad-hoc signature written by the post-build codesign step
@@ -162,45 +165,133 @@ Xcode):
 ```bash
 codesign --force --sign "Apple Development: <your team>" bin/iOS/Release/DayScene.app
 xcrun devicectl device install app --device <device-udid> bin/iOS/Release/DayScene.app
-xcrun devicectl device process launch --device <device-udid> --console com.t850.dayscene
+xcrun devicectl device process launch --console --device <device-udid> com.t850.dayscene --scene 3
 
-# simulator (when a simulator runtime is installed)
-xcrun simctl boot "iPhone 16"
-xcrun simctl install booted bin/iOS-Simulator/Release/DayScene.app
-xcrun simctl launch --console booted com.t850.dayscene
+# simulator: pick an available device (for example iPhone 17e) and derive its UDID.
+# Run from the source root (T850/). Every run is --unattended, explicit --scene,
+# and bounded (e.g. --dump-frame).
+UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
+APP=bin/iOS-Simulator/Release/DayScene.app
+
+xcrun simctl boot "$UDID" || true
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" "$APP"
+
+xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+  --api metal --unattended --scene 3 --logLevel info --dump-frame 10
+
+xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+  --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene \
+  --logLevel info --dump-frame 10
+
+xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+  --api metal --unattended --scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene \
+  --logLevel info --dump-frame 10
+```
+
+Tokens after the bundle id reach `main(argc, argv)` verbatim, so the same
+options as the Mac build work (`--api`, `--scene`, `--sceneFile`, `--config`,
+`--dump-frame`, …). Check the output log for `[App] iOS launch arguments`,
+`[App] iOS bundle='…'`, `[FrameDumper] iOS dump directory '…'` (see Inputs
+and options), then retrieve the container:
+
+```bash
+DATA=$(xcrun simctl get_app_container "$UDID" com.t850.dayscene data)
+ls "$DATA/Library/Application Support/T850/DayScene"   # logs/T850.log, dumps_metal_f…/
 ```
 
 DayScene logs to the console (`[metal]` session tag, `source=native` per named
 shader/kernel). Environment variables can be passed through
-`xcrun simctl launch --console booted com.t850.dayscene` child env or Xcode's
-scheme (e.g. `MTL_DEBUG_LAYER=1`).
+`SIMCTL_CHILD_<NAME>=...` on `xcrun simctl launch` or Xcode's scheme
+(e.g. `MTL_DEBUG_LAYER=1`).
 
 ## Inputs and options
 
-iOS has no command line; runtime settings come from the bundled `config.json`
-(same schema as desktop, see
-[runtime configuration](../development/runtime-configuration.md)). The
-checked-in `T850/config.json` is the Windows launcher's saved state and is
-copied verbatim into the bundle, so with the current tree the iOS app starts
-with:
+CLI arguments work on iOS, with the same options as the Mac build (see
+[runtime configuration](../development/runtime-configuration.md)).
+Precedence: compiled defaults → bundled `config.json` → CLI arguments
+(`DaySceneMain` loads the config first, then `ApplyCommandLine` overrides
+it). `--config <path>` works too; relative paths resolve against the bundle
+as well as the executable directory (`ResolveConfigPath`).
 
-| Field | Value in the bundled `config.json` | Effect on iOS |
+The bundle ships its own iOS default configuration from
+`T850/cmake/ios/config.json` — not the desktop `T850/config.json`, which is
+Windows launcher state:
+
+```json
+{
+  "api": "metal",
+  "metalShaderFlow": "auto",
+  "postProcessMode": "compute",
+  "display": {
+    "width": 1280,
+    "height": 720,
+    "fullscreen": true,
+    "scene": 7
+  },
+  "devTools": {
+    "logLevel": "info",
+    "logToFile": true,
+    "logFile": "logs/T850.log"
+  }
+}
+```
+
+| Field | Value in the bundled `T850/cmake/ios/config.json` | Effect on iOS |
 |---|---|---|
-| `api` | `"vulkan"` | Forced to Metal (`iOS backend is Metal-only; forcing Metal`; hidden at log level `error`). |
-| `display.scene` | `7` | Backyard water scene (`Scenes/BackyardScene*.json`, models under `Models/Backyard/`). |
-| `display.width` / `height` | `2560` / `1440` | Ignored for layout: the window is fullscreen with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so the drawable is the native pixel size of the display (`SDL_GetWindowSizeInPixels`); the descriptor defaults to 1280x720 until the window exists. |
-| `devTools.logLevel` | `"error"` | Only `[ERROR]` lines are logged to the console. |
+| `api` | `"metal"` | Matches the Metal-only, translator-free iOS build. |
+| `metalShaderFlow` | `"auto"` | Native `.metal` first with translator fallback; the translator is compiled out, so this is native-only in practice. Validation still rejects `"spirv"` under `T850_METAL_NATIVE_ONLY`. |
+| `display.scene` | `7` | Backyard water scene — the populated startup scene the previous bundled launcher file ended up selecting on iOS. Override with `--scene N`. |
+| `display.width` / `height` | `1280` / `720` | Descriptor defaults only: the window is fullscreen with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so the drawable is the native pixel size of the display (`SDL_GetWindowSizeInPixels`). |
+| `display.fullscreen` | `true` | Also forced in `LinuxFramework` on iOS. |
+| `devTools.logLevel` | `"info"` | Startup bundle/cache/config/log/dump path lines are emitted on the console and in the log file. |
+| `devTools.logToFile` / `logFile` | `true` / `"logs/T850.log"` | Persistent log under the writable cache directory (see Paths below). |
 | `postProcessMode` | `"compute"` | Compute post-processing (native Metal compute kernels). |
-| `metalShaderFlow` | absent → `"auto"` | Native `.metal` only in this build. Validation rejects `"spirv"` under `T850_METAL_NATIVE_ONLY` regardless of the config's `api` (the build always runs Metal, even though the launcher file says `"vulkan"`). |
 
-To change the startup scene or log level, edit `T850/config.json` before
-building or replace `DayScene.app/config.json` in the built bundle and re-sign
-(`codesign --force --sign - DayScene.app`); if `config.json` is removed the
-compiled defaults apply (scene 0 Sandbox with `Models/DamagedHelmet.glb`,
-`api=metal`, `metalShaderFlow=auto`, log level `verbose`). Launcher-only keys
-(`targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial`,
-`webBrowser`) are accepted and ignored, and a UTF-8 BOM is skipped, so
-`DayScene --config config.json` works on macOS/Linux too.
+`T850/config.json`'s launcher-state keys (`targetPlatform`, `architecture`,
+`configuration`, `androidDeviceSerial`, `webBrowser`) are still accepted and
+ignored if a desktop config is passed with `--config`, and a UTF-8 BOM is
+skipped. To change the startup scene or log level for a build, edit
+`T850/cmake/ios/config.json` and rebuild, or replace `DayScene.app/config.json`
+in the built bundle and re-sign (`codesign --force --sign - DayScene.app`);
+if `config.json` is removed, the compiled defaults apply (scene 0 Sandbox
+with `Models/DamagedHelmet.glb`, `api=metal`, `metalShaderFlow=auto`, log
+level `verbose`).
+
+### Default scene content on iOS
+
+Scenes 2 (Quake3Mock) and 3 (RagdollEditor) load the demo helmet
+(`Models/DamagedHelmet.glb`, the `g_config.modelPath` default) unless a
+`--sceneFile` gives them real content; scene 4 (SceneTemplate) is blank
+without a scene file. Use real bundled content for gates:
+
+- `--scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene` (the Quake level)
+- `--scene 4 --sceneFile Scenes/HeightmapExample.t8scene`
+
+Relative `--sceneFile` paths resolve through the bundle base path
+(`ResourceLocator`), so they work even though the process cwd is not relied
+on for config/asset lookup.
+
+### Writable app directory
+
+The bundle is read-only, so frame dumps, logs and caches go to
+`Application Support/T850/DayScene` via `SDL_GetPrefPath("T850", "DayScene")`.
+`DaySceneMain` logs the resolved paths at startup (`logLevel: info` in the
+bundled config makes them visible):
+
+```text
+[LinuxFramework] iOS asset base path '…/DayScene.app', writable cache path '…/Application Support/T850/DayScene'
+[App] iOS bundle='…/DayScene.app', writable cache='…/Application Support/T850/DayScene', config='…/DayScene.app/config.json' (loaded=1)
+[App] iOS log file '…/Application Support/T850/DayScene/logs/T850.log'
+[App] iOS launch arguments (N): …
+[FrameDumper] iOS dump directory '…/Application Support/T850/DayScene/dumps_metal_f<frame>_<timestamp>' (writable cache '…')
+```
+
+Retrieve them on the Simulator with
+`xcrun simctl get_app_container <udid> com.t850.dayscene data` and look under
+`Library/Application Support/T850/DayScene/`. Note the bundled iOS default
+`display.scene` is 7, so a bare launch dumps/logs from Backyard unless a CLI
+`--scene`/`--sceneFile` overrides it.
 
 - Touches are delivered by SDL3 as mouse events (single finger → mouse
   position/left button), gamepads through `SDL_INIT_GAMEPAD`
@@ -251,11 +342,39 @@ SDL3, imgui, Jolt, Recast, Detour). `T850_AUTO_INSTALL_VCPKG_DEPS=ON`
 configure was exercised for the iOS device build; it installs from the binary
 cache without removing the `arm64-osx` or simulator packages.
 
-Not verified on this host: launching the app on a device or simulator (see
-Known limitations). The macOS-hosted Metal driver, compute and native shader
-paths shared by iOS were re-verified in the same tree with the default
-`native_gate.sh` (PASS) and with the translator-free macOS build (see Native
-Metal mode above).
+Simulator run (iPhone 17e, 2026-12-30): both iOS targets built from empty
+build directories, rc 0; each bundle's `config.json` was byte-identical to
+`cmake/ios/config.json`, `plutil -lint` OK, `codesign --verify --deep
+--strict` OK, `vtool` showed platform IOS / IOSSIMULATOR, minos 17.0, sdk
+27.3, and `otool -L` showed no Vulkan/MoltenVK/glslang/SPIRV dylibs with
+`_SDL_main`/`_SDL_RunApp` symbols. Installed and launched with
+`xcrun simctl launch --console --terminate-running-process "$UDID"
+com.t850.dayscene --api metal ...`:
+
+- `--scene 4 --unattended --dump-frame 5 --width 640 --height 360
+  --logLevel info` logged the 14 launch arguments,
+  `config='config.json' (loaded=1)`, the bundle/cache paths and the iOS log
+  file path, then dumped `RT_Dump_BackBuffer.ppm` + `snapshot.json` to
+  `<container>/Library/Application Support/T850/DayScene/dumps_metal_f5_.../`
+  and exited 0; `logs/T850.log` exists in the container.
+- `--scene 3` selected RagdollEditor despite the bundled default scene 7,
+  proving CLI overrides the config, and aborts at its first mesh draw on the
+  known simulator render-target limit ("This set of render targets requires
+  36 bytes of pixel storage. This device supports 32 bytes.").
+- `--scene 4 --sceneFile Scenes/HeightmapExample.t8scene` loaded the bundled
+  scene (`[SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1
+  cameras, 1 lights)`) from the bundle path, then simulator pipeline limits
+  block rendering.
+- With `MTL_DEBUG_LAYER=1` on the simulator the app aborts earlier, on
+  `MTLSamplerBorderColorOpaqueWhite is not supported on this device` when
+  creating RT sampler states — an observed simulator/debug-layer note, not a
+  pass/fail.
+
+Not run: a physical iPhone (the environment block is lifted for the
+Simulator; device verification is still open). The macOS-hosted Metal driver,
+compute and native shader paths shared by iOS were re-verified in the same
+tree with the default macOS self-tests and strict-metal scene gates (PASS)
+and with the translator-free macOS build (see Native Metal mode above).
 
 ## Stop conditions and failure classification
 
@@ -267,16 +386,19 @@ Metal mode above).
 | `imgui_impl_opengl3.h file not found` | The iOS imgui package was installed without `opengl3-binding`; reinstall with `imgui[docking-experimental,metal-binding,opengl3-binding,sdl3-binding]:arm64-ios`. |
 | `'displaySyncEnabled' is unavailable: not available on iOS` / `'system' is unavailable` | Guarded by `OS_IOS` in `MetalDriver.mm` and `XDataBase.cpp`; make sure `OS_IOS` is defined (`TARGET_OS_IPHONE` in `Config.h`) and `T850_PLATFORM_IOS=1` is in the target defines. |
 | App exits at startup with `Metal shader flow 'spirv' requires the SPIR-V translator ...` | The bundled `config.json` sets `metalShaderFlow: "spirv"`; the iOS build is translator-free — use `auto` or `metal`. |
-| `xcrun simctl ...: /Library/Developer/PrivateFrameworks/CoreSimulator.framework/...: No such file or directory` | The Xcode install has no simulator runtime (trimmed Xcode or Command Line Tools only). Install the iOS platform/runtime (`xcodebuild -downloadPlatform iOS` or full Xcode) to run in the simulator. |
-| App launches but assets are missing (`Shaders/...` open failures) | Check the bundle contains the asset folders (`ls DayScene.app`) and the log shows `[LinuxFramework] iOS asset base path '.../DayScene.app', cache path '.../Application Support/T850/DayScene'` (paths must be inside the app bundle/container). |
+| `xcrun simctl ...: /Library/Developer/PrivateFrameworks/CoreSimulator.framework/...: No such file or directory` | The Xcode install has no simulator runtime (trimmed Xcode or Command Line Tools only). Install the iOS platform/runtime (`xcodebuild -downloadPlatform iOS` or full Xcode) to run in the simulator. The Simulator is available with Xcode 27.3 / iOS 27.3; use an available device from `xcrun simctl list devices available` (for example iPhone 17e). |
+| App launches but assets are missing (`Shaders/...` open failures) | Check the bundle contains the asset folders (`ls DayScene.app`) and the log shows `[LinuxFramework] iOS asset base path '.../DayScene.app', writable cache path '.../Application Support/T850/DayScene'` (paths must be inside the app bundle/container). |
+| `simctl launch --console` does not return after `--dump-frame` | The `OS_IOS` `main` should `std::exit` when `DaySceneMain` returns; a hang means the loop is still running (e.g. no `--dump-frame`/quit path) — bound the run and check `[App] iOS launch arguments`. |
 
 ## Known limitations
 
-- Not run on a device or simulator on this host: `xcodebuild -version` works
-  and both iOS SDKs are present, but `/Library/Developer` only contains
-  CommandLineTools (no `CoreSimulator.framework`, no simulator runtimes), so
-  `xcrun simctl` fails and no device is attached. Device/simulator runtime
-  verification is the remaining step.
+- Simulator rendering limits (iPhone 17e, observed 2026-12-30): the 36-byte
+  GBuffer render-target set exceeds the simulator's 32-byte device limit, so
+  scene 3 aborts at its first mesh draw; scene 4 loads its bundled scene but
+  pipeline limits block rendering. With `MTL_DEBUG_LAYER=1` the simulator
+  aborts earlier on `MTLSamplerBorderColorOpaqueWhite`. Launch, CLI override,
+  config load and dump/log paths are verified; full scene rendering on the
+  simulator and physical devices remain open.
 - Minimum iOS 17.0 (MSL 3.0 / Metal 3 argument buffers; vcpkg triplets pinned
   to 17.0). `T850_METAL_NATIVE_ONLY` builds have no `--shaderFlow spirv`.
 - The bundle copies every asset directory (about 1.7 GB); no on-demand or
@@ -289,11 +411,16 @@ Metal mode above).
   SDL3's mouse emulation (no multi-touch gestures, no on-screen keyboard
   configuration beyond SDL's default).
 - `T8ditor` (and the `Levels`/editor workflows) are not built for iOS.
-- `config.json` is the only runtime configuration source (no CLI arguments);
-  changing it requires editing `T850/config.json` before building or replacing
-  the bundle copy and re-signing. The checked-in file is Windows launcher
-  state, so its startup scene is the launcher's last saved scene (currently 7,
-  Backyard).
+- The bundled `config.json` comes from `T850/cmake/ios/config.json`, not the
+  Windows launcher state in `T850/config.json`; CLI arguments override it, so
+  the file is not the only runtime configuration source. Changing defaults
+  means editing `T850/cmake/ios/config.json` and rebuilding (or replacing the
+  bundle copy and re-signing); the bundled default startup scene is 7
+  (Backyard).
+- Some debug-only relative write paths (benchmark output/report, runtime
+  telemetry, `matrix_dump.csv`/`Logs` dumps, ImGui layout seed) still resolve
+  against the process cwd on iOS rather than the writable cache directory;
+  the main log, frame dumps and caches do use `Application Support/T850/DayScene`.
 
 ## Cleanup
 

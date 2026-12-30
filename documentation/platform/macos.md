@@ -2,9 +2,9 @@
 
 Status: verified 2026-12-29 on macOS 27.3.1 arm64 (Apple M5, AppleClang 21,
 CMake 4.5.2, vcpkg pinned submodule, Vulkan Loader 1.4.341, MoltenVK 1.4.2,
-SPIRV-Cross 1.4.341); re-verified 2026-12-30 (`native_gate.sh` PASS) after the
-translator-free (`T850_METAL_NATIVE_ONLY`) and iOS build wiring landed (see
-[iOS build and run](ios.md)).
+SPIRV-Cross 1.4.341); re-verified 2026-12-30 (macOS self-tests and strict-metal
+scene gates PASS) after the translator-free (`T850_METAL_NATIVE_ONLY`) and iOS
+build wiring landed (see [iOS build and run](ios.md)).
 
 macOS has two graphics backends:
 
@@ -72,7 +72,7 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - `MTL_DEBUG_LAYER=1` scene 0/1 and T8ditor runs: no validation assertions.
 - T8ditor `--api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30`:
   exit 0, full editor UI over the Metal scene.
-- Native shader flow (`--shaderFlow`, 2026-12-29): `native_check audit-all`
+- Native shader flow (`--shaderFlow`, 2026-12-29): native-shader audit
   363 passed / 0 failed / 0 missing (all 75 `.metal` files vs the translator and
   `compute_kernels.json` across 286 recorded graphics permutations, base/extra
   mesh/quad families and every compute kernel). Strict `--shaderFlow metal`
@@ -85,9 +85,12 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
   `--shaderFlow metal --dump-frame 30` rc 0 with 90 native / 0 translated
   shaders; `MTL_DEBUG_LAYER=1` clean; benchmark 1280×720 600 f avg 10.60 ms
   (94 fps), same as the translated path.
-- `--benchmark --benchmarkFrames 600 --width 1280 --height 720`: 600 samples,
-  exit 0, ~10.7–12.8 ms average (78–93 fps; single frame in flight, see Known
-  limitations). Scene 0 interactive ~104–119 fps.
+- `--benchmark --benchmarkFrames 600 --width 1280 --height 720` (scene 1,
+  on-screen): measured after the private sampled-texture change at 9.08 ms
+  average, 8.82 ms median, 11.57 ms p95 (600 frames, exit 0; earlier
+  measurements were ~10.7–12.8 ms). Scene 0 interactive ~104–119 fps.
+  See Known limitations for the remaining 16.7 ms first-few-hundred-frames
+  observation.
 
 ### Translator-free (native-only) build
 
@@ -186,6 +189,16 @@ Run from the output directory (`T850/bin/macOS/Release`). The native Metal
 backend is the default; `--api metal` is explicit, `--api vulkan` selects the
 MoltenVK fallback:
 
+Default scene content (verified in `DayScene/Application.cpp` scene order and
+the scenes' `CreateAssets`): scene 2 (Quake3Mock) and scene 3
+(RagdollEditor) load the demo helmet by default — both fall back to
+`g_config.modelPath`, whose default is `Models/DamagedHelmet.glb`
+(`Framework/include/core/Config.h`) — unless `--sceneFile` gives them real
+content. Scene 4 (SceneTemplate) is blank without a scene file: it requires
+an explicit `--sceneFile` or hosted scene document
+(`SceneTemplate::InitVars` errors when the path is empty and `CreateAssets`
+returns early). Use real content for gates:
+
 ```bash
 cd bin/macOS/Release
 
@@ -195,6 +208,23 @@ cd bin/macOS/Release
 # Scene 1 (DayScene, Sponza) deterministic frame dump -> dumps_metal_f120_*/
 ./DayScene --api metal --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+
+# Scene 2 (Quake3Mock) with the real Quake level — bare `--scene 2` loads the
+# demo helmet instead. File: T850/Assets/Scenes/Q3/q3dm6_mod_3.t8scene.
+./DayScene --api metal --scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene \
+  --width 1280 --height 720 --dump-frame 120 \
+  --regressionFixedDt 0.0166666667 --unattended --logLevel info
+
+# Scene 3 (RagdollEditor) — bare `--scene 3` loads the demo helmet (default
+# model); use a --sceneFile for authored content.
+./DayScene --api metal --scene 3 --width 640 --height 360 --unattended \
+  --logLevel info
+
+# Scene 4 (SceneTemplate) with real content — bare `--scene 4` is blank
+# without a scene file. File: T850/Assets/Scenes/HeightmapExample.t8scene.
+./DayScene --api metal --scene 4 --sceneFile Scenes/HeightmapExample.t8scene \
+  --width 1280 --height 720 --dump-frame 120 \
+  --regressionFixedDt 0.0166666667 --unattended --logLevel info
 
 # Same scene with strict native MSL (--shaderFlow metal) or strict translation (spirv)
 ./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 \
@@ -247,6 +277,8 @@ macOS-specific environment variables and switches:
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
+| `T850_METAL_DISABLE_BC=1` | Test only: force DXT textures through CPU decompression to RGBA8 instead of direct BC1/BC2/BC3 upload. |
+| `T850_METAL_FORCE_HALF_CUBE=1` | Test only: force float cube maps to RGBA16F even on devices with 32-bit float filtering. |
 | `VK_LOADER_DEBUG=error,warn` | Loader diagnostics when no Vulkan device is found on the fallback path. |
 | `MVK_CONFIG_LOG_LEVEL=1` | Quieter MoltenVK startup banner (`[mvk-info]` extension list). |
 
@@ -269,9 +301,13 @@ macOS-specific environment variables and switches:
   (13 gates; ~2–4 minutes as each step does GPU readbacks).
 - `backyard8_regression.py --api metal`: `RESULT: PASS` — all 9 captures plus
   both level checks (lake −0.0434 m, water −0.1683 m).
-- `--benchmark`: JSON with 600 frame samples, exit 0. Native Metal measures
-  ~10.7–12.8 ms average (78–93 fps) at 1280x720; the Vulkan/MoltenVK fallback
-  measures 5.9–8.2 ms (122–168 fps) because it overlaps 3 frames in flight.
+- `--benchmark`: JSON with 600 frame samples, exit 0. Scene 1 on-screen after
+  the private sampled-texture change measures 9.08 ms average, 8.82 ms
+  median, 11.57 ms p95 at 1280x720 (earlier ~10.7–12.8 ms); the
+  Vulkan/MoltenVK fallback measures 5.9–8.2 ms (122–168 fps) with 3 frames
+  in flight. No-present scene 1 measures 5.66 ms average (median 5.24 ms,
+  p95 7.77 ms) with `--benchmarkNoPresent --benchmarkFrames 1200`, down from
+  7.06 ms before the change (see Known limitations).
 - T8ditor: loads `Scenes/DayScene.t8scene` on Metal (default) or Vulkan,
   renders the full editor UI, dumps 10 RTs at `--dump-frame 30`, and exits 0.
 
@@ -290,16 +326,37 @@ macOS-specific environment variables and switches:
 
 ## Known limitations
 
-- Native Metal keeps one frame in flight and waits for the previous command
-  buffer at `BeginFrame`; that is why the benchmark average is below the
-  MoltenVK 3-frames-in-flight number. Overlapping 2–3 frames is future work.
+- Static sampled textures now use `MTLStorageModePrivate`, uploaded through
+  a batched staging blit (one shared staging buffer and one pending blit
+  command buffer, committed without per-texture waits), and Native Metal
+  keeps one frame in flight, waiting for the previous command buffer at
+  `BeginFrame` (`MetalDriver::BeginFrame` → `WaitPreviousFrame`). The
+  private-texture change was the larger measured cause of the scene 1 gap
+  to MoltenVK: before it, scene 1 measured 7.06 ms against Vulkan's 4.35 ms
+  (`--benchmark --benchmarkNoPresent --benchmarkFrames 1200` at 1280×720);
+  after it, 5.66 ms average (median 5.24 ms, p95 7.77 ms) in one run, with a
+  separate measurement at 5.43 ms average and repeated runs under background
+  load varying upward — so read the 5.66 ms as a measured result, not a
+  guaranteed bound. On-screen, scene 1 (`--benchmark --benchmarkFrames 600`)
+  measures 9.08 ms average, 8.82 ms median, 11.57 ms p95 (earlier
+  ~10.7–12.8 ms). The first-few-hundred-frames group of frames sitting at
+  about 16.7 ms remains an open observation to investigate later. One frame
+  in flight is still a real limitation: overlapping 2–3 frames (Vulkan uses
+  `kBackBufferCount = 3`) is future work.
 - Precompiled MSL / `MTLBinaryArchive` persistence is not implemented yet; MSL
   is compiled at pipeline creation via `newLibraryWithSource` (runtime Metal
   compiler), so first use of a shader costs compile time.
 - GPU timestamp profiling (`--profileGpu`) has no Metal backend yet; the CPU
   profiler works. `--profile` GPU backend returns no GPU samples on Metal.
-- DXT textures are CPU-decompressed to RGBA8 (Vulkan uses BC formats on some
-  paths); visual comparison passes within tolerance.
+- DXT textures upload directly as BC1/BC2/BC3 (`BC1_RGBA`/`BC2_RGBA`/
+  `BC3_RGBA`) on devices with `supportsBCTextureCompression` (Mac) and are
+  CPU-decompressed to RGBA8 only when the device lacks BC (e.g. simulator/
+  phone GPUs without BC); visual comparison passes within tolerance. Float
+  cube maps are RGBA32F on devices with 32-bit float filtering (Mac) and
+  RGBA16F otherwise. The dynamic `CreateFloatTexture`/`UpdateFloatData`
+  path is unchanged. Test overrides `T850_METAL_DISABLE_BC=1` and
+  `T850_METAL_FORCE_HALF_CUBE=1` force the decompressed / half-cube paths
+  for comparison.
 - The SSAO channel of `ShadowAccum` differs from MoltenVK by a few levels
   (float depth reconstruction / cross-compiler ULP differences); backbuffer
   difference is within tolerance 8.

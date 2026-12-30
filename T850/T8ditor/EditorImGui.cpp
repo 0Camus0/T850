@@ -33,7 +33,14 @@
 namespace t8ditor {
 
 // ── Module state ──────────────────────────────────────
-static t850::ImGuiSystem      s_imguiSystem;
+// Heap-owned on purpose: the frame-dump automation leaves through exit(0), which
+// runs static destructors. A static ImGuiSystem would then call Shutdown() and log
+// through EditorLogCallback after s_logMutex has already been destroyed, and libc++
+// throws "mutex lock failed" from std::mutex::lock.
+static t850::ImGuiSystem& EditorImGuiSystem() {
+  static t850::ImGuiSystem* system = new t850::ImGuiSystem();
+  return *system;
+}
 static bool                   s_inited = false;
 static bool                   s_showAppearanceDialog = false;
 static int                    s_editorTheme = 0;
@@ -416,7 +423,7 @@ bool ImGuiInit(t850::RootFramework* fw, bool enablePlatformWindows) {
   if (s_inited) return true;
   if (!fw || !fw->pVideoDriver) return false;
   s_globalLayoutPath = s_transientCapture ? std::string{} : BuildGlobalLayoutPath();
-  s_inited = s_imguiSystem.Init(fw, s_globalLayoutPath.empty() ? nullptr : s_globalLayoutPath.c_str(), true, enablePlatformWindows && !s_transientCapture);
+  s_inited = EditorImGuiSystem().Init(fw, s_globalLayoutPath.empty() ? nullptr : s_globalLayoutPath.c_str(), true, enablePlatformWindows && !s_transientCapture);
   if (s_inited) {
     s_allowCustomSceneLayout = false;
     ApplyArtistEditorStyle();
@@ -427,20 +434,20 @@ bool ImGuiInit(t850::RootFramework* fw, bool enablePlatformWindows) {
 // ── Shutdown ──────────────────────────────────────────
 void ImGuiShutdown() {
   if (!s_inited) return;
-  s_imguiSystem.Shutdown();
+  EditorImGuiSystem().Shutdown();
   s_inited = false;
 }
 
 // ── NewFrame ──────────────────────────────────────────
 void ImGuiNewFrame() {
   if (!s_inited) return;
-  s_imguiSystem.NewFrame(true);
+  EditorImGuiSystem().NewFrame(true);
 }
 
 // ── Render ────────────────────────────────────────────
 void ImGuiRender() {
   if (!s_inited) return;
-  s_imguiSystem.Render();
+  EditorImGuiSystem().Render();
   SaveGlobalLayoutIfDirty();
 }
 
@@ -460,7 +467,7 @@ void ImGuiSetNextNativeEditorWindow(float offsetX, float offsetY, float width, f
 }
 
 ImTextureID ImGuiTextureID(t850::BaseDriver* driver, t850::Texture* texture) {
-  return driver ? s_imguiSystem.GetTextureID(texture) : (ImTextureID)nullptr;
+  return driver ? EditorImGuiSystem().GetTextureID(texture) : (ImTextureID)nullptr;
 }
 
 static float ToolbarButtonWidth(const char* label, float minWidth) {
@@ -986,7 +993,7 @@ int ImGuiDrawRTDebugPanel(int selectedRT) {
       bool isSel = (selectedRT == globalIdx);
       if (isSel) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 0, 1));
 
-      ImTextureID srv = s_imguiSystem.GetTextureID(tex);
+      ImTextureID srv = EditorImGuiSystem().GetTextureID(tex);
       if (srv) {
         ImGui::Image(srv, ImVec2(140, 79));
         if (ImGui::IsItemClicked()) selectedRT = globalIdx;
@@ -1005,7 +1012,7 @@ int ImGuiDrawRTDebugPanel(int selectedRT) {
       bool isSel = (selectedRT == globalIdx);
       if (isSel) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 0, 1));
 
-      ImTextureID srv = s_imguiSystem.GetTextureID(rt->pDepthTexture);
+      ImTextureID srv = EditorImGuiSystem().GetTextureID(rt->pDepthTexture);
       if (srv) {
         ImGui::Image(srv, ImVec2(140, 79));
         if (ImGui::IsItemClicked()) selectedRT = globalIdx;
@@ -1061,7 +1068,7 @@ bool ImGuizmoManipulate(const float* view, const float* proj,
 
 // ── Mouse wheel ───────────────────────────────────────
 float ImGuiConsumeWheelDelta() {
-  return s_imguiSystem.ConsumeWheelDelta();
+  return EditorImGuiSystem().ConsumeWheelDelta();
 }
 
 // ── File dialog (Win32) ───────────────────────────────

@@ -54,10 +54,16 @@ public:
 
 #ifdef __EMSCRIPTEN__
   std::string api = "webgpu";
+#elif defined(__APPLE__)
+  // Native Metal is the default macOS backend; pass --api vulkan for the MoltenVK fallback.
+  std::string api = "metal";
 #else
   std::string api = "d3d11";
 #endif
   std::string webgpuShaderFlow = "auto";
+  // Metal backend shader source flow: "auto" (native .metal then translator fallback),
+  // "metal" (strict native) or "spirv" (strict HLSL->SPIR-V->MSL translator).
+  std::string metalShaderFlow = "auto";
   int webgpuDeviceRecoveryAttempts = 3;
   int width = 1280;
   int height = 720;

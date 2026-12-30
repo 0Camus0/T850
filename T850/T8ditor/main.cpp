@@ -15,7 +15,7 @@
 // of forking it. See EDITOR.md (Phase 1) for the design.
 
 #include <Config.h>
-#ifdef OS_LINUX
+#if defined(OS_LINUX) || defined(OS_MAC)
     #include <core/LinuxFramework.h>
 #elif defined(OS_WINDOWS)
     #include <core/windows/Win32Framework.h>
@@ -28,6 +28,8 @@
 #include <utils/Log.h>
 #include <utils/ResourceLocator.h>
 
+#include <cctype>
+#include <cstdio>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -56,7 +58,11 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
   }
 
   t850::ApplicationDesc desc;
+#if defined(OS_MAC)
+  desc.api       = t850::GraphicsApi::METAL;
+#else
   desc.api       = t850::GraphicsApi::D3D12;
+#endif
   desc.height    = 720;
   desc.width     = 1280;
   desc.videoMode = t850::VideoMode::WINDOWED;
@@ -83,6 +89,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
       else if (v == "d3d11" || v == "D3D11" || v == "dx11")   desc.api = t850::GraphicsApi::D3D11;
       else if (v == "vulkan" || v == "Vulkan" || v == "vk")   desc.api = t850::GraphicsApi::VULKAN;
       else if (v == "gl" || v == "GL" || v == "opengl")       desc.api = t850::GraphicsApi::OPENGL;
+      else if (v == "metal" || v == "Metal")                  desc.api = t850::GraphicsApi::METAL;
     }
     else if (a == "--width"  && i + 1 < argc) desc.width  = std::stoi(argv[++i]);
     else if (a == "--height" && i + 1 < argc) desc.height = std::stoi(argv[++i]);
@@ -93,6 +100,28 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
     else if (a == "--d3d12debug") t850::g_config.flags.d3d12Debug = true;
     else if (a == "--postProcessMode" && i + 1 < argc) {
       t850::g_config.postProcessMode = t850::config::ParsePostProcessMode(argv[++i]);
+    }
+    else if (a == "--shaderFlow") {
+      if (i + 1 >= argc || argv[i + 1][0] == '-') {
+        std::fprintf(stderr, "--shaderFlow requires auto, metal, wgsl, spirv or legacyHLSL\n");
+        return 2;
+      }
+      std::string v = argv[++i];
+      for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (v != "auto" && v != "metal" && v != "wgsl" && v != "spirv" && v != "legacyhlsl") {
+        std::fprintf(stderr, "Invalid shader flow '%s'; expected auto, metal, wgsl, spirv or legacyHLSL\n", v.c_str());
+        return 2;
+      }
+      // Same mapping as ConfigRuntime::ApplyCommandLine: auto/spirv set both flows,
+      // metal sets only the Metal flow, wgsl/legacyHLSL only the WebGPU flow.
+      if (v == "auto" || v == "spirv") {
+        t850::g_config.metalShaderFlow = v;
+        t850::g_config.webgpuShaderFlow = v;
+      } else if (v == "metal") {
+        t850::g_config.metalShaderFlow = v;
+      } else {
+        t850::g_config.webgpuShaderFlow = v;
+      }
     }
     else if (a == "--terrain-editor-selftest") terrainSelfTest = true;
     else if (a == "--editor-extension-selftest") extensionSelfTest = true;
@@ -154,7 +183,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
   if (extensionSelfTest) static_cast<t8ditor::EditorApp*>(g_pApp)->EnableExtensionSelfTest();
   pApp   = g_pApp;  // RenderMesh::Load() uses this global
 
-#ifdef OS_LINUX
+#if defined(OS_LINUX) || defined(OS_MAC)
   g_pFramework = new t850::LinuxFramework(g_pApp);
   g_pFramework->InitGlobalVars();
   g_pFramework->OnCreateApplication(desc);

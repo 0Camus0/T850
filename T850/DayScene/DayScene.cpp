@@ -1464,7 +1464,8 @@ void DayScene::FinishBenchmarkRun(float durationSecs) {
     result.provider = pFramework->pVideoDriver->ProviderTag();
     result.backend = pFramework->pVideoDriver->UnderlyingBackendTag();
     result.adapterId = pFramework->pVideoDriver->ProfilingAdapterId();
-    result.shaderFlow = g_config.webgpuShaderFlow;
+    result.shaderFlow = std::string(pFramework->pVideoDriver->ApiTag()) == "metal"
+      ? g_config.metalShaderFlow : g_config.webgpuShaderFlow;
     result.p95Ms = Percentile(sorted, 95.0);
     result.averageMs = averageMs;
     result.medianMs = Percentile(sorted, 50.0);
@@ -1486,11 +1487,18 @@ void DayScene::FinishBenchmarkRun(float durationSecs) {
 
     m_benchmarkFinished = true;
     m_benchmarkStatus = "Benchmark matrix complete: " + m_benchmarkMatrixReportPath;
-    return;
+    // Benchmark runs are batch jobs: after the report/JSON is on disk leave instead of
+    // freezing the simulation on the last frame until the window is closed.
+    T8_LOG_INFO("[Benchmark] Matrix complete; exiting");
+    exit(0);
   }
 
   m_benchmarkFinished = true;
   m_benchmarkStatus = "Benchmark complete: " + BuildBenchmarkOutputPath();
+  // Restore the pre-matrix behavior promised by --help ("write benchmark JSON, then exit").
+  // The GUI kept showing the frozen final frame forever after 4e13e373 dropped the old exit(0).
+  T8_LOG_INFO("[Benchmark] Complete; exiting");
+  exit(0);
 }
 
 void DayScene::WriteBenchmarkMatrixReport() const {

@@ -1842,7 +1842,12 @@ void TestShaderFlowConfiguration() {
   try { config::ValidateConfig(invalidRecoveryBudget); }
   catch (const std::invalid_argument&) { rejectedRecoveryBudget = true; }
   Require(rejectedRecoveryBudget, "invalid WebGPU recovery budget was accepted");
+#if defined(T850_METAL_NATIVE_ONLY)
+  // Native-only builds compile out the HLSL -> SPIR-V -> MSL translator: spirv is rejected.
+  const auto modes = {"auto", "wgsl"};
+#else
   const auto modes = {"auto", "wgsl", "spirv"};
+#endif
 #ifdef __EMSCRIPTEN__
   const std::string expectedApi = "webgpu";
 #elif defined(_M_IX86)
@@ -1897,6 +1902,57 @@ void TestShaderFlowConfiguration() {
     bool rejected = false;
     try { parse(defaults, arguments); } catch (const std::invalid_argument&) { rejected = true; }
     Require(rejected, "Invalid or missing shader flow silently accepted");
+  }
+  { Config freshDefaults; Require(freshDefaults.metalShaderFlow == "auto", "Metal shader flow must default to auto"); }
+  {
+#if defined(OS_MAC) || defined(__APPLE__)
+    // "metal" is a known graphics API only on Apple platforms (see IsKnownGraphicsApi).
+    Config metalStrict;
+    metalStrict.api = "metal";
+    parse(metalStrict, {"DayScene", "--shaderFlow", "metal", "--width", "640"});
+    Require(config::ValidateConfig(metalStrict), "Valid metal shader flow rejected");
+    Require(metalStrict.metalShaderFlow == "metal" && metalStrict.webgpuShaderFlow == "auto" &&
+            metalStrict.width == 640, "Metal-only shader flow override mis-applied");
+    Config metalSpirv;
+    metalSpirv.api = "metal";
+    parse(metalSpirv, {"DayScene", "--shaderFlow", "SPIRV"});
+#if defined(T850_METAL_NATIVE_ONLY)
+    bool metalSpirvRejected = false;
+    try { config::ValidateConfig(metalSpirv); } catch (const std::invalid_argument&) { metalSpirvRejected = true; }
+    Require(metalSpirvRejected && metalSpirv.metalShaderFlow == "spirv" &&
+            metalSpirv.webgpuShaderFlow == "spirv",
+            "Native-only Metal build accepted the translator-only spirv shader flow");
+#else
+    Require(config::ValidateConfig(metalSpirv) && metalSpirv.metalShaderFlow == "spirv" &&
+            metalSpirv.webgpuShaderFlow == "spirv", "Shared spirv shader flow override mis-applied");
+#endif
+    Config metalWgsl;
+    metalWgsl.api = "metal";
+    metalWgsl.metalShaderFlow = "wgsl";
+    bool metalWgslRejected = false;
+    try { config::ValidateConfig(metalWgsl); } catch (const std::invalid_argument&) { metalWgslRejected = true; }
+    Require(metalWgslRejected, "wgsl Metal shader flow was accepted for api=metal");
+#endif
+    Config webgpuMetal;
+    webgpuMetal.api = expectedApi;
+    webgpuMetal.webgpuShaderFlow = "metal";
+    bool webgpuMetalRejected = false;
+    try { config::ValidateConfig(webgpuMetal); } catch (const std::invalid_argument&) { webgpuMetalRejected = true; }
+    Require(webgpuMetalRejected, "metal WebGPU shader flow was accepted");
+#if defined(OS_MAC) || defined(__APPLE__)
+    Config metalJson;
+    metalJson.api = "metal";
+    config::RuntimeConfigJson metalJsonFields;
+#if defined(T850_METAL_NATIVE_ONLY)
+    const std::string jsonMetalFlow = "metal";
+#else
+    const std::string jsonMetalFlow = "spirv";
+#endif
+    metalJsonFields.metalShaderFlow = jsonMetalFlow;
+    config::ApplyConfigJson(metalJsonFields, metalJson);
+    Require(metalJson.metalShaderFlow == jsonMetalFlow && config::ValidateConfig(metalJson),
+            "Metal shader flow JSON setting ignored");
+#endif
   }
   defaults.webgpuShaderFlow = "invalid";
   bool rejected = false;

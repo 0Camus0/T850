@@ -67,7 +67,9 @@ bool EditorLineRenderer::Create() {
     fstr = defines + fstr;
   }
 
-  int shaderID = t850::g_pBaseDriver->CreateShader(vstr, fstr);
+  const char* vsName = useGL ? "Shaders/VS_EditorLine.glsl" : "Shaders/VS_EditorLine.hlsl";
+  const char* fsName = useGL ? "Shaders/FS_EditorLine.glsl" : "Shaders/FS_EditorLine.hlsl";
+  int shaderID = t850::g_pBaseDriver->CreateShader(vstr, fstr, t850::ShaderKey(), vsName, fsName);
   m_shader = t850::g_pBaseDriver->GetShaderIdx(shaderID);
   if (!m_shader) {
     T8_LOG_ERROR("[T8ditor] EditorLineRenderer: shader compile failed");

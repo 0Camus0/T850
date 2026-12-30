@@ -370,7 +370,9 @@ void DumpLocked() {
         << "  \"backend\":\"" << g_pBaseDriver->UnderlyingBackendTag() << "\",\n"
         << "  \"adapterId\":\"" << g_pBaseDriver->ProfilingAdapterId() << "\",\n";
   }
-  out << "  \"shaderFlow\":\"" << JsonEscape(g_config.webgpuShaderFlow) << "\",\n"
+  const std::string shaderFlow = (g_pBaseDriver && std::string(g_pBaseDriver->ApiTag()) == "metal")
+    ? g_config.metalShaderFlow : g_config.webgpuShaderFlow;
+  out << "  \"shaderFlow\":\"" << JsonEscape(shaderFlow) << "\",\n"
       << "  \"gpuTiming\":null,\n  \"scopeTiming\":\"inclusive CPU wall time\",\n";
   out << "  \"startupTiming\":{\"epoch\":\"telemetry initialization\",\"firstRuntimeFrameStartMs\":";
   if (g_state.firstRuntimeFrameStartMs) out << *g_state.firstRuntimeFrameStartMs; else out << "null";

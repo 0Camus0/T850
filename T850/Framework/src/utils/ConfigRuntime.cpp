@@ -56,8 +56,8 @@ std::filesystem::path ResolveConfigPath(const std::string& value, const char* ex
 
 std::string NormalizeShaderFlow(const std::string& value) {
   const auto flow = ToLower(StripQuotes(value));
-  if (flow != "auto" && flow != "wgsl" && flow != "spirv" && flow != "legacyhlsl")
-    throw std::invalid_argument("Invalid shader flow '" + value + "'; expected auto, wgsl, spirv or legacyHLSL");
+  if (flow != "auto" && flow != "metal" && flow != "wgsl" && flow != "spirv" && flow != "legacyhlsl")
+    throw std::invalid_argument("Invalid shader flow '" + value + "'; expected auto, metal, wgsl, spirv or legacyHLSL");
   return flow;
 }
 
@@ -65,6 +65,9 @@ bool IsKnownGraphicsApi(const std::string& value) {
   std::string lowered = ToLower(value);
 #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
   if (lowered == "webgpu") return true;
+#endif
+#if defined(OS_MAC) || defined(__APPLE__)
+  if (lowered == "metal") return true;
 #endif
   return lowered == "gl" || lowered == "opengl"
       || lowered == "d3d12" || lowered == "dx12"
@@ -185,6 +188,9 @@ GraphicsApi::E ParseGraphicsApi(const std::string& value, GraphicsApi::E fallbac
 #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
   if (lowered == "webgpu") return GraphicsApi::WEBGPU;
 #endif
+#if defined(OS_MAC) || defined(__APPLE__)
+  if (lowered == "metal") return GraphicsApi::METAL;
+#endif
   if (lowered == "gl" || lowered == "opengl") return GraphicsApi::OPENGL;
   if (lowered == "d3d12" || lowered == "dx12") return GraphicsApi::D3D12;
   if (lowered == "d3d11" || lowered == "dx11") return GraphicsApi::D3D11;
@@ -197,6 +203,7 @@ const char* ApiTag(GraphicsApi::E api) {
        : (api == GraphicsApi::D3D12)  ? "d3d12"
        : (api == GraphicsApi::VULKAN) ? "vulkan"
       : (api == GraphicsApi::WEBGPU) ? "webgpu"
+      : (api == GraphicsApi::METAL)  ? "metal"
        : "d3d11";
 }
 
@@ -209,6 +216,7 @@ const char* CullingLoadModeTag(Config::CullingLoadMode mode) {
 void ApplyConfigJson(const RuntimeConfigJson& json, Config& cfg) {
   if (json.api) cfg.api = *json.api;
   if (json.webgpuShaderFlow) cfg.webgpuShaderFlow = *json.webgpuShaderFlow;
+  if (json.metalShaderFlow) cfg.metalShaderFlow = *json.metalShaderFlow;
   if (json.webgpuDeviceRecoveryAttempts)
     cfg.webgpuDeviceRecoveryAttempts = *json.webgpuDeviceRecoveryAttempts;
   if (json.width) cfg.width = *json.width;
@@ -358,6 +366,14 @@ bool LoadRuntimeConfig(const std::filesystem::path& path, Config& cfg) {
     return false;
   }
 
+  // Strip a UTF-8 BOM (the checked-in config.json and some Windows editors start with
+  // EF BB BF); the JSON parser rejects it at 1:1.
+  if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB &&
+      static_cast<unsigned char>(content[2]) == 0xBF) {
+    content.erase(0, 3);
+  }
+
   RuntimeConfigJson json;
   auto err = glz::read<glz::opts{.error_on_unknown_keys = true}>(json, content);
   if (err) {
@@ -376,6 +392,9 @@ bool ValidateConfig(Config& cfg) {
   constexpr int kMaxDimension = 16384;
 
   cfg.webgpuShaderFlow = NormalizeShaderFlow(cfg.webgpuShaderFlow);
+  cfg.metalShaderFlow = NormalizeShaderFlow(cfg.metalShaderFlow);
+  if (cfg.webgpuShaderFlow == "metal")
+    throw std::invalid_argument("metal is not a WebGPU shader flow (use auto, wgsl, spirv or legacyHLSL)");
   if (cfg.webgpuDeviceRecoveryAttempts < 1 || cfg.webgpuDeviceRecoveryAttempts > 10)
     throw std::invalid_argument("webgpuDeviceRecoveryAttempts must be between 1 and 10");
 
@@ -411,6 +430,15 @@ bool ValidateConfig(Config& cfg) {
   }
   if (cfg.webgpuShaderFlow == "legacyhlsl" && cfg.api != "d3d12")
     throw std::invalid_argument("legacyHLSL shader flow is available only with native D3D12");
+  if (cfg.api == "metal" && cfg.metalShaderFlow != "auto" && cfg.metalShaderFlow != "metal" && cfg.metalShaderFlow != "spirv")
+    throw std::invalid_argument("Metal shader flow must be auto, metal or spirv");
+#if defined(T850_METAL_NATIVE_ONLY)
+  // Native-only builds compile out the HLSL -> SPIR-V -> MSL translator and always run on
+  // Metal, whatever API the config requested (e.g. the bundled launcher config.json says
+  // "vulkan"); reject spirv for every requested API so validation catches it up front.
+  if (cfg.metalShaderFlow == "spirv")
+    throw std::invalid_argument("Metal shader flow 'spirv' requires the SPIR-V translator, which is not compiled into this native-only (T850_METAL_NATIVE_ONLY) build; use auto or metal");
+#endif
 #if defined(_WIN32) && defined(_M_IX86)
   if (cfg.api == "d3d12" && cfg.webgpuShaderFlow != "legacyhlsl")
     throw std::invalid_argument("Win32 D3D12 requires --shaderFlow legacyHLSL because DXC is packaged only for x64 and ARM64");
@@ -628,8 +656,16 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     }
     else if (arg == "--shaderFlow") {
       if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("-"))
-        throw std::invalid_argument("--shaderFlow requires auto, wgsl, spirv or legacyHLSL");
-      cfg.webgpuShaderFlow = NormalizeShaderFlow(argv[++i]);
+        throw std::invalid_argument("--shaderFlow requires auto, metal, wgsl, spirv or legacyHLSL");
+      const std::string flow = NormalizeShaderFlow(argv[++i]);
+      if (flow == "auto" || flow == "spirv") {
+        cfg.webgpuShaderFlow = flow;
+        cfg.metalShaderFlow = flow;
+      } else if (flow == "metal") {
+        cfg.metalShaderFlow = flow;
+      } else {
+        cfg.webgpuShaderFlow = flow;
+      }
     }
     else if (arg == "--webgpuRecoveryAttempts") {
       int value = 0;
@@ -913,12 +949,12 @@ void PrintHelp() {
     << "  -h, --help                         Print this help and exit\n"
     << "  --config <path>                    Load JSON config before applying CLI overrides\n\n"
     << "Renderer/window:\n"
-    << "  --api <d3d11|d3d12|vulkan|gl>      Select graphics backend\n"
+    << "  --api <d3d11|d3d12|vulkan|gl|metal> Select graphics backend\n"
   #if defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))
     << "  --api webgpu                       Select Dawn/D3D12 (scene parity still incomplete)\n"
   #endif
-    << "  --shaderFlow <auto|wgsl|spirv|legacyHLSL>\n"
-    << "                                      auto uses DXC for native D3D12; legacyHLSL selects FXC/D3DCompile\n"
+    << "  --shaderFlow <auto|metal|spirv|wgsl|legacyHLSL>\n"
+    << "                                      auto prefers native .metal on Metal (DXC on D3D12); metal/spirv force the Metal flow; legacyHLSL selects FXC/D3DCompile\n"
     << "  --webgpuRecoveryAttempts <1..10>  Consecutive device recreation budget\n"
     << "  --width <pixels>                   Window width\n"
     << "  --height <pixels>                  Window height\n"

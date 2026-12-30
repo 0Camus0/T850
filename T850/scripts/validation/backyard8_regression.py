@@ -115,7 +115,7 @@ def find_dump(cwd, api, frame):
     return dirs[-1] if dirs else None
 
 
-def run_capture(exe, assets, api, mode, frame, timeout):
+def run_capture(exe, assets, api, mode, frame, timeout, shader_flow=None):
     cwd = exe.parent
     for old in cwd.glob(f"{PREFIX}{api}_f{frame}_*"):
         if old.is_dir():
@@ -125,6 +125,8 @@ def run_capture(exe, assets, api, mode, frame, timeout):
             "--width", "960", "--height", "540",
             "--regressionFixedDt", "0.0166667", "--postProcessMode", "compute",
             "--dump-frame", str(frame), "--logLevel", "warn"]
+    if shader_flow:
+        args += ["--shaderFlow", shader_flow]
     if mode == "spheres":
         cfg = json.loads(assets.read_text(encoding="utf-8"))
         cfg["particles"]["renderMode"] = 0
@@ -169,7 +171,7 @@ def compare(mode, frame, actual, reference, tolerances):
     return ok, detail
 
 
-def run_level(exe, api, start, timeout):
+def run_level(exe, api, start, timeout, shader_flow=None):
     with tempfile.TemporaryDirectory(prefix=f"b8level_{start}_") as tmp:
         env = environment()
         env["T850_PBF_DUMP"] = "1800"
@@ -178,6 +180,8 @@ def run_level(exe, api, start, timeout):
                 "--backyard-no-hud", "--width", "640", "--height", "360",
                 "--regressionFixedDt", "0.0166667", "--postProcessMode", "compute",
                 "--dump-frame", "1800", "--logLevel", "warn"]
+        if shader_flow:
+            args += ["--shaderFlow", shader_flow]
         if start == "water":
             args += ["--backyard-start", "water"]
         result = subprocess.run(args, cwd=str(exe.parent), env=env,
@@ -202,6 +206,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--skip-captures", action="store_true")
     parser.add_argument("--skip-level", action="store_true")
+    parser.add_argument("--shader-flow", default=None,
+                        help="pass --shaderFlow <auto|metal|spirv> to DayScene")
     args = parser.parse_args()
 
     exe = Path(args.day_scene).resolve()
@@ -219,7 +225,7 @@ def main():
         for mode in ("screen-space", "splat", "spheres"):
             for frame in refs["capture"]["frames"]:
                 actual, error = run_capture(exe, assets, args.api, mode, frame,
-                                            args.timeout)
+                                            args.timeout, args.shader_flow)
                 if error:
                     print(f"FAIL {mode} f{frame}: {error}")
                     failures.append(f"{mode} f{frame}")
@@ -237,7 +243,7 @@ def main():
         for start in ("lake", "water"):
             target = refs["water_level"][start]["target_m"]
             tolerance = refs["water_level"][start]["tolerance_m"]
-            level, error = run_level(exe, args.api, start, args.timeout)
+            level, error = run_level(exe, args.api, start, args.timeout, args.shader_flow)
             if error:
                 print(f"FAIL level {start}: {error}")
                 failures.append(f"level {start}")

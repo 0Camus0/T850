@@ -51,6 +51,13 @@ std::filesystem::path ResolveConfigPath(const std::string& value, const char* ex
     std::filesystem::path fromExe = exeDir / requested;
     if (std::filesystem::exists(fromExe)) return fromExe;
   }
+#if defined(OS_IOS)
+  // iOS: also resolve relative --config paths against the app bundle resource directory.
+  std::error_code ec;
+  const std::filesystem::path fromBundle =
+      ResourceLocator::Instance().ResolveFilePath(requested.string());
+  if (std::filesystem::is_regular_file(fromBundle, ec)) return fromBundle;
+#endif
   return requested;
 }
 

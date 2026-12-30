@@ -87,7 +87,8 @@ namespace Log {
   }
 
   static size_t GetProcessRAM_MB() {
-#if defined(OS_ANDROID) || defined(__EMSCRIPTEN__)
+#if defined(OS_ANDROID) || defined(__EMSCRIPTEN__) || defined(OS_IOS)
+    // iOS has no /proc; Android uses logcat and Emscripten has no process status file.
     return 0;
 #elif defined(OS_WINDOWS)
     PROCESS_MEMORY_COUNTERS pmc;

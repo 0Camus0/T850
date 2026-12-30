@@ -24,7 +24,13 @@ union SDL_Event;
 
 #include <memory>
 #include <string>
+#include <vector>
 namespace t850 {
+#if defined(OS_IOS)
+// iOS launch arguments: SDL3's SDL_RunApp forwards the process argc/argv to SDL_main;
+// if a launch path delivers no arguments, fill them from NSProcessInfo instead.
+std::vector<std::string> GetIOSLaunchArguments(int argc, char** argv);
+#endif
 class LinuxFramework : public RootFramework {
 public:
 	LinuxFramework(AppBase *pBaseApp);

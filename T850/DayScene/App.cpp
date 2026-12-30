@@ -16,7 +16,8 @@
 
 #include <Config.h>
 #if defined(OS_IOS)
-// SDL3 iOS entry point: redefines main() to SDL_main and runs it from UIApplicationMain.
+// SDL3 iOS entry point: redefines main() to SDL_main; SDL_RunApp invokes it from the
+// UIKit scene delegate once the window scene connects (forwarding launch arguments).
 #include <SDL3/SDL_main.h>
 #endif
 #if defined(OS_LINUX) || defined(OS_MAC)
@@ -29,6 +30,7 @@
 
 #include <iostream>
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -39,6 +41,7 @@
 #include <core/Config.h>
 #include <utils/Log.h>
 #include <utils/ConfigRuntime.h>
+#include <utils/ResourceLocator.h>
 #include <utils/ShaderPermutationDump.h>
 #include <core/ShaderTools.h>
 #ifdef __EMSCRIPTEN__
@@ -100,10 +103,28 @@ namespace {
   };
 }
 
-int main(int arg,char ** args) try {
+namespace {
+int DaySceneMain(int arg, char** args) try {
   t850::InstallUnattendedCrtReportHook();
   t850::Config defaultConfig;
   t850::g_config = defaultConfig;
+
+#if defined(OS_IOS)
+  // iOS: base path = DayScene.app resource dir, cache path = Application Support/T850/DayScene
+  // (writable). Resolve them before config/log/dump handling so relative log paths and the
+  // staged config.json work even before SDL_Init (SDL also sets cwd to the bundle root).
+  t850::ResourceLocator::Instance().ConfigureiOSDefaultPaths();
+  // SDL3's SDL_RunApp forwards the process argc/argv from UIKit/launchd (simctl launch
+  // passes every argument after the bundle id verbatim); NSProcessInfo is the fallback.
+  std::vector<std::string> iosLaunchArgs = t850::GetIOSLaunchArguments(arg, args);
+  std::vector<char*> iosLaunchArgv;
+  iosLaunchArgv.reserve(iosLaunchArgs.size());
+  for (std::string& value : iosLaunchArgs) {
+    iosLaunchArgv.push_back(value.data());
+  }
+  arg = static_cast<int>(iosLaunchArgv.size());
+  args = iosLaunchArgv.data();
+#endif
 
     for(int i=0;i<arg;i++){
         g_args.push_back( std::string( args[i] ) );
@@ -318,17 +339,27 @@ int main(int arg,char ** args) try {
 
   auto configPath = t850::config::FindConfigArgument(arg, args);
 #if defined(OS_IOS)
-  // iOS apps launch without command-line arguments: use the config.json staged in
-  // DayScene.app (SDL points cwd at the bundle resource directory) when present.
+  // iOS: when --config is not given, load the default config.json staged at the root of
+  // DayScene.app (cmake/ios/config.json). Resolve it through the bundle base path instead
+  // of relying on the process cwd; CLI options are applied after it and override it.
+  std::string iosConfigSource = "<defaults>";
+  bool iosConfigLoaded = false;
   if (!configPath) {
     std::error_code ec;
-    if (std::filesystem::is_regular_file("config.json", ec)) {
-      configPath = std::filesystem::path("config.json");
+    const std::filesystem::path staged =
+        t850::ResourceLocator::Instance().ResolveFilePath("config.json");
+    if (std::filesystem::is_regular_file(staged, ec)) {
+      configPath = staged;
     }
   }
 #endif
   if (configPath) {
+#if defined(OS_IOS)
+    iosConfigSource = configPath->string();
+    iosConfigLoaded = t850::config::LoadRuntimeConfig(*configPath, t850::g_config);
+#else
     t850::config::LoadRuntimeConfig(*configPath, t850::g_config);
+#endif
   }
 
   t850::config::ApplyCommandLine(arg, args, t850::g_config);
@@ -444,9 +475,25 @@ int main(int arg,char ** args) try {
 
   // Create log directory if a file path was requested
   if (!t850::g_config.logFile.empty()) {
+#if defined(OS_IOS)
+    // iOS: relative log paths go under the writable Application Support cache directory,
+    // never inside the read-only app bundle.
+    t850::g_config.logFile =
+        t850::ResourceLocator::Instance().ResolveCachePath(t850::g_config.logFile).string();
+    auto parent = std::filesystem::path(t850::g_config.logFile).parent_path();
+    if (!parent.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(parent, ec);
+      if (ec) {
+        std::cerr << "[Log] Could not create log directory '" << parent.string()
+                  << "': " << ec.message() << "\n";
+      }
+    }
+#else
     auto parent = std::filesystem::path(t850::g_config.logFile).parent_path();
     if (!parent.empty())
       std::filesystem::create_directories(parent);
+#endif
   }
 
   // Determine API display name for session tag
@@ -466,6 +513,25 @@ int main(int arg,char ** args) try {
     t850::g_config.logFile.empty() ? nullptr : t850::g_config.logFile.c_str()
   );
   t850::Log::SetSessionTag(apiTag);
+#if defined(OS_IOS)
+  {
+    const auto& locator = t850::ResourceLocator::Instance();
+    std::string joinedArgs;
+    for (int i = 0; i < arg; ++i) {
+      if (i) joinedArgs += ' ';
+      joinedArgs += args[i];
+    }
+    T8_LOG_INFO("[App] iOS bundle='%s', writable cache='%s', config='%s' (loaded=%d)",
+                locator.GetBasePath().string().c_str(),
+                locator.GetCachePath().string().c_str(),
+                iosConfigSource.c_str(),
+                iosConfigLoaded ? 1 : 0);
+    if (!t850::g_config.logFile.empty()) {
+      T8_LOG_INFO("[App] iOS log file '%s'", t850::g_config.logFile.c_str());
+    }
+    T8_LOG_INFO("[App] iOS launch arguments (%d): %s", arg, joinedArgs.c_str());
+  }
+#endif
   if (auto result = t850::RunShaderPrecompileCommand(t850::g_config)) {
     t850::Log::Shutdown();
     return *result;
@@ -729,3 +795,17 @@ int main(int arg,char ** args) try {
   std::cerr << "Engine failure: " << error.what() << '\n';
   return 1;
 }
+} // namespace
+
+#if defined(OS_IOS)
+// SDL3's UIKit delegate calls SDL_main from the UIKit run loop and does not terminate the
+// process when SDL_main returns; DayScene owns its own loop and window, so exit here
+// (simctl launch --console then observes the exit status and dumps end the run).
+int main(int arg, char** args) {
+  std::exit(DaySceneMain(arg, args));
+}
+#else
+int main(int arg, char** args) {
+  return DaySceneMain(arg, args);
+}
+#endif

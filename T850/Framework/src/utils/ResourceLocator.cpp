@@ -35,6 +35,12 @@ EM_ASYNC_JS(int, DownloadWebResource, (const char* baseUrl, const char* path, vo
 #include <android/asset_manager.h>
 #endif
 
+#if defined(OS_IOS)
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_filesystem.h>
+#include <utils/Log.h>
+#endif
+
 namespace t850 {
 namespace {
 
@@ -341,6 +347,26 @@ void ResourceLocator::SetCachePath(const std::filesystem::path& cachePath) {
 const std::filesystem::path& ResourceLocator::GetCachePath() const {
   return m_cachePath;
 }
+
+#if defined(OS_IOS)
+bool ResourceLocator::ConfigureiOSDefaultPaths() {
+  bool ok = true;
+  if (const char* base = SDL_GetBasePath()) {
+    SetBasePath(base);
+  } else {
+    ok = false;
+    T8_LOG_ERROR("[ResourceLocator] iOS: SDL_GetBasePath failed: %s", SDL_GetError());
+  }
+  if (char* pref = SDL_GetPrefPath("T850", "DayScene")) {
+    SetCachePath(pref);
+    SDL_free(pref);
+  } else {
+    ok = false;
+    T8_LOG_ERROR("[ResourceLocator] iOS: SDL_GetPrefPath failed: %s", SDL_GetError());
+  }
+  return ok;
+}
+#endif
 
 #ifdef OS_WEB
 void ResourceLocator::SetWebAssets(const std::string& baseUrl, const std::vector<std::string>& paths) {

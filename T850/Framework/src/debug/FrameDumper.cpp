@@ -11,7 +11,10 @@
 #include <cmath>
 #include <chrono>
 #include <utils/Log.h>
+#include <utils/ResourceLocator.h>
 #include <ctime>
+#include <filesystem>
+#include <system_error>
 #ifdef OS_WINDOWS
 #include <windows.h>
 #else
@@ -87,14 +90,28 @@ bool FrameDumper::HasPendingReplay() const {
 bool FrameDumper::LoadReplaySnapshot() {
   if (config_.replaySnapshotPath.empty()) return false;
 
-  if (LoadSnapshot(config_.replaySnapshotPath, replayData_)) {
+  std::string replayPath = config_.replaySnapshotPath;
+#if defined(OS_IOS)
+  {
+    // iOS: snapshots live in the writable cache directory (or as a bundled asset).
+    const auto cacheCandidate = ResourceLocator::Instance().ResolveCachePath(replayPath);
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(cacheCandidate, ec)) {
+      replayPath = cacheCandidate.string();
+    } else {
+      replayPath = ResourceLocator::Instance().ResolveFilePath(replayPath).string();
+    }
+  }
+#endif
+
+  if (LoadSnapshot(replayPath, replayData_)) {
     hasReplayData_ = true;
     replayState_ = 1; // enter warmup
     return true;
   } else {
     replayState_ = 2;
     T8_LOG_ERROR("[FrameDumper] Failed to load '%s', continuing normally.",
-           config_.replaySnapshotPath.c_str());
+           replayPath.c_str());
     config_.replaySnapshotPath.clear();
     return false;
   }
@@ -267,7 +284,19 @@ void FrameDumper::DumpFrame(BaseDriver* driver,
   std::string apiName = driver->ApiTag();
   std::string dumpDir = BuildDumpDir(apiName);
 
-#ifdef OS_WINDOWS
+#if defined(OS_IOS)
+  // iOS: dumpDir is already under the writable cache directory; create the full path and
+  // log the concrete directory (and the cache root it lives in).
+  std::error_code dirError;
+  std::filesystem::create_directories(dumpDir, dirError);
+  if (dirError) {
+    T8_LOG_ERROR("[FrameDumper] Failed to create dump directory '%s': %s",
+                 dumpDir.c_str(), dirError.message().c_str());
+  }
+  T8_LOG_INFO("[FrameDumper] iOS dump directory '%s' (writable cache '%s')",
+              dumpDir.c_str(),
+              ResourceLocator::Instance().GetCachePath().string().c_str());
+#elif defined(OS_WINDOWS)
   CreateDirectoryA(dumpDir.c_str(), NULL);
 #else
   mkdir(dumpDir.c_str(), 0755);
@@ -323,7 +352,15 @@ std::string FrameDumper::BuildDumpDir(const std::string& apiName) {
     lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
     lt.tm_hour, lt.tm_min, lt.tm_sec);
 
-  return "dumps_" + apiName + "_f" + std::to_string(dumpFrameCounter_) + "_" + tsBuf;
+  const std::string dirName =
+      "dumps_" + apiName + "_f" + std::to_string(dumpFrameCounter_) + "_" + tsBuf;
+#if defined(OS_IOS)
+  // iOS: relative dump directories go under the writable Application Support cache directory,
+  // never inside the read-only app bundle.
+  return ResourceLocator::Instance().ResolveCachePath(dirName).string();
+#else
+  return dirName;
+#endif
 }
 
 void FrameDumper::LogCameraState(Camera& cam, Camera& lightCam,

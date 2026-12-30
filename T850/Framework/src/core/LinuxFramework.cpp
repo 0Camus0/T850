@@ -18,6 +18,9 @@
 #include <navigation/NavigationSystem.h>
 
 #include <SDL3/SDL.h>
+#if defined(OS_IOS)
+#import <Foundation/Foundation.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -50,6 +53,35 @@ namespace t850 {
   }
 
   LinuxFramework* LinuxFramework::thiz = nullptr;
+
+#if defined(OS_IOS)
+  std::vector<std::string> GetIOSLaunchArguments(int argc, char** argv) {
+    std::vector<std::string> out;
+    if (argc > 1 && argv) {
+      out.reserve(static_cast<std::size_t>(argc));
+      for (int i = 0; i < argc; ++i) {
+        out.emplace_back(argv[i] ? argv[i] : "");
+      }
+      return out;
+    }
+    // SDL3 runs SDL_main with the argc/argv that UIApplicationMain received; keep
+    // NSProcessInfo as a fallback if a launch path ever reaches main() without them.
+    @autoreleasepool {
+      NSArray<NSString*>* arguments = [[NSProcessInfo processInfo] arguments];
+      if (arguments.count > 0) {
+        out.reserve(arguments.count);
+        for (NSString* argument in arguments) {
+          const char* utf8 = [argument UTF8String];
+          out.emplace_back(utf8 ? utf8 : "");
+        }
+      }
+    }
+    if (out.empty() && argc > 0 && argv && argv[0]) {
+      out.emplace_back(argv[0]);
+    }
+    return out;
+  }
+#endif
 
   LinuxFramework::LinuxFramework(AppBase* appBase)
     : RootFramework(appBase), m_alive(true), m_pWindow(nullptr) {
@@ -102,15 +134,12 @@ namespace t850 {
 #if defined(OS_IOS)
     // iOS bundle: assets ship inside DayScene.app (SDL points cwd at the bundle resource dir
     // when the window scene connects, and SDL_GetBasePath() returns the same directory).
-    // Writable caches must live in the app container (Application Support), not the bundle.
-    if (const char* base = SDL_GetBasePath()) {
-      ResourceLocator::Instance().SetBasePath(base);
+    // Writable caches, logs and frame dumps live in the app container (Application Support),
+    // not the bundle. App.cpp also calls this before reading config.json / opening the log.
+    if (!ResourceLocator::Instance().ConfigureiOSDefaultPaths()) {
+      T8_LOG_ERROR("[LinuxFramework] iOS: failed to resolve the bundle/cache paths");
     }
-    if (char* pref = SDL_GetPrefPath("T850", "DayScene")) {
-      ResourceLocator::Instance().SetCachePath(pref);
-      SDL_free(pref);
-    }
-    T8_LOG_INFO("[LinuxFramework] iOS asset base path '%s', cache path '%s'",
+    T8_LOG_INFO("[LinuxFramework] iOS asset base path '%s', writable cache path '%s'",
                 ResourceLocator::Instance().GetBasePath().string().c_str(),
                 ResourceLocator::Instance().GetCachePath().string().c_str());
 #endif

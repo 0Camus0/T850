@@ -604,8 +604,10 @@ function(t850_stage_runtime target)
 				COMMENT "Staging iOS bundle asset ${asset}"
 				VERBATIM)
 		endforeach()
+		# The iOS bundle ships its own default configuration (not the desktop/Windows
+		# launcher state in the source-root config.json); CLI arguments override it.
 		add_custom_command(TARGET ${target} POST_BUILD
-			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${T850_SOURCE_DIR}/config.json $<TARGET_FILE_DIR:${target}>
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${T850_SOURCE_DIR}/cmake/ios/config.json $<TARGET_FILE_DIR:${target}>
 			VERBATIM)
 		# Ad-hoc sign the staged bundle so it installs on simulator/device without Xcode.
 		# Re-sign with a development identity for on-device deployment:

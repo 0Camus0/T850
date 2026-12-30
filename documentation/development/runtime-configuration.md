@@ -6,6 +6,12 @@ Status: verified against `Config.h`, `ConfigRuntime.h/.cpp`, `DayScene/App.cpp`,
 `--shaderFlow legacyHLSL` explicitly selects the previous D3DCompile/FXC/DXBC
 path. WebGPU retains `auto|wgsl|spirv` source-flow selection.
 
+2026-12-29: the Metal backend has its own `auto|metal|spirv` source-flow selection
+(`--shaderFlow`, `metalShaderFlow`): `auto` prefers the native `Assets/Shaders/*.metal`
+shaders and falls back to the HLSL -> SPIR-V -> MSL translator per shader; `metal` is
+strict native; `spirv` is strict translation. See
+[native Metal shaders](../rendering/metal-shaders.md).
+
 ## Configuration Precedence
 
 DayScene starts from a fresh `Config` object every process. The effective order is:
@@ -22,14 +28,14 @@ DayScene starts from a fresh `Config` object every process. The effective order 
 .\DayScene.exe --config config.json --api d3d12 --width 1920 --height 1080
 ```
 
-Unknown JSON keys are rejected with a source-position diagnostic. Use documented field names and treat a failed config load as an authoring error.
+Unknown JSON keys are rejected with a source-position diagnostic. Use documented field names and treat a failed config load as an authoring error. Two exceptions keep the checked-in launcher `config.json` loadable: a leading UTF-8 BOM is skipped, and the launcher-state keys (`targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial`, `webBrowser`) are accepted and ignored by the runtime. On iOS (no CLI arguments) the `config.json` bundled in `DayScene.app` is loaded automatically; see [iOS build and run](../platform/ios.md).
 
 ## Hardcoded Defaults
 
 | Field | Default |
 |---|---|
 | API | `d3d11` |
-| Shader flow | `auto` (DXC for native D3D12; WGSL first with HLSL/SPIR-V fallback for WebGPU) |
+| Shader flow | `auto` (DXC for native D3D12; WGSL first with HLSL/SPIR-V fallback for WebGPU; native `.metal` first with HLSL/SPIR-V translator fallback for Metal) |
 | Window | 1280x720, windowed |
 | Scene | 0 (Sandbox) |
 | Model | `Models/DamagedHelmet.glb` |
@@ -90,6 +96,38 @@ The Compile Shaders action also runs all three WebGPU flows. Strict `wgsl`
 intentionally fails if a selected runtime path requests anonymous HLSL without a
 paired WGSL source. No fixture is injected, and T8ditor does not use this CLI
 parser or support WebGPU rendering.
+
+## Metal Shader Flow (macOS / iOS)
+
+From the output directory (`T850/bin/macOS/Release`):
+
+```bash
+./DayScene --api metal --shaderFlow auto  --scene 1 --width 1280 --height 720 --dump-frame 120 --unattended
+./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 --dump-frame 120 --unattended
+./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 --dump-frame 120 --unattended
+```
+
+`auto` (default) loads `Shaders/<Stem>.metal` (hand-written MSL) first and
+falls back per shader to the HLSL -> glslang/SPIR-V -> SPIRV-Cross/MSL
+translator with an INFO log line. `metal` is strict native (a missing/failing
+`.metal` file is an error); `spirv` is strict translation and never loads
+native files. Anonymous/inline shaders (no `.hlsl`/`.metal` file name) always
+use the translator and log `source=translated (inline)`. The choice does not
+change the graphics API, scene or render graph and does not require a rebuild.
+Per-shader INFO logs report `source=native|translated`.
+
+`--shaderFlow` sets both `webgpuShaderFlow` and `metalShaderFlow` for `auto`
+and `spirv`; `metal` sets only `metalShaderFlow`; `wgsl`/`legacyHLSL` set only
+`webgpuShaderFlow`. The root JSON fields `metalShaderFlow` / `webgpuShaderFlow`
+supply the same settings under `--config`; CLI overrides them. Values are
+case-insensitive; for `--api metal`, `metalShaderFlow` must be `auto`, `metal`
+or `spirv`. Native-only builds (`T850_METAL_NATIVE_ONLY`, always on for iOS)
+compile out the translator and reject `spirv` at validation time whatever
+`api` requests (these builds always run Metal); on iOS the same fields come
+from the `config.json` bundled in `DayScene.app` (no CLI). T8ditor's minimal CLI accepts `--shaderFlow` as well.
+See [native Metal shaders](../rendering/metal-shaders.md) for the file
+conventions and validation gates, and
+[iOS build and run](../platform/ios.md) for the iOS bundle.
 
 ## WebGPU Device Recovery
 
@@ -339,6 +377,7 @@ D3D11 and D3D12 take their swap-chain window from the SDL window they are given,
 ```
 
 Benchmark matrix mode forces DayScene, D3D11 startup, 1920x1080, and onscreen start settings before the internal matrix runs.
+`--benchmark` and `--benchmarkMatrix` are batch modes: once the JSON (and matrix report) has been written, DayScene logs `[Benchmark] Complete; exiting` (or `Matrix complete; exiting`) and exits with code 0 instead of staying on the final frame.
 `--benchmarkHoldFrame N` freezes simulation and physics at runtime frame `N` by
 setting their effective delta to zero while rendering and presentation continue
 without the fixed-delta wall-clock pacer. The runtime logs the held frame, uncapped

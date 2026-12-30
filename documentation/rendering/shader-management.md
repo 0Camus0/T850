@@ -93,6 +93,8 @@ flowchart LR
 | `Framework/src/video/d3d12/D3D12Compute.cpp` | D3D12 compute define, shared DXC/legacy compiler flow, cache, reflection, root-signature, PSO, dispatch, and readback path. |
 | `Framework/src/video/gl/GLShader.cpp` | OpenGL GLSL compile/link or GL program-binary cache path. |
 | `Framework/src/video/vulkan/VulkanShader.cpp` | Vulkan HLSL-to-SPIR-V compile/cache/reflection/descriptor-layout path. |
+| `Framework/src/video/metal/MetalShaderTranslator.mm` | Metal native `.metal` preprocessing/metadata parser (`PreprocessNativeMetal`, `ParseNative*`, `ArgMember`) and the HLSL → SPIR-V → MSL fallback translator. |
+| `Framework/src/video/metal/MetalDriver.mm`, `MetalCompute.mm` | Metal native-first shader flow (`--shaderFlow auto|metal|spirv`), argument-buffer encoders, PSO cache, compute pipelines. |
 | `Framework/src/utils/ShaderDiskCache.cpp` | Cross-API on-disk shader artifact cache under `Shaders/.t8shadercache`. |
 | `Framework/src/utils/SPIRVReflection.cpp` | Lightweight SPIR-V reflection for Vulkan descriptor bindings and vertex inputs. |
 | `Framework/src/utils/ShaderPermutationDump.cpp` | Records requested `ShaderKey` permutations to JSON for offline/prewarm workflows. |
@@ -624,6 +626,32 @@ The capture script now supports `-ShaderFlow spirv` and
 PPM beside each case manifest, so reports do not depend on raw dump discovery.
 See [commands](../development/windows-build-and-run.md#strict-spir-v-visual-comparison).
 
+## Metal Native Shaders (macOS)
+
+Every HLSL shader in `Assets/Shaders/` has a hand-written native Metal twin
+(`<Stem>.metal`) using a shared `struct T850Args` argument buffer whose member
+names encode the engine binding (`ubo<N>`, `tex<N>`, `smp<N>`, `ro<N>`, `rw<N>`).
+At runtime the Metal backend reads `Shaders/<Stem>.metal`, preprocesses it with
+the same permutation `#define` header the HLSL gets (`PreprocessNativeMetal`,
+simplecpp), parses the metadata (`ParseNativeGraphicsStages` /
+`ParseNativeComputeStage`), and compiles it directly with the Metal compiler —
+no glslang or SPIRV-Cross. The HLSL → SPIR-V → MSL translator remains the
+fallback.
+
+Flow selection (also used by `--shaderFlow`; JSON key `metalShaderFlow`):
+
+| mode | behaviour |
+|---|---|
+| `auto` (default) | native `.metal` first; on any load/preprocess/parse/compile failure log a warning and fall back to the translator for that shader |
+| `metal` | strict native; a missing/failing `.metal` is an error. Inline/unnamed test shaders still use the translator |
+| `spirv` | strict translator (reference/regression path) |
+
+The conventions, coverage (75 files: 16 graphics + 59 compute), validation
+tools (`native_check audit-all` over every recorded permutation and compute
+kernel) and gates are documented in [native Metal shaders](metal-shaders.md).
+Cross-API parity is verified by running the same scenes under
+`--shaderFlow metal` and `--shaderFlow spirv` and comparing dumps.
+
 ## `ShaderKey`
 
 `ShaderKey` is a 64-bit permutation bitfield in `T850/Framework/Descriptors.h`. It combines vertex layout, material features, global toggles, and pass type, but it is not a complete shader-program or pipeline identity.
@@ -732,6 +760,7 @@ For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#versi
 | D3D11 | HLSL, e.g. `Shaders/VS_Mesh.hlsl`, `Shaders/FS_Mesh.hlsl` | `D3DCompile()` to `vs_5_0` / `ps_5_0`. |
 | D3D12 | HLSL | Default DXC to the highest supported SM6 profile (up to 6.6) and DXIL; `legacyHLSL` uses `D3DCompile()` SM5/DXBC. |
 | Vulkan | HLSL | glslang with `EShSourceHlsl` to SPIR-V, entry points `VS` and `FS`. |
+| Metal (macOS / iOS) | native `.metal` first (hand-written MSL), HLSL fallback (macOS default) or native-only (iOS / `T850_METAL_NATIVE_ONLY`) | `MetalShaderTranslator` compiles `Shaders/<Stem>.metal` directly with the Metal runtime compiler; `auto` falls back per shader to HLSL → glslang/SPIR-V → SPIRV-Cross/MSL. `--shaderFlow auto|metal|spirv`. See [native Metal shaders](metal-shaders.md). |
 | OpenGL | GLSL, e.g. `Shaders/VS_Mesh.glsl`, `Shaders/FS_Mesh.glsl` | GL shader compile/link or program-binary cache. |
 
 Although D3D12 and Vulkan share the same HLSL source files, they do not share the same compiler or final shader representation. D3D12 defaults to DXIL through DXC, while Vulkan compiles HLSL to SPIR-V through glslang with automatic binding/location mapping and SPIR-V reflection. Treat shared HLSL as shared intent, not proof of identical raster/depth behavior.
@@ -748,6 +777,7 @@ Important shader assets:
 - `VS_W.*` / `FS_W.*`
 - `FS_WireMesh.*`
 - `FS_LineFlat.*`
+- `*.metal` — hand-written native Metal twins of every `.hlsl` file (75 files; see [native Metal shaders](metal-shaders.md))
 - `shader_permutations.json`
 
 ## Backend compilation and reflection

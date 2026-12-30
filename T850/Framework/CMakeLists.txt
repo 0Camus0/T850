@@ -190,10 +190,25 @@ if(WIN32)
     src/video/d3d12/D3D12RT.cpp
     src/video/d3d12/D3D12Texture.cpp
     ${T850_VULKAN_SOURCES})
-elseif(T850_PLATFORM_STEAM_DECK)
+elseif(T850_PLATFORM_SDL_VULKAN)
   list(APPEND FRAMEWORK_SOURCES
-    src/core/LinuxFramework.cpp
-    ${T850_VULKAN_SOURCES})
+    src/core/LinuxFramework.cpp)
+  if(NOT T850_METAL_NATIVE_ONLY)
+    list(APPEND FRAMEWORK_SOURCES ${T850_VULKAN_SOURCES})
+  endif()
+  if(APPLE)
+    # LinuxFramework.cpp uses @autoreleasepool around the frame loop on Apple platforms.
+    set_source_files_properties(src/core/LinuxFramework.cpp PROPERTIES LANGUAGE OBJCXX)
+    list(APPEND FRAMEWORK_SOURCES
+      src/video/metal/MetalDriver.mm
+      src/video/metal/MetalShaderTranslator.mm
+      src/video/metal/MetalCompute.mm)
+    set_source_files_properties(
+      src/video/metal/MetalDriver.mm
+      src/video/metal/MetalShaderTranslator.mm
+      src/video/metal/MetalCompute.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  endif()
 endif()
 
 add_library(Framework STATIC ${FRAMEWORK_SOURCES})
@@ -237,12 +252,30 @@ if(T850_RECAST_ENABLED)
     RecastNavigation::DetourCrowd
     RecastNavigation::DetourTileCache)
 endif()
-if(T850_PLATFORM_STEAM_DECK)
-  target_link_libraries(Framework PRIVATE
-    draco::draco
-    glslang::glslang
-    glslang::SPIRV
-    glslang::glslang-default-resource-limits)
+if(T850_PLATFORM_SDL_VULKAN)
+  target_link_libraries(Framework PRIVATE draco::draco)
+  if(NOT T850_METAL_NATIVE_ONLY)
+    target_link_libraries(Framework PRIVATE
+      glslang::glslang
+      glslang::SPIRV
+      glslang::glslang-default-resource-limits)
+  endif()
+  if(APPLE)
+    if(NOT T850_METAL_NATIVE_ONLY)
+      # Native Metal backend translator: SPIRV-Cross (SPIR-V -> MSL).
+      target_link_directories(Framework PRIVATE
+        $<$<CONFIG:Debug>:${T850_VCPKG_STATIC}/debug/lib>
+        ${T850_VCPKG_STATIC}/lib)
+      target_link_libraries(Framework PRIVATE
+        spirv-cross-msl
+        spirv-cross-glsl
+        spirv-cross-core)
+    endif()
+    target_link_libraries(Framework PUBLIC
+      "-framework Metal"
+      "-framework QuartzCore"
+      "-framework Foundation")
+  endif()
 endif()
 target_include_directories(Framework PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}

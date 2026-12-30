@@ -10,8 +10,12 @@ add_library(FrameworkImGui STATIC
   src/DevGuiContext.cpp
   src/RagdollEditorGui.cpp)
 
-if(NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN AND NOT T850_METAL_NATIVE_ONLY)
   target_sources(FrameworkImGui PRIVATE src/ImGuiVulkanBackend.cpp)
+endif()
+if(APPLE)
+  target_sources(FrameworkImGui PRIVATE src/ImGuiMetalBackend.mm)
+  set_source_files_properties(src/ImGuiMetalBackend.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
 t850_apply_common(FrameworkImGui)

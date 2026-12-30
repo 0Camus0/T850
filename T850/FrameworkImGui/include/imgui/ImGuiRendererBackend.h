@@ -56,7 +56,12 @@ std::unique_ptr<ImGuiRendererBackend> CreateImGuiRendererBackend(GraphicsApi::E 
 std::unique_ptr<ImGuiRendererBackend> CreateImGuiD3D11Backend();
 std::unique_ptr<ImGuiRendererBackend> CreateImGuiD3D12Backend();
 std::unique_ptr<ImGuiRendererBackend> CreateImGuiOpenGLBackend();
+#if !defined(T850_METAL_NATIVE_ONLY)
 std::unique_ptr<ImGuiRendererBackend> CreateImGuiVulkanBackend();
+#endif
+#if defined(OS_MAC)
+std::unique_ptr<ImGuiRendererBackend> CreateImGuiMetalBackend();
+#endif
 #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
 std::unique_ptr<ImGuiRendererBackend> CreateImGuiWebGPUBackend();
 #endif

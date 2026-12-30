@@ -3,8 +3,14 @@
 #include <core/LinuxFramework.h>
 #include <core/EngineContext.h>
 #include <core/Config.h>
+#if !defined(T850_METAL_NATIVE_ONLY)
 #include <video/vulkan/VulkanDriver.h>
+#endif
+#if defined(OS_MAC)
+#include <video/metal/MetalDriver.h>
+#endif
 #include <utils/Log.h>
+#include <utils/ResourceLocator.h>
 #include <utils/ThreadPool.h>
 #include <utils/ConfigRuntime.h>
 #include <utils/DeviceInfo.h>
@@ -59,7 +65,23 @@ namespace t850 {
 
   void LinuxFramework::OnCreateApplication(ApplicationDesc desc) {
     aplicationDescriptor = desc;
+#if defined(OS_IOS)
+    // iOS runs on native Metal only (this build is translator-free) and is always fullscreen.
+    aplicationDescriptor.api = GraphicsApi::METAL;
+    aplicationDescriptor.videoMode = VideoMode::FULLSCREEN;
+#elif defined(OS_MAC)
+#if defined(T850_METAL_NATIVE_ONLY)
+    // Native-only Metal build: no Vulkan/MoltenVK fallback is compiled in.
+    aplicationDescriptor.api = GraphicsApi::METAL;
+#else
+    // macOS offers native Metal and the Vulkan/MoltenVK fallback; other requests fall back to Vulkan.
+    if (aplicationDescriptor.api != GraphicsApi::METAL) {
+      aplicationDescriptor.api = GraphicsApi::VULKAN;
+    }
+#endif
+#else
     aplicationDescriptor.api = GraphicsApi::VULKAN;
+#endif
 
     InitGlobalThreadPool();
     RuntimeTelemetry::InitializeFromConfig(g_config);
@@ -77,6 +99,21 @@ namespace t850 {
       m_alive = false;
       return;
     }
+#if defined(OS_IOS)
+    // iOS bundle: assets ship inside DayScene.app (SDL points cwd at the bundle resource dir
+    // when the window scene connects, and SDL_GetBasePath() returns the same directory).
+    // Writable caches must live in the app container (Application Support), not the bundle.
+    if (const char* base = SDL_GetBasePath()) {
+      ResourceLocator::Instance().SetBasePath(base);
+    }
+    if (char* pref = SDL_GetPrefPath("T850", "DayScene")) {
+      ResourceLocator::Instance().SetCachePath(pref);
+      SDL_free(pref);
+    }
+    T8_LOG_INFO("[LinuxFramework] iOS asset base path '%s', cache path '%s'",
+                ResourceLocator::Instance().GetBasePath().string().c_str(),
+                ResourceLocator::Instance().GetCachePath().string().c_str());
+#endif
     const char* videoDriver = SDL_GetCurrentVideoDriver();
     T8_LOG_INFO("[Input] SDL video driver: %s (relative mouse mode %s)",
                 videoDriver ? videoDriver : "unknown",
@@ -85,7 +122,7 @@ namespace t850 {
 
     pBaseApp->InitVars();
     InitializeGamepads();
-    ChangeAPI(GraphicsApi::VULKAN);
+    ChangeAPI(aplicationDescriptor.api);
     m_inited = pVideoDriver != nullptr;
     // As on Windows, main() runs the loop (or a self-test) and then OnDestroyApplication.
     if (!m_inited) m_alive = false;
@@ -124,12 +161,32 @@ namespace t850 {
   void LinuxFramework::OnResumeApplication() {}
 
   void LinuxFramework::UpdateApplication() {
-    while (m_alive) {
+    const auto frame = [this]() {
       ProcessInput();
       if (!m_alive) {
-        break;
+        return;
       }
+#if defined(OS_IOS)
+      if (m_backgrounded) {
+        // iOS has stopped presenting while backgrounded; don't spin on nextDrawable.
+        SDL_Delay(16);
+        return;
+      }
+#endif
       pBaseApp->OnUpdate();
+    };
+    while (m_alive) {
+#if defined(OS_MAC)
+      // Apple platforms (LinuxFramework.cpp is ObjC++ there): SDL's classic main runs this
+      // loop without a per-frame autorelease pool — on iOS inside UIKit's outer run-loop
+      // pool, which only drains when main() returns — so autoreleased Metal/UIKit objects
+      // (command buffers, encoders, drawables) would accumulate for the app lifetime.
+      @autoreleasepool {
+        frame();
+      }
+#else
+      frame();
+#endif
     }
   }
 
@@ -183,6 +240,7 @@ namespace t850 {
     while (SDL_PollEvent(&event)) {
       switch (event.type) {
       case SDL_EVENT_QUIT:
+        T8_LOG_INFO("[LinuxFramework] SDL_EVENT_QUIT received; closing");
         ReleaseMouseMode();
         m_alive = false;
         break;
@@ -194,6 +252,21 @@ namespace t850 {
         ReleaseMouseMode();
         break;
 
+#if defined(OS_IOS)
+      case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        // Finish the in-flight frame and drop the drawable before iOS suspends the app;
+        // UpdateApplication() then skips rendering (and nextDrawable) until foreground.
+        if (pVideoDriver) {
+          pVideoDriver->FlushGPUResources();
+        }
+        m_backgrounded = true;
+        break;
+
+      case SDL_EVENT_WILL_ENTER_FOREGROUND:
+        m_backgrounded = false;
+        break;
+#endif
+
       case SDL_EVENT_WINDOW_FOCUS_GAINED:
       case SDL_EVENT_WINDOW_RESTORED:
       case SDL_EVENT_WINDOW_SHOWN:
@@ -204,6 +277,7 @@ namespace t850 {
         const int t800key = SDL3KeyToSTDKEY(static_cast<unsigned int>(event.key.key));
         if (t800key == T800K_ESCAPE) {
           if (!pBaseApp || !pBaseApp->IsModalActive()) {
+            T8_LOG_INFO("[LinuxFramework] Escape pressed; closing");
             m_alive = false;
           }
         }
@@ -357,9 +431,29 @@ namespace t850 {
   void LinuxFramework::ResetApplication() {}
 
   void LinuxFramework::ChangeAPI(GraphicsApi::E api) {
+#if defined(OS_IOS)
+    if (api != GraphicsApi::METAL) {
+      T8_LOG_INFO("[LinuxFramework] iOS backend is Metal-only; forcing Metal");
+    }
+    api = GraphicsApi::METAL;
+#elif defined(OS_MAC)
+#if defined(T850_METAL_NATIVE_ONLY)
+    if (api != GraphicsApi::METAL) {
+      T8_LOG_INFO("[LinuxFramework] Native-only Metal build has no Vulkan (MoltenVK) fallback; forcing Metal");
+    }
+    api = GraphicsApi::METAL;
+#else
+    if (api != GraphicsApi::VULKAN && api != GraphicsApi::METAL) {
+      T8_LOG_INFO("[LinuxFramework] macOS supports Metal and Vulkan (MoltenVK); using Vulkan");
+      api = GraphicsApi::VULKAN;
+    }
+#endif
+#else
     if (api != GraphicsApi::VULKAN) {
       T8_LOG_INFO("[LinuxFramework] Steam Deck/Linux backend is Vulkan-only; forcing Vulkan");
     }
+    api = GraphicsApi::VULKAN;
+#endif
 
     if (m_inited && pVideoDriver) {
       pVideoDriver->FlushGPUResources();
@@ -376,14 +470,33 @@ namespace t850 {
       m_pWindow = nullptr;
     }
 
-    aplicationDescriptor.api = GraphicsApi::VULKAN;
+    aplicationDescriptor.api = api;
     std::string title = aplicationDescriptor.title.empty() ? "T850" : aplicationDescriptor.title;
+#if defined(OS_IOS)
+    title += "   Metal";
+#elif defined(OS_MAC)
+    title += (api == GraphicsApi::METAL) ? "   Metal" : "   Vulkan MoltenVK";
+#else
     title += "   Vulkan Steam Deck";
+#endif
 
-    Uint64 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+#if defined(OS_IOS) || defined(T850_METAL_NATIVE_ONLY)
+    Uint64 windowApiFlag = SDL_WINDOW_METAL;
+#else
+    Uint64 windowApiFlag = SDL_WINDOW_VULKAN;
+#if defined(OS_MAC)
+    if (api == GraphicsApi::METAL) windowApiFlag = SDL_WINDOW_METAL;
+#endif
+#endif
+    Uint64 flags = windowApiFlag | SDL_WINDOW_RESIZABLE;
+#if defined(OS_IOS)
+    // iOS windows are always fullscreen and render at the native display pixel density.
+    flags |= SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     if (aplicationDescriptor.videoMode == VideoMode::FULLSCREEN) {
       flags |= SDL_WINDOW_FULLSCREEN;
     }
+#endif
 
     // Centred on the primary display rather than at the desktop origin, which is the leftmost
     // monitor. Wayland compositors ignore the position and place the window themselves.
@@ -405,7 +518,11 @@ namespace t850 {
     const char* videoDriver = SDL_GetCurrentVideoDriver();
     T8_LOG_INFO("[LinuxFramework] Window centred on primary display '%s' (video driver %s)",
                 displayName ? displayName : "unknown", videoDriver ? videoDriver : "unknown");
+#if !defined(OS_IOS)
+    // iOS: SDL_StartTextInput focuses SDL's hidden text field and raises the software
+    // keyboard; imgui_impl_sdl3 starts/stops text input on demand when a field is active.
     SDL_StartTextInput(m_pWindow);
+#endif
 
     int pixelWidth = 0;
     int pixelHeight = 0;
@@ -414,7 +531,17 @@ namespace t850 {
       aplicationDescriptor.height = static_cast<unsigned int>((std::max)(1, pixelHeight));
     }
 
+#if defined(OS_IOS) || (defined(OS_MAC) && defined(T850_METAL_NATIVE_ONLY))
+    pVideoDriver = new MetalDriver;
+#elif defined(OS_MAC)
+    if (api == GraphicsApi::METAL) {
+      pVideoDriver = new MetalDriver;
+    } else {
+      pVideoDriver = new VulkanDriver;
+    }
+#else
     pVideoDriver = new VulkanDriver;
+#endif
     pVideoDriver->SetDimensions(static_cast<int>(aplicationDescriptor.width),
                                 static_cast<int>(aplicationDescriptor.height));
     g_pBaseDriver = pVideoDriver;
@@ -425,7 +552,8 @@ namespace t850 {
     pBaseApp->CreateAssets();
     pVideoDriver->BuildPipelineObjects();
 
-    T8_LOG_INFO("[LinuxFramework] Vulkan runtime ready (%ux%u)",
+    T8_LOG_INFO("[LinuxFramework] %s runtime ready (%ux%u)",
+                api == GraphicsApi::METAL ? "Metal" : "Vulkan",
                 aplicationDescriptor.width,
                 aplicationDescriptor.height);
   }

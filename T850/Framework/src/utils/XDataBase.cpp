@@ -2014,7 +2014,9 @@ namespace xF {
 	void XDataBase::PrintNextCharsAndPause() {
 		std::string str_ = std::string(&pData[index], 25);
 		LogPrintDebug("NEXT[%s]", str_.c_str());
-		system("pause");
+#if !defined(OS_IOS)
+		system("pause"); // iOS marks system() unavailable
+#endif
 	}
 #endif
 	void XDataBase::ProcessMaterialBlock(xF::xMeshGeometry *pGeometry) {

@@ -78,6 +78,9 @@ namespace Log {
   static uint32_t GetTID() {
 #ifdef OS_WINDOWS
     return (uint32_t)GetCurrentThreadId();
+#elif defined(OS_MAC)
+    // pthread_t is an opaque pointer on macOS; the Mach thread port is a compact id.
+    return (uint32_t)pthread_mach_thread_np(pthread_self());
 #else
     return (uint32_t)pthread_self();
 #endif

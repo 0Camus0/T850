@@ -5,7 +5,7 @@
 #include <Descriptors.h>
 #include <core/Core.h>
 #include <debug/LoadingProgress.h>
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
 #include <utils/HandheldControllerOverlay.h>
 #endif
 #include <utils/Log.h>
@@ -20,7 +20,7 @@
 #ifdef OS_WINDOWS
 #  include <core/windows/Win32Framework.h>
 #endif
-#ifdef OS_LINUX
+#if defined(OS_LINUX) || defined(OS_MAC)
 #  include <core/LinuxFramework.h>
 #endif
 #ifdef OS_WEB
@@ -145,7 +145,7 @@ bool ImGuiSystem::Init(RootFramework* framework, const char* iniFileName, bool e
   auto* w32 = static_cast<Win32Framework*>(framework);
   m_sdlWindow = w32 ? w32->m_pWindow : nullptr;
   nativeWindow = m_sdlWindow;
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) || defined(OS_MAC)
   auto* linuxFramework = static_cast<LinuxFramework*>(framework);
   m_sdlWindow = linuxFramework ? linuxFramework->m_pWindow : nullptr;
   nativeWindow = m_sdlWindow;
@@ -204,7 +204,7 @@ bool ImGuiSystem::Init(RootFramework* framework, const char* iniFileName, bool e
     return false;
   }
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
   ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual);
 #endif
 
@@ -284,7 +284,7 @@ bool ImGuiSystem::NewFrame(bool createDockspace) {
 #ifdef OS_WINDOWS
   SubmitGamepadGuiNavigation(m_gamepadNavigationState, m_gamepadNavigationGuiVisible);
   ImGui::GetIO().MouseDrawCursor = m_gamepadNavigationGuiVisible && m_gamepadNavigationTouchCursor;
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) || defined(OS_MAC)
   SubmitGamepadGuiDirectionalNavigation(m_gamepadNavigationState, m_gamepadNavigationGuiVisible);
 #endif
   ImGui::NewFrame();
@@ -356,7 +356,7 @@ void ImGuiSystem::RenderLoadingFrame() {
 
   m_loadingFrameActive = true;
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
   m_framework->ProcessInput();
 #endif
 

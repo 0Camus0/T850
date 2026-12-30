@@ -15,7 +15,11 @@
 *********************************************************/
 
 #include <Config.h>
-#ifdef OS_LINUX
+#if defined(OS_IOS)
+// SDL3 iOS entry point: redefines main() to SDL_main and runs it from UIApplicationMain.
+#include <SDL3/SDL_main.h>
+#endif
+#if defined(OS_LINUX) || defined(OS_MAC)
     #include <core/LinuxFramework.h>
 #elif defined(OS_WINDOWS)
 	#include <core/windows/Win32Framework.h>
@@ -312,7 +316,18 @@ int main(int arg,char ** args) try {
     return 0;
   }
 
-  if (auto configPath = t850::config::FindConfigArgument(arg, args)) {
+  auto configPath = t850::config::FindConfigArgument(arg, args);
+#if defined(OS_IOS)
+  // iOS apps launch without command-line arguments: use the config.json staged in
+  // DayScene.app (SDL points cwd at the bundle resource directory) when present.
+  if (!configPath) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file("config.json", ec)) {
+      configPath = std::filesystem::path("config.json");
+    }
+  }
+#endif
+  if (configPath) {
     t850::config::LoadRuntimeConfig(*configPath, t850::g_config);
   }
 
@@ -339,9 +354,13 @@ int main(int arg,char ** args) try {
     // backend for cross-API compute validation.
     t850::g_config.api = "d3d12";
   }
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) || defined(OS_MAC)
   if (computeSelfTest && !computeSelfTestApiExplicit) {
+#if defined(OS_IOS) || defined(T850_METAL_NATIVE_ONLY)
+    t850::g_config.api = "metal";
+#else
     t850::g_config.api = "vulkan";
+#endif
   }
 #endif
   t850::config::ValidateConfig(t850::g_config);
@@ -461,7 +480,7 @@ int main(int arg,char ** args) try {
   int result = 0;
 #ifdef OS_WEB
   pFrameWork = new t850::WebFramework(pApp);
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) || defined(OS_MAC)
   pFrameWork = new t850::LinuxFramework((t850::AppBase*)pApp);
 #elif defined(OS_WINDOWS)
   pFrameWork = new t850::Win32Framework((t850::AppBase*)pApp);

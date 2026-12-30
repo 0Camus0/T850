@@ -55,6 +55,11 @@ private:
   void RefreshGamepadState();
 
   bool m_relativeMouseMode = false;
+#if defined(OS_IOS)
+  // Set between WILL_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND: skip rendering while the
+  // app is backgrounded (iOS suspends it shortly after) and keep pumping events.
+  bool m_backgrounded = false;
+#endif
   // Sub-pixel remainder. Mouse events can arrive with fractional xrel at high polling
   // rates; truncating every event to int drops a fraction each time and makes the camera
   // sensitivity depend on the event rate. Accumulate in float and round once per frame.

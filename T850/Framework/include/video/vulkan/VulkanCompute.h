@@ -4,7 +4,7 @@
 #include <Config.h>
 #include <video/BaseDriver.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 #include <vulkan/vulkan.h>
 #if __has_include(<vma/vk_mem_alloc.h>)
 #include <vma/vk_mem_alloc.h>

@@ -32,7 +32,7 @@
 #include <scene/MaterialAsset.h>
 #include <imgui/DevGuiContext.h>
 #include <imgui.h>
-#if defined(OS_LINUX) || defined(OS_WEB)
+#if defined(OS_LINUX) || defined(OS_MAC) || defined(OS_WEB)
 #include <unistd.h>
 #endif
 #ifdef __EMSCRIPTEN__
@@ -56,7 +56,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_MAC)
 #include <sys/time.h>
 #endif
 
@@ -963,7 +963,7 @@ bool App::HandleRuntimeGuiToggle(const char* phase) {
       m_imguiVisible && (m_imgui.WantsKeyboard() || m_imgui.WantsTextInput());
   const bool keyboardToggle = !imguiConsumesKeyboard && IManager.PressedOnceKey(T800K_g);
   const bool gamepadStartToggle = IManager.ConsumeGamepadStartPress();
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_MAC)
   const bool gamepadDeckMenuToggle = IManager.Gamepad.backPressed || IManager.Gamepad.guidePressed;
   IManager.Gamepad.backPressed = false;
   IManager.Gamepad.guidePressed = false;

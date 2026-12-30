@@ -16,7 +16,7 @@
 using Microsoft::WRL::ComPtr;
 #endif
 
-#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX))
+#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY)))
 #include <video/vulkan/VulkanDriver.h>
 #endif
 
@@ -571,7 +571,7 @@ private:
 } // namespace
 #endif
 
-#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX))
+#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY)))
 namespace {
 
 class VulkanGpuTimestampBackend final : public GpuTimestampBackend {
@@ -705,7 +705,7 @@ std::unique_ptr<GpuTimestampBackend> CreateGpuTimestampBackend(BaseDriver* drive
   if (driver && driver->m_currentAPI == GraphicsApi::D3D12)
     return std::make_unique<D3D12GpuTimestampBackend>();
 #endif
-#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX))
+#if T850_ENABLE_GPU_PROFILING && (defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY)))
   if (driver && driver->m_currentAPI == GraphicsApi::VULKAN)
     return std::make_unique<VulkanGpuTimestampBackend>();
 #endif

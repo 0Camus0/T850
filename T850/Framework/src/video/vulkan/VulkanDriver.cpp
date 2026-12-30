@@ -7,7 +7,7 @@
 
 #include <video/vulkan/VulkanDriver.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #define VMA_IMPLEMENTATION
 #if __has_include(<vma/vk_mem_alloc.h>)
@@ -21,7 +21,7 @@
 #include <glslang/Public/resource_limits_c.h>
 #endif
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
 #include <SDL3/SDL_vulkan.h>
 #elif defined(OS_ANDROID)
 #include <android/native_window.h>
@@ -107,7 +107,7 @@ namespace t850 {
     bool ShouldRecreateSwapchainAfterSuboptimal(VkPhysicalDevice physicalDevice,
                                                 VkSurfaceKHR surface,
                                                 VkExtent2D swapchainExtent) {
-#if defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
       if (!physicalDevice || !surface)
         return true;
 
@@ -130,7 +130,7 @@ namespace t850 {
     }
 
     void LogIgnoredStableSuboptimalSwapchainOnce() {
-#if defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
       static bool logged = false;
       if (!logged) {
         T8_LOG_INFO("[Vulkan] Swapchain is suboptimal but surface extent is unchanged; keeping it to avoid per-frame recreation");
@@ -416,15 +416,26 @@ namespace t850 {
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "T850";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+#if defined(OS_MAC)
+    // MoltenVK is a portability driver and exposes Vulkan 1.4; 1.1 is the first
+    // version that formally allows VK_KHR_portability_enumeration.
+    appInfo.apiVersion = VK_API_VERSION_1_1;
+#else
     appInfo.apiVersion = VK_API_VERSION_1_0;
+#endif
 
     std::vector<const char*> extensions;
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
     // Get SDL-required extensions
     uint32_t sdlExtCount = 0;
     const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
     for (uint32_t i = 0; i < sdlExtCount; i++)
       extensions.push_back(sdlExts[i]);
+#if defined(OS_MAC)
+    // macOS has no system Vulkan; the loader only enumerates MoltenVK when the
+    // portability enumeration extension and instance flag are requested.
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
 #elif defined(OS_ANDROID)
     extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
@@ -456,6 +467,9 @@ namespace t850 {
     ci.pApplicationInfo = &appInfo;
     ci.enabledExtensionCount = (uint32_t)extensions.size();
     ci.ppEnabledExtensionNames = extensions.data();
+#if defined(OS_MAC)
+    ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#endif
 
 #ifdef T8_VULKAN_VALIDATION
     if (validationAvailable) {
@@ -562,10 +576,26 @@ namespace t850 {
     queueCI.queueCount = 1;
     queueCI.pQueuePriorities = &queuePriority;
 
-    const char* deviceExtensions[] = {
+    std::vector<const char*> deviceExtensions = {
       VK_KHR_SWAPCHAIN_EXTENSION_NAME,
       VK_KHR_MAINTENANCE1_EXTENSION_NAME,  // negative viewport height for Y-flip
     };
+#if defined(OS_MAC)
+    // MoltenVK advertises VK_KHR_portability_subset and the Vulkan spec requires it
+    // to be enabled whenever the implementation supports it.
+    uint32_t deviceExtCount = 0;
+    vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &deviceExtCount, nullptr);
+    std::vector<VkExtensionProperties> deviceExtProps(deviceExtCount);
+    vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &deviceExtCount, deviceExtProps.data());
+    // The name macro only lives in vulkan_beta.h; use the literal so this stays on core headers.
+    constexpr const char* kPortabilitySubsetExtensionName = "VK_KHR_portability_subset";
+    for (const auto& ext : deviceExtProps) {
+      if (std::strcmp(ext.extensionName, kPortabilitySubsetExtensionName) == 0) {
+        deviceExtensions.push_back(kPortabilitySubsetExtensionName);
+        break;
+      }
+    }
+#endif
 
     VkPhysicalDeviceFeatures deviceFeatures = {};
     deviceFeatures.samplerAnisotropy = supportedFeatures.samplerAnisotropy ? VK_TRUE : VK_FALSE;
@@ -573,8 +603,8 @@ namespace t850 {
     VkDeviceCreateInfo deviceCI = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     deviceCI.queueCreateInfoCount = 1;
     deviceCI.pQueueCreateInfos = &queueCI;
-    deviceCI.enabledExtensionCount = 2;
-    deviceCI.ppEnabledExtensionNames = deviceExtensions;
+    deviceCI.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    deviceCI.ppEnabledExtensionNames = deviceExtensions.data();
     deviceCI.pEnabledFeatures = &deviceFeatures;
 
     VkResult res = vkCreateDevice(m_physicalDevice, &deviceCI, nullptr, &m_device);
@@ -618,7 +648,7 @@ namespace t850 {
     if (!m_nativeWindow || !m_instance) return false;
     if (m_surface) return true;
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
     SDL_Window* sdlWin = (SDL_Window*)m_nativeWindow;
     if (!SDL_Vulkan_CreateSurface(sdlWin, m_instance, nullptr, &m_surface)) {
       T8_LOG_ERROR("[Vulkan] SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());

@@ -18,7 +18,7 @@
 #include <cstring>
 #include <vector>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #include <utils/Log.h>
 

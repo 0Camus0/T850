@@ -468,10 +468,16 @@ bool ResourceLocator::WriteText(const std::string& path, const std::string& text
   }
 
   const std::string normalized = NormalizePath(path);
+#if defined(OS_IOS)
+  // iOS: the app bundle is read-only; relative writes always go to the writable cache dir
+  // (Application Support) even when a same-named file exists in the bundle.
+  std::filesystem::path target = ResolveCachePath(normalized);
+#else
   std::filesystem::path target = ResolveFilePath(normalized);
   if (target == std::filesystem::path(normalized) && !std::filesystem::path(normalized).is_absolute()) {
     target = ResolveCachePath(normalized);
   }
+#endif
 
   std::error_code ec;
   const std::filesystem::path parent = target.parent_path();

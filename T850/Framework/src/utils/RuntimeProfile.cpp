@@ -43,6 +43,10 @@ namespace t850 {
       return "android";
 #elif defined(OS_WINDOWS)
       return "windows";
+#elif defined(OS_IOS)
+      return "ios";
+#elif defined(OS_MAC)
+      return "macos";
 #elif defined(OS_LINUX)
       return "linux";
 #else

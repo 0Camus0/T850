@@ -29,8 +29,11 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
+#include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace t850 {
@@ -140,6 +143,99 @@ static inline float HalfToFloat(uint16_t h) {
   return sign ? -f : f;
 }
 
+// IEEE 754 binary16 conversion (round-to-nearest-even; inf and NaN preserved).
+static inline uint16_t FloatToHalf(float value) {
+  uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  const uint32_t sign = (bits >> 16) & 0x8000u;
+  const uint32_t exponent = (bits >> 23) & 0xFFu;
+  const uint32_t mantissa = bits & 0x7FFFFFu;
+  if (exponent == 0xFFu) {
+    if (mantissa != 0) return static_cast<uint16_t>(sign | 0x7E00u | (mantissa >> 13));
+    return static_cast<uint16_t>(sign | 0x7C00u);
+  }
+  const int32_t halfExp = static_cast<int32_t>(exponent) - 127 + 15;
+  if (halfExp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
+  if (halfExp <= 0) {
+    if (halfExp < -10) return static_cast<uint16_t>(sign);
+    const uint32_t m = mantissa | 0x800000u;
+    const uint32_t shift = static_cast<uint32_t>(14 - halfExp);
+    uint32_t half = m >> shift;
+    const uint32_t rem = m & ((1u << shift) - 1u);
+    const uint32_t halfway = 1u << (shift - 1u);
+    if (rem > halfway || (rem == halfway && (half & 1u))) ++half;
+    return static_cast<uint16_t>(sign | half);
+  }
+  uint32_t half = (static_cast<uint32_t>(halfExp) << 10) | (mantissa >> 13);
+  const uint32_t rem = mantissa & 0x1FFFu;
+  if (rem > 0x1000u || (rem == 0x1000u && (half & 1u))) ++half;
+  return static_cast<uint16_t>(sign | half);
+}
+
+static inline uint32_t MipExtent(uint32_t base, uint32_t mip) {
+  return std::max(1u, base >> std::min(mip, 31u));
+}
+
+static bool MetalEnvFlag(const char* name) {
+  const char* value = std::getenv(name);
+  return value && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
+
+// Layout of a texture payload copied into the shared upload staging buffer:
+// faces (outer) -> mips -> rows, rows tightly packed with rowBytes. For BC
+// textures the rows are block rows (4x4 blocks) laid out block-row-major,
+// matching DecompressDXTToRGBA and the DDS/KTX payload layout.
+struct MetalTexUploadLayout {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t mipCount = 1;
+  uint32_t faces = 1;
+  uint32_t bytesPerUnit = 0;  // bytes per pixel (uncompressed) or per 4x4 block (compressed)
+  bool compressed = false;
+};
+
+static inline void MetalTexMipExtent(const MetalTexUploadLayout& layout, uint32_t mip,
+                                     uint32_t& mw, uint32_t& mh, uint32_t& rowBytes,
+                                     uint32_t& rows, uint32_t& imageBytes) {
+  mw = MipExtent(layout.width, mip);
+  mh = MipExtent(layout.height, mip);
+  if (layout.compressed) {
+    const uint32_t columns = (mw + 3u) / 4u;
+    rows = (mh + 3u) / 4u;
+    rowBytes = columns * layout.bytesPerUnit;
+  } else {
+    rows = mh;
+    rowBytes = mw * layout.bytesPerUnit;
+  }
+  imageBytes = rowBytes * rows;
+}
+
+// Mirrors the validation in DecompressDXTToRGBA so the direct BC path accepts
+// exactly the payloads the CPU fallback would accept (face-major, mip-major,
+// block rows row-major, total encoded bytes within `sourceBytes`).
+static bool ValidateBCPayload(const unsigned char* source, size_t sourceBytes,
+                              uint32_t width, uint32_t height, uint32_t mipCount,
+                              uint32_t faceCount, unsigned int properties) {
+  const unsigned int format = properties & (CIL_DXT1 | CIL_DXT3 | CIL_DXT5);
+  if (!source || !width || !height || !mipCount || mipCount > 32 ||
+      (faceCount != 1 && faceCount != 6) ||
+      (format != CIL_DXT1 && format != CIL_DXT3 && format != CIL_DXT5)) return false;
+  const size_t blockBytes = format == CIL_DXT1 ? 8 : 16;
+  size_t totalSource = 0;
+  for (uint32_t mip = 0; mip < mipCount; ++mip) {
+    const uint32_t mw = MipExtent(width, mip);
+    const uint32_t mh = MipExtent(height, mip);
+    const size_t columns = (static_cast<size_t>(mw) + 3) / 4;
+    const size_t rows = (static_cast<size_t>(mh) + 3) / 4;
+    if (mw > std::numeric_limits<size_t>::max() / mh / 4 / faceCount ||
+        columns > std::numeric_limits<size_t>::max() / rows / blockBytes / faceCount) return false;
+    const size_t encoded = columns * rows * blockBytes * faceCount;
+    if (encoded > sourceBytes - totalSource) return false;
+    totalSource += encoded;
+  }
+  return true;
+}
+
 static uint32_t PixelFormatFromBaseRT(int fmt) {
   switch (fmt) {
     case BaseRT::RGB8:
@@ -180,6 +276,9 @@ static const char* MTLFormatName(uint32_t pf) {
     case MTLPixelFormatR16Float: return "R16Float";
     case MTLPixelFormatR32Float: return "R32Float";
     case MTLPixelFormatDepth32Float: return "Depth32Float";
+    case MTLPixelFormatBC1_RGBA: return "BC1_RGBA";
+    case MTLPixelFormatBC2_RGBA: return "BC2_RGBA";
+    case MTLPixelFormatBC3_RGBA: return "BC3_RGBA";
     default: return "Unknown";
   }
 }
@@ -214,9 +313,42 @@ struct ReadbackResult {
   std::vector<uint8_t> bytes;
 };
 
+// Shared device-failure latch. Completion handlers may run off the render thread, so access
+// is mutex-protected; the shared_ptr also keeps the state alive if a handler outlives the driver.
+struct MetalFailureState {
+  std::mutex mutex;
+  bool failed = false;
+  std::string reason;
+};
+
+static const char* MetalErrorText(NSError* error) {
+  if (!error) return "unknown";
+  const char* text = [[error localizedDescription] UTF8String];
+  return text ? text : "unknown";
+}
+
+// Records the first GPU failure and logs it once. Later failures are ignored for the latch/log
+// (the first failure is the diagnosis; avoids per-frame spam from a broken command buffer).
+static bool RecordMetalFailure(const std::shared_ptr<MetalFailureState>& state,
+                               const std::string& reason) {
+  if (!state) return false;
+  bool first = false;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (!state->failed) {
+      state->failed = true;
+      state->reason = reason;
+      first = true;
+    }
+  }
+  if (first) T8_LOG_ERROR("[Metal] GPU command buffer error: %s", reason.c_str());
+  return first;
+}
+
 // Blit a w x h region of `tex` (mip 0, slice 0) into a shared buffer and wait for completion.
 static ReadbackResult ReadTextureRegion(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLTexture> tex,
-                                        uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bpp) {
+                                        uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t bpp,
+                                        const std::shared_ptr<MetalFailureState>& failureState) {
   ReadbackResult r;
   if (!dev || !q || !tex || w == 0 || h == 0 || bpp == 0) return r;
   const uint32_t rowPitch = MetalAlignUp(w * bpp, 256);
@@ -233,7 +365,7 @@ static ReadbackResult ReadTextureRegion(id<MTLDevice> dev, id<MTLCommandQueue> q
   [cb commit];
   [cb waitUntilCompleted];
   if (cb.status == MTLCommandBufferStatusError) {
-    T8_LOG_ERROR("[Metal] ReadTextureRegion blit failed: %s", cb.error ? [[cb.error localizedDescription] UTF8String] : "unknown");
+    RecordMetalFailure(failureState, std::string("ReadTextureRegion: ") + MetalErrorText(cb.error));
     return r;
   }
   r.bytes.resize((size_t)w * h * bpp);
@@ -270,8 +402,10 @@ struct MetalDriver::Impl {
   bool frameUsesSwapchain = true;
   int encoderRT = -1;
   uint64_t frameCounter = 0;
-  bool deviceFailure = false;
-  std::string failureReason;
+  std::shared_ptr<MetalFailureState> failureState = std::make_shared<MetalFailureState>();
+  bool ringOverflowLogged = false;
+  bool argEncodeFailureLogged = false;
+  bool shaderMissingLogged = false;
 
   // Retained until the frame's GPU work completed (void* = __bridge_retained).
   std::vector<void*> frameTransient;
@@ -331,10 +465,25 @@ struct MetalDriver::Impl {
 
   // PSO cache: void* = __bridge_retained id<MTLRenderPipelineState>
   std::unordered_map<MetalPSOKey, void*, MetalPSOKeyHash> psoCache;
+  // Negative cache: pipeline keys whose creation failed (avoid recompiling/logging each draw).
+  std::unordered_set<MetalPSOKey, MetalPSOKeyHash> psoFailures;
   uint64_t psoHits = 0, psoMisses = 0, psoEvictions = 0;
 
   int uploadBatchDepth = 0;
   std::function<void()> prePresentOverlayCallback;
+
+  // Batched texture uploads (private sampled textures): one shared staging MTLBuffer
+  // bump allocator and one pending blit command buffer. Flushed (committed without
+  // waiting) when a batch ends, a chunk fills, a frame starts/completes, or before
+  // readbacks/shutdown; the same queue preserves commit order for later GPU reads.
+  static constexpr uint32_t kUploadChunkSize = 16u * 1024u * 1024u;
+  static constexpr uint32_t kUploadRegionAlign = 256u;
+  __strong id<MTLCommandBuffer> uploadCmd = nil;
+  __strong id<MTLCommandBuffer> lastUploadCmd = nil;
+  __strong id<MTLBlitCommandEncoder> uploadBlit = nil;
+  __strong id<MTLBuffer> uploadStaging = nil;
+  NSUInteger uploadStagingCapacity = 0;
+  NSUInteger uploadStagingOffset = 0;
 
   // ── Encoder helpers ──
   bool StartNewCmd() {
@@ -357,13 +506,101 @@ struct MetalDriver::Impl {
       encoder = nil;
     }
     passDesc = nil;
+    encoderIsBackbuffer = false;
     encoderRT = -1;
+  }
+
+  void RecordGpuError(const char* operation, NSError* error) {
+    RecordMetalFailure(failureState, std::string(operation) + ": " + MetalErrorText(error));
+  }
+
+  void AddFailureHandler(id<MTLCommandBuffer> cb, const char* operation) {
+    if (!cb) return;
+    auto state = failureState;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+      if (completed && completed.status == MTLCommandBufferStatusError)
+        RecordMetalFailure(state, std::string(operation) + ": " + MetalErrorText(completed.error));
+    }];
+  }
+
+  // Size of the attachment bound to the live encoder, for clamping the
+  // scissor at encoder time. No encoder -> no size: do not guess from
+  // drv->width/height or the previous RT, the next target may be larger
+  // (e.g. a shadow map), and ApplyViewportScissor re-clamps on each pass.
+  bool CurrentEncoderAttachmentSize(uint32_t& outW, uint32_t& outH) const {
+    if (!encoder) return false;
+    if (encoderIsBackbuffer) {
+      if (drawable && drawable.texture) {
+        outW = (uint32_t)drawable.texture.width; outH = (uint32_t)drawable.texture.height;
+        return outW > 0 && outH > 0;
+      }
+      if (fallbackColor) {
+        outW = (uint32_t)fallbackColor.width; outH = (uint32_t)fallbackColor.height;
+        return outW > 0 && outH > 0;
+      }
+      return false;
+    }
+    if (encoderRT >= 0 && drv && encoderRT < (int)drv->RTs.size() && drv->RTs[encoderRT]) {
+      MetalRT* rt = static_cast<MetalRT*>(drv->RTs[encoderRT]);
+      outW = (uint32_t)std::max(rt->w, 0); outH = (uint32_t)std::max(rt->h, 0);
+      return outW > 0 && outH > 0;
+    }
+    return false;
+  }
+
+  // Intersect a scissor rect with [0, tw) x [0, th): the scissor bounds
+  // rule is x+width <= pass width and y+height <= pass height. A zero
+  // width/height is accepted by MTL_DEBUG_LAYER, so a rect that ends up
+  // empty stays {0,0,0,0} and must not become full-screen. Only the scissor
+  // is clamped anywhere in this driver: a viewport is a scale+offset and
+  // Metal accepts {-32,-32,128,128} on a 64x64 target, cropping correctly,
+  // so clamping it would squash the image instead of cropping it.
+  static MTLScissorRect ClampScissorRect(MTLScissorRect r, uint32_t tw, uint32_t th) {
+    if (tw == 0 || th == 0) return { 0, 0, 0, 0 };
+    const int64_t x1 = std::max<int64_t>((int64_t)r.x, 0);
+    const int64_t y1 = std::max<int64_t>((int64_t)r.y, 0);
+    const int64_t x2 = std::min<int64_t>((int64_t)r.x + (int64_t)r.width, (int64_t)tw);
+    const int64_t y2 = std::min<int64_t>((int64_t)r.y + (int64_t)r.height, (int64_t)th);
+    if (x2 <= x1 || y2 <= y1) return { 0, 0, 0, 0 };
+    return { (NSUInteger)x1, (NSUInteger)y1, (NSUInteger)(x2 - x1), (NSUInteger)(y2 - y1) };
+  }
+
+  // Derive the stored scissor from (x, y, w, h) as SetViewport originally
+  // did: negative origins clamp to 0 and the width/height shrink accordingly
+  // (no huge NSUInteger wrap, no full width kept). No upper-bound clamp
+  // here -- that is done on a local copy in ApplyViewportScissor against
+  // the live attachment, so a rect stored before a larger target is not
+  // permanently shrunk.
+  static MTLScissorRect ScissorFromRect(float x, float y, float w, float h) {
+    const double x1 = std::max((double)x, 0.0);
+    const double y1 = std::max((double)y, 0.0);
+    const double x2 = (double)x + (double)w;
+    const double y2 = (double)y + (double)h;
+    if (x2 <= x1 || y2 <= y1) return { 0, 0, 0, 0 };
+    return { (NSUInteger)x1, (NSUInteger)y1, (NSUInteger)(x2 - x1), (NSUInteger)(y2 - y1) };
+  }
+
+  // Reset every tracked viewport/scissor (encoder state and the driver-level
+  // copy restored by StartBackbufferPass) to the full backbuffer target.
+  void ResetViewportScissorToFull(uint32_t w, uint32_t h) {
+    if (w == 0 || h == 0) return;
+    viewport = { 0.0, 0.0, (double)w, (double)h, 0.0, 1.0 };
+    scissor = { 0, 0, (NSUInteger)w, (NSUInteger)h };
+    driverViewport = viewport;
+    driverScissor = scissor;
   }
 
   void ApplyViewportScissor() {
     if (!encoder) return;
+    // Pass the viewport through exactly as requested. Clamp only a local
+    // copy of the scissor for this encoder call and write nothing back:
+    // writing the clamped values into viewport/scissor/driver* would let
+    // one small pass permanently shrink state for the next larger target.
+    MTLScissorRect encoderScissor = scissor;
+    uint32_t tw = 0, th = 0;
+    if (CurrentEncoderAttachmentSize(tw, th)) encoderScissor = ClampScissorRect(scissor, tw, th);
     [encoder setViewport:viewport];
-    [encoder setScissorRect:scissor];
+    [encoder setScissorRect:encoderScissor];
   }
 
   bool EnsureDepthTexture(uint32_t w, uint32_t h) {
@@ -488,7 +725,13 @@ struct MetalDriver::Impl {
     if (!ring) return a;
     const uint32_t aligned = MetalAlignUp(std::max(size, 1u), 256u);
     if (offset + aligned > cap) {
-      T8_LOG_ERROR("[Metal] Ring overflow: offset=%u size=%u cap=%u", offset, aligned, cap);
+      RuntimeTelemetry::RecordRingOverflow();
+      if (!ringOverflowLogged) {
+        ringOverflowLogged = true;
+        T8_LOG_ERROR("[Metal] Ring overflow: offset=%u size=%u cap=%u", offset, aligned, cap);
+      } else {
+        T8_LOG_TRACE("[Metal] Ring overflow: offset=%u size=%u cap=%u", offset, aligned, cap);
+      }
       return a;
     }
     uint8_t* dst = (uint8_t*)ring.contents + offset;
@@ -521,12 +764,121 @@ struct MetalDriver::Impl {
     return retained;
   }
 
+  // ── Batched texture uploads ──
+  // Ends the pending blit encoder and commits its command buffer without waiting. The
+  // staging chunk is retained by a completion handler until the GPU copy finishes.
+  void FlushTextureUploads() {
+    if (uploadBlit) {
+      [uploadBlit endEncoding];
+      uploadBlit = nil;
+    }
+    if (uploadCmd) {
+      id<MTLCommandBuffer> cb = uploadCmd;
+      uploadCmd = nil;
+      id<MTLBuffer> held = uploadStaging;
+      auto state = failureState;
+      [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        (void)held;
+        if (completed.status == MTLCommandBufferStatusError)
+          RecordMetalFailure(state, std::string("Texture upload: ") + MetalErrorText(completed.error));
+      }];
+      [cb commit];
+      lastUploadCmd = cb;
+    }
+    uploadStaging = nil;
+    uploadStagingCapacity = 0;
+    uploadStagingOffset = 0;
+  }
+
+  // Reserve `bytes` of staging space (256-byte aligned) and return the CPU pointer
+  // inside the current chunk's MTLBuffer. Flushes and replaces the chunk when full.
+  bool BeginTextureUpload(uint64_t bytes, uint8_t** outCpu, NSUInteger* outOffset) {
+    if (!device || !queue) return false;
+    const NSUInteger needed = (NSUInteger)((bytes + kUploadRegionAlign - 1u) &
+                                           ~(uint64_t)(kUploadRegionAlign - 1u));
+    if (!uploadStaging || uploadStagingOffset + needed > uploadStagingCapacity) {
+      if (uploadBlit || uploadCmd) FlushTextureUploads();
+      const NSUInteger capacity = std::max<NSUInteger>((NSUInteger)kUploadChunkSize, needed);
+      uploadStaging = [device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+      if (!uploadStaging) {
+        uploadStagingCapacity = 0;
+        uploadStagingOffset = 0;
+        T8_LOG_ERROR("[Metal] Texture upload staging buffer allocation failed (%lu bytes)", (unsigned long)capacity);
+        return false;
+      }
+      uploadStagingCapacity = capacity;
+      uploadStagingOffset = 0;
+    }
+    if (!uploadCmd) {
+      uploadCmd = [queue commandBuffer];
+      if (!uploadCmd) return false;
+      uploadCmd.label = @"T850 Texture Uploads";
+    }
+    if (!uploadBlit) {
+      uploadBlit = [uploadCmd blitCommandEncoder];
+      if (!uploadBlit) { uploadCmd = nil; return false; }
+    }
+    *outOffset = uploadStagingOffset;
+    *outCpu = (uint8_t*)uploadStaging.contents + uploadStagingOffset;
+    return true;
+  }
+
+  // Copy `source` (face-major, mip-major, tight rows) into the shared staging buffer and
+  // record one blit per face/mip into the pending upload encoder. Copies immediately so
+  // the caller's input buffer may be temporary. `sourceBytes` = 0 skips the size check.
+  bool UploadTextureData(id<MTLTexture> tex, const MetalTexUploadLayout& layout,
+                         const uint8_t* source, size_t sourceBytes, const char* label) {
+    if (!tex || !source) return false;
+    uint64_t total = 0;
+    uint64_t sourceTotal = 0;
+    for (uint32_t face = 0; face < layout.faces; ++face) {
+      for (uint32_t mip = 0; mip < layout.mipCount; ++mip) {
+        uint32_t mw, mh, rowBytes, rows, imageBytes;
+        MetalTexMipExtent(layout, mip, mw, mh, rowBytes, rows, imageBytes);
+        total = (total + kUploadRegionAlign - 1u) & ~(uint64_t)(kUploadRegionAlign - 1u);
+        total += imageBytes;
+        sourceTotal += imageBytes;
+      }
+    }
+    total = (total + kUploadRegionAlign - 1u) & ~(uint64_t)(kUploadRegionAlign - 1u);
+    if (sourceBytes != 0 && sourceTotal > sourceBytes) {
+      T8_LOG_ERROR("[Metal] Texture upload source too small (%zu < %llu bytes, %s)",
+                   sourceBytes, (unsigned long long)sourceTotal, label ? label : "");
+      return false;
+    }
+    uint8_t* baseCpu = nullptr;
+    NSUInteger baseOffset = 0;
+    if (!BeginTextureUpload(total, &baseCpu, &baseOffset)) return false;
+    size_t srcOffset = 0;
+    NSUInteger rel = 0;
+    for (uint32_t face = 0; face < layout.faces; ++face) {
+      for (uint32_t mip = 0; mip < layout.mipCount; ++mip) {
+        uint32_t mw, mh, rowBytes, rows, imageBytes;
+        MetalTexMipExtent(layout, mip, mw, mh, rowBytes, rows, imageBytes);
+        rel = (rel + kUploadRegionAlign - 1u) & ~(NSUInteger)(kUploadRegionAlign - 1u);
+        std::memcpy(baseCpu + rel, source + srcOffset, imageBytes);
+        [uploadBlit copyFromBuffer:uploadStaging
+                      sourceOffset:(baseOffset + rel)
+                 sourceBytesPerRow:rowBytes
+               sourceBytesPerImage:imageBytes
+                        sourceSize:MTLSizeMake(mw, mh, 1)
+                         toTexture:tex
+                  destinationSlice:face
+                  destinationLevel:mip
+                 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        rel += imageBytes;
+        srcOffset += imageBytes;
+      }
+    }
+    uploadStagingOffset += (NSUInteger)total;
+    return true;
+  }
+
   void WaitPreviousFrame() {
     if (lastCommandBuffer) {
       [lastCommandBuffer waitUntilCompleted];
       if (lastCommandBuffer.status == MTLCommandBufferStatusError) {
-        T8_LOG_ERROR("[Metal] command buffer error: %s",
-                     lastCommandBuffer.error ? [[lastCommandBuffer.error localizedDescription] UTF8String] : "unknown");
+        RecordGpuError("WaitPreviousFrame", lastCommandBuffer.error);
       }
       if (lastCommittedSerial > completedCbSerial) completedCbSerial = lastCommittedSerial;
       lastCommandBuffer = nil;
@@ -541,6 +893,7 @@ struct MetalDriver::Impl {
     for (auto& e : psoCache) { void* p = e.second; ReleaseObj(p); }
     psoEvictions += psoCache.size();
     psoCache.clear();
+    psoFailures.clear();
   }
 
   void ResetPendingForFrame() {
@@ -559,6 +912,8 @@ struct MetalDriver::Impl {
     backbufferHasContent = false;
     encoderIsBackbuffer = false;
     encoderRT = -1;
+    ringOverflowLogged = false;
+    argEncodeFailureLogged = false;
   }
 
   id<MTLDepthStencilState> GetDepthState(BaseDriver::DepthStencilStates st);
@@ -616,6 +971,14 @@ void MetalTexture::DestroySamplers() {
 
 void MetalTexture::DestroyAPITexture() {
   DestroySamplers();
+  // A pending upload blit may still reference this texture; commit it before releasing
+  // (the command buffer retains the MTLTexture until the copy completes).
+  if (m_texture && g_pBaseDriver) {
+    auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
+    if (MetalDriver::Impl* impl = drv->GetImpl()) {
+      if (impl->device) impl->FlushTextureUploads();
+    }
+  }
   ReleaseObj(m_texture);
 }
 
@@ -707,7 +1070,7 @@ void MetalTexture::LoadAPITexture(DeviceContext* context, unsigned char* buffer)
   d.mipmapLevelCount = mipCount;
   d.arrayLength = 1;
   d.usage = MTLTextureUsageShaderRead;
-  d.storageMode = MTLStorageModeShared;
+  d.storageMode = MTLStorageModePrivate;
   // R8 samples (r,r,r,r) like Vulkan's R8_UNORM R->RGBA view swizzle (matches D3D11).
   if (pf == MTLPixelFormatR8Unorm) {
     d.swizzle = MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleRed,
@@ -719,20 +1082,24 @@ void MetalTexture::LoadAPITexture(DeviceContext* context, unsigned char* buffer)
     return;
   }
 
-  // Upload: source layout is face-major, mip-major, rows top-to-bottom.
-  size_t sourceOffset = 0;
-  for (uint32_t face = 0; face < layerCount; ++face) {
-    uint32_t mw = x, mh = y;
-    for (uint32_t mip = 0; mip < mipCount; ++mip) {
-      const size_t mipBytes = (size_t)mw * mh * bpp;
-      [tex replaceRegion:MTLRegionMake2D(0, 0, mw, mh) mipmapLevel:mip slice:face
-               withBytes:uploadBuf + sourceOffset bytesPerRow:(NSUInteger)mw * bpp bytesPerImage:mipBytes];
-      sourceOffset += mipBytes;
-      mw >>= 1; if (mw < 1) mw = 1;
-      mh >>= 1; if (mh < 1) mh = 1;
-    }
+  // Upload: source layout is face-major, mip-major, rows top-to-bottom. The staging
+  // copy is synchronous, so temporary input buffers may be freed by the caller.
+  MetalTexUploadLayout layout;
+  layout.width = x;
+  layout.height = y;
+  layout.mipCount = mipCount;
+  layout.faces = layerCount;
+  layout.bytesPerUnit = bpp;
+  layout.compressed = false;
+  const size_t sourceBytesHint = !generatedMips.empty()
+      ? generatedMips.size()
+      : ((!hasSourceMips) ? (size_t)x * y * bpp : 0);
+  if (!impl->UploadTextureData(tex, layout, uploadBuf, sourceBytesHint, "LoadAPITexture")) {
+    T8_LOG_ERROR("[Metal] Texture upload failed (%ux%u fmt=%s cube=%d)", x, y, MTLFormatName((uint32_t)pf), (int)isCube);
+    return;
   }
 
+  if (m_texture) impl->FlushTextureUploads();
   ReleaseObj(m_texture);
   ReleaseObj(m_sampler);
   m_texture = RetainObj(tex);
@@ -750,9 +1117,75 @@ void MetalTexture::LoadAPITextureCompressed(unsigned char* buffer) {
   T8_UPLOAD_SOURCE(RuntimeTelemetry::CurrentUploadSource() == RuntimeTelemetry::UploadSource::Streaming ? RuntimeTelemetry::UploadSource::Streaming : RuntimeTelemetry::UploadSource::AssetLoad);
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Texture, buffer ? UploadByteSize() : 0, 0);
   if (!buffer) return;
+  MetalDriver::Impl* impl = DriverImpl();
   const bool isCube = (cil_props & CIL_CUBE_MAP) != 0;
   const uint32_t numFaces = isCube ? 6 : 1;
   const uint32_t mipCount = (mipmaps > 0) ? mipmaps : 1;
+
+  // Direct BC upload when the device supports BC compression. BC1_RGBA matches the
+  // 1-bit alpha DXT1 decode of DecompressDXTToRGBA (and WebGPU's BC1RGBAUnorm);
+  // DXT3/BC2_RGBA and DXT5/BC3_RGBA carry full alpha.
+  const unsigned int dxtFormat = cil_props & (CIL_DXT1 | CIL_DXT3 | CIL_DXT5);
+  MTLPixelFormat bcFormat = MTLPixelFormatInvalid;
+  uint32_t blockBytes = 0;
+  if (dxtFormat == CIL_DXT1) { bcFormat = MTLPixelFormatBC1_RGBA; blockBytes = 8; }
+  else if (dxtFormat == CIL_DXT3) { bcFormat = MTLPixelFormatBC2_RGBA; blockBytes = 16; }
+  else if (dxtFormat == CIL_DXT5) { bcFormat = MTLPixelFormatBC3_RGBA; blockBytes = 16; }
+  if (impl && impl->device && bcFormat != MTLPixelFormatInvalid &&
+      impl->device.supportsBCTextureCompression && !MetalEnvFlag("T850_METAL_DISABLE_BC") &&
+      ValidateBCPayload(buffer, (size_t)size, x, y, mipCount, numFaces, cil_props)) {
+    MTLTextureDescriptor* d = isCube
+      ? [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:bcFormat size:x mipmapped:(mipCount > 1)]
+      : [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:bcFormat width:x height:y mipmapped:(mipCount > 1)];
+    d.mipmapLevelCount = mipCount;
+    d.arrayLength = 1;
+    d.usage = MTLTextureUsageShaderRead;
+    d.storageMode = MTLStorageModePrivate;
+    MTLTextureRef tex = [impl->device newTextureWithDescriptor:d];
+    if (tex) {
+      MetalTexUploadLayout layout;
+      layout.width = x;
+      layout.height = y;
+      layout.mipCount = mipCount;
+      layout.faces = numFaces;
+      layout.bytesPerUnit = blockBytes;
+      layout.compressed = true;
+      size_t payloadBytes = 0;
+      for (uint32_t mip = 0; mip < mipCount; ++mip) {
+        uint32_t mw = MipExtent(x, mip), mh = MipExtent(y, mip);
+        payloadBytes += (size_t)((mw + 3u) / 4u) * ((mh + 3u) / 4u) * blockBytes;
+      }
+      payloadBytes *= numFaces;
+      if (impl->UploadTextureData(tex, layout, buffer, payloadBytes, "LoadAPITextureCompressed")) {
+        const unsigned int cubeFlag = cil_props & CIL_CUBE_MAP;
+        cil_props = cubeFlag | CIL_RGBA | CIL_RAW;
+        props = TextBasicFormat::CH_RGBA;
+        m_channels = 4;
+        m_pixelFormat = (uint32_t)bcFormat;
+        m_isHalfFloat = false;
+        m_isCube = isCube;
+        if (m_texture) impl->FlushTextureUploads();
+        ReleaseObj(m_texture);
+        ReleaseObj(m_sampler);
+        m_texture = RetainObj(tex);
+        m_width = x; m_height = y;
+        m_mipLevels = (int)mipCount;
+        m_arrayLength = (int)numFaces;
+        this->mipmaps = mipCount;
+        if (mipCount > 1) params |= MIPMAPS;
+        SetTextureParams();
+        T8_LOG_INFO("[Metal] Compressed texture OK (%ux%u fmt=%s mips=%u faces=%u cube=%d direct BC)",
+                    x, y, MTLFormatName((uint32_t)bcFormat), mipCount, numFaces, (int)isCube);
+        return;
+      }
+      T8_LOG_ERROR("[Metal] Compressed texture upload failed (%ux%u fmt=%s), falling back to CPU decompression",
+                   x, y, MTLFormatName((uint32_t)bcFormat));
+    } else {
+      T8_LOG_ERROR("[Metal] Compressed texture creation failed (%ux%u fmt=%s mips=%u cube=%d), falling back to CPU decompression",
+                   x, y, MTLFormatName((uint32_t)bcFormat), mipCount, (int)isCube);
+    }
+  }
+
   std::vector<unsigned char> decompressed;
   if (!DecompressDXTToRGBA(buffer, size, x, y, mipCount, numFaces, cil_props, decompressed)) {
     T8_LOG_ERROR("[Metal] Compressed texture CPU decompression failed (%ux%u mips=%u)", x, y, mipCount);
@@ -912,6 +1345,9 @@ bool MetalRT::LoadAPIRT() {
     [enc endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
+    if (cb.status == MTLCommandBufferStatusError) {
+      impl->RecordGpuError("RT init clear", cb.error);
+    }
   }
 
   T8_LOG_INFO("[Metal] LoadAPIRT OK (%dx%d, %d color, depth=%s, mips=%u)", w, h, number_RT,
@@ -1095,9 +1531,20 @@ void MetalConstantBuffer::Set(const DeviceContext& deviceContext, unsigned int s
   auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
   MetalDriver::Impl* impl = drv->GetImpl();
   if (!impl || slot >= MetalShader::kMaxCBufferSlots) return;
-  if (sysMemCpy.empty()) return;
+  if (sysMemCpy.empty()) {
+    // Never leave the slot's previous constants bound when this buffer has no data.
+    impl->pendingCBs[slot].offset = 0;
+    impl->pendingCBs[slot].size = MetalDriver::Impl::kDummyCBSliceSize;
+    return;
+  }
   MetalRingAlloc a = drv->AllocateConstantRing(sysMemCpy.data(), (uint32_t)sysMemCpy.size());
-  if (!a.valid) return;
+  if (!a.valid) {
+    // Ring overflow: bind the zeroed dummy slice instead of the slot's stale previous
+    // offset/constants. AllocRing already recorded/logged the overflow.
+    impl->pendingCBs[slot].offset = 0;
+    impl->pendingCBs[slot].size = MetalDriver::Impl::kDummyCBSliceSize;
+    return;
+  }
   impl->pendingCBs[slot].offset = a.offset;
   impl->pendingCBs[slot].size = a.size;
   T8_LOG_TRACE("[Metal] CB::Set slot=%u offset=%u dataSize=%zu", slot, a.offset, sysMemCpy.size());
@@ -1193,6 +1640,8 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
   auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
   MetalDriver::Impl* impl = drv ? drv->GetImpl() : nullptr;
   if (!impl || !impl->device) return false;
+  m_vsName = vs_name.empty() ? std::string("<inline>") : vs_name;
+  m_fsName = fs_name.empty() ? std::string("<inline>") : fs_name;
 
   const std::string flow = g_config.metalShaderFlow;
   auto StemOf = [](const std::string& name, bool* isNativeName) -> std::string {
@@ -1385,6 +1834,8 @@ void MetalShader::Set(const DeviceContext& deviceContext) {
   if (!impl) return;
   if (!impl->EnsureRenderEncoder()) return;
   id<MTLRenderPipelineState> pso = impl->GetOrCreatePipeline(this);
+  // nil = creation failed (logged once and negative-cached); DrawIndexed skips the draw
+  // instead of using the previously bound pipeline.
   if (pso) [impl->encoder setRenderPipelineState:pso];
 }
 
@@ -1480,25 +1931,32 @@ Texture* MetalDevice::CreateFloatTexture(int w, int h, const float* data) {
 }
 
 Texture* MetalDevice::CreateFloatCubeMap(int size, int mipCount, const float* data) {
-  T8_UPLOAD_SOURCE(RuntimeTelemetry::CurrentUploadSource() == RuntimeTelemetry::UploadSource::Streaming ? RuntimeTelemetry::UploadSource::Streaming : RuntimeTelemetry::UploadSource::AssetLoad);
-  T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Texture, data && size > 0 && mipCount > 0 ? RuntimeTelemetry::TextureUploadBytes(size, size, mipCount, 6, 16) : 0, 0);
   MetalDriver::Impl* impl = DriverImpl();
   if (!impl || !impl->device || size <= 0 || mipCount <= 0) return nullptr;
+  // RGBA32F linear filtering is not supported on every Apple GPU; use RGBA16F there.
+  // IBL cubes are sampled with linear filtering, so 16F is both filterable everywhere
+  // and half the memory. Mac (supports32BitFloatFiltering) keeps RGBA32F.
+  const bool useHalf = !impl->device.supports32BitFloatFiltering || MetalEnvFlag("T850_METAL_FORCE_HALF_CUBE");
+  const MTLPixelFormat pf = useHalf ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA32Float;
+  const uint32_t bytesPerPixel = useHalf ? 8u : 16u;
+  T8_UPLOAD_SOURCE(RuntimeTelemetry::CurrentUploadSource() == RuntimeTelemetry::UploadSource::Streaming ? RuntimeTelemetry::UploadSource::Streaming : RuntimeTelemetry::UploadSource::AssetLoad);
+  T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Texture, data && size > 0 && mipCount > 0 ? RuntimeTelemetry::TextureUploadBytes(size, size, mipCount, 6, bytesPerPixel) : 0, 0);
   MetalTexture* tex = new MetalTexture;
   tex->m_isFloatTex = true;
   tex->m_isCube = true;
-  tex->m_pixelFormat = (uint32_t)MTLPixelFormatRGBA32Float;
+  tex->m_isHalfFloat = useHalf;
+  tex->m_pixelFormat = (uint32_t)pf;
   tex->x = (unsigned int)size; tex->y = (unsigned int)size;
   tex->mipmaps = mipCount; tex->m_channels = 4;
   tex->props = TextBasicFormat::CH_RGBA;
   tex->cil_props = CIL_CUBE_MAP;
   tex->params = CLAMP_TO_EDGE | MIPMAPS;
 
-  MTLTextureDescriptor* d = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
+  MTLTextureDescriptor* d = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:pf
                                                                                 size:size mipmapped:(mipCount > 1)];
   d.mipmapLevelCount = mipCount;
   d.usage = MTLTextureUsageShaderRead;
-  d.storageMode = MTLStorageModeShared;
+  d.storageMode = MTLStorageModePrivate;
   id<MTLTexture> mtl = [impl->device newTextureWithDescriptor:d];
   if (!mtl) { T8_LOG_ERROR("[Metal] CreateFloatCubeMap: texture creation failed"); delete tex; return nullptr; }
 
@@ -1509,24 +1967,43 @@ Texture* MetalDevice::CreateFloatCubeMap(int size, int mipCount, const float* da
     mipSize >>= 1; if (mipSize < 1) mipSize = 1;
   }
   std::vector<float> zeroData;
-  const float* src = data;
-  if (!src) { zeroData.assign(floatCount, 0.0f); src = zeroData.data(); }
-  size_t sourceOffset = 0;
-  for (int face = 0; face < 6; ++face) {
-    int mw = size, mh = size;
-    for (int mip = 0; mip < mipCount; ++mip) {
-      const size_t mipBytes = (size_t)mw * mh * 16;
-      [mtl replaceRegion:MTLRegionMake2D(0, 0, mw, mh) mipmapLevel:mip slice:face
-               withBytes:(const uint8_t*)src + sourceOffset bytesPerRow:(NSUInteger)mw * 16 bytesPerImage:mipBytes];
-      sourceOffset += mipBytes;
-      mw >>= 1; if (mw < 1) mw = 1;
-      mh >>= 1; if (mh < 1) mh = 1;
+  std::vector<uint16_t> halfData;
+  const uint8_t* sourceBytesPtr = nullptr;
+  size_t sourceByteCount = 0;
+  if (useHalf) {
+    halfData.resize(floatCount);
+    if (data) {
+      for (size_t i = 0; i < floatCount; ++i) halfData[i] = FloatToHalf(data[i]);
+    } else {
+      std::fill(halfData.begin(), halfData.end(), (uint16_t)0);
     }
+    sourceBytesPtr = reinterpret_cast<const uint8_t*>(halfData.data());
+    sourceByteCount = halfData.size() * sizeof(uint16_t);
+  } else {
+    const float* src = data;
+    if (!src) { zeroData.assign(floatCount, 0.0f); src = zeroData.data(); }
+    sourceBytesPtr = reinterpret_cast<const uint8_t*>(src);
+    sourceByteCount = floatCount * sizeof(float);
+  }
+  MetalTexUploadLayout layout;
+  layout.width = (uint32_t)size;
+  layout.height = (uint32_t)size;
+  layout.mipCount = (uint32_t)mipCount;
+  layout.faces = 6;
+  layout.bytesPerUnit = bytesPerPixel;
+  layout.compressed = false;
+  if (!impl->UploadTextureData(mtl, layout, sourceBytesPtr, sourceByteCount, "CreateFloatCubeMap")) {
+    T8_LOG_ERROR("[Metal] CreateFloatCubeMap: upload failed (%dx%d mips=%d %s)", size, size, mipCount,
+                 MTLFormatName((uint32_t)pf));
+    delete tex;
+    return nullptr;
   }
   tex->m_texture = RetainObj(mtl);
   tex->m_width = size; tex->m_height = size; tex->m_mipLevels = mipCount; tex->m_arrayLength = 6;
   tex->SetTextureParams();
-  T8_LOG_INFO("[Metal] CreateFloatCubeMap: %dx%d mips=%d RGBA32F", size, size, mipCount);
+  T8_LOG_INFO("[Metal] CreateFloatCubeMap: %dx%d mips=%d %s%s", size, size, mipCount,
+              MTLFormatName((uint32_t)pf),
+              useHalf && impl->device.supports32BitFloatFiltering ? " (forced half)" : "");
   return tex;
 }
 
@@ -1561,7 +2038,6 @@ void MetalDeviceContext::SetPrimitiveTopology(Topology::E topology) {
 }
 
 void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, unsigned startVertex) {
-  RuntimeTelemetry::RecordDraw(vertexCount);
   auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
   MetalDriver::Impl* impl = drv ? drv->GetImpl() : nullptr;
   if (!impl || !impl->device) return;
@@ -1582,11 +2058,32 @@ void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, 
   if (id<MTLDepthStencilState> dss = impl->GetDepthState(impl->currentDepth)) [impl->encoder setDepthStencilState:dss];
 
   MetalShader* shader = static_cast<MetalShader*>(actualShaderSet);
-  if (shader) {
-    id<MTLRenderPipelineState> pso = impl->GetOrCreatePipeline(shader);
-    if (pso) [impl->encoder setRenderPipelineState:pso];
-    if (!impl->EncodeStageArgs(shader, true)) { T8_LOG_ERROR("[Metal] VS argument encoding failed"); return; }
-    if (!impl->EncodeStageArgs(shader, false)) { T8_LOG_ERROR("[Metal] FS argument encoding failed"); return; }
+  if (!shader) {
+    // No shader bound (e.g. its creation failed): never draw with the previously bound pipeline.
+    if (!impl->shaderMissingLogged) {
+      impl->shaderMissingLogged = true;
+      T8_LOG_ERROR("[Metal] DrawIndexed skipped: no shader bound");
+    }
+    return;
+  }
+  id<MTLRenderPipelineState> pso = impl->GetOrCreatePipeline(shader);
+  if (!pso) return;  // failure was logged once and negative-cached; do not draw stale pipeline
+  [impl->encoder setRenderPipelineState:pso];
+  if (!impl->EncodeStageArgs(shader, true)) {
+    if (!impl->argEncodeFailureLogged) {
+      impl->argEncodeFailureLogged = true;
+      T8_LOG_ERROR("[Metal] DrawIndexed skipped: VS argument encoding failed (VS='%s' FS='%s')",
+                   shader->m_vsName.c_str(), shader->m_fsName.c_str());
+    }
+    return;
+  }
+  if (!impl->EncodeStageArgs(shader, false)) {
+    if (!impl->argEncodeFailureLogged) {
+      impl->argEncodeFailureLogged = true;
+      T8_LOG_ERROR("[Metal] DrawIndexed skipped: FS argument encoding failed (VS='%s' FS='%s')",
+                   shader->m_vsName.c_str(), shader->m_fsName.c_str());
+    }
+    return;
   }
   if (impl->pendingVB)
     [impl->encoder setVertexBuffer:impl->pendingVB offset:impl->pendingVBOffset atIndex:1];
@@ -1602,8 +2099,9 @@ void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, 
                               instanceCount:1
                                  baseVertex:startVertex
                                baseInstance:0];
+    RuntimeTelemetry::RecordDraw(vertexCount);
+    if (t850::g_profiler) t850::g_profiler->AddDrawCall(vertexCount);
   }
-  if (t850::g_profiler) t850::g_profiler->AddDrawCall(vertexCount);
 }
 
 // ══════════════════════════════════════════════════════
@@ -1721,7 +2219,13 @@ bool MetalDriver::Impl::CreatePipelineFor(MetalShader* shader, id<MTLRenderPipel
               key.blend, key.depth, key.cull, key.topology, key.vertexStride];
   pd.vertexFunction = (__bridge id<MTLFunction>)shader->m_vsFunction;
   pd.fragmentFunction = (__bridge id<MTLFunction>)shader->m_fsFunction;
-  if (!pd.vertexFunction || !pd.fragmentFunction) return false;
+  if (!pd.vertexFunction || !pd.fragmentFunction) {
+    T8_LOG_ERROR("[Metal] Render pipeline creation failed (VS='%s' FS='%s'): missing shader function (blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u depthFmt=%d)",
+                 shader->m_vsName.c_str(), shader->m_fsName.c_str(),
+                 key.blend, key.depth, key.cull, key.topology, key.vertexStride,
+                 std::min<unsigned>(key.layout.colorCount, 8u), key.layout.depthFormat);
+    return false;
+  }
 
   if (!shader->m_vs.inputs.empty()) {
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
@@ -1762,7 +2266,8 @@ bool MetalDriver::Impl::CreatePipelineFor(MetalShader* shader, id<MTLRenderPipel
   NSError* err = nil;
   id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:pd error:&err];
   if (!pso) {
-    T8_LOG_ERROR("[Metal] Render pipeline creation failed: %s (blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u depthFmt=%d)",
+    T8_LOG_ERROR("[Metal] Render pipeline creation failed (VS='%s' FS='%s'): %s (blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u depthFmt=%d)",
+                 shader->m_vsName.c_str(), shader->m_fsName.c_str(),
                  err ? [[err localizedDescription] UTF8String] : "unknown",
                  key.blend, key.depth, key.cull, key.topology, key.vertexStride, colorCount, key.layout.depthFormat);
     return false;
@@ -1787,9 +2292,13 @@ id<MTLRenderPipelineState> MetalDriver::Impl::GetOrCreatePipeline(MetalShader* s
     ++psoHits;
     return (__bridge id<MTLRenderPipelineState>)it->second;
   }
+  if (psoFailures.find(key) != psoFailures.end()) return nil;
   ++psoMisses;
   id<MTLRenderPipelineState> pso = nil;
-  if (!CreatePipelineFor(shader, &pso, key) || !pso) return nil;
+  if (!CreatePipelineFor(shader, &pso, key) || !pso) {
+    psoFailures.insert(key);
+    return nil;
+  }
   void* retained = RetainObj(pso);
   psoCache.emplace(key, retained);
   T8_LOG_DEBUG("[Metal] PSO created: shader=%p blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u", shader,
@@ -1945,6 +2454,11 @@ void MetalDriver::SetDimensions(int w, int h) {
   width = w; height = h;
   if (m_impl->layer && w > 0 && h > 0)
     m_impl->layer.drawableSize = CGSizeMake(w, h);
+  // Fallback sizing path when ResizeSwapchain is unavailable (benchmark
+  // reset): a stale full-size viewport/scissor would fail MTL_DEBUG_LAYER
+  // on the next backbuffer pass, so reset all four tracked rects too.
+  if (w > 0 && h > 0)
+    m_impl->ResetViewportScissorToFull((uint32_t)w, (uint32_t)h);
 }
 
 void MetalDriver::InitDriver() {
@@ -1953,18 +2467,21 @@ void MetalDriver::InitDriver() {
   T8DeviceContext = new MetalDeviceContext;
   width = width > 0 ? width : 1;
   height = height > 0 ? height : 1;
+  auto storeInitFailure = [&im](const char* reason) {
+    std::lock_guard<std::mutex> lock(im.failureState->mutex);
+    im.failureState->failed = true;
+    im.failureState->reason = reason;
+  };
 
   im.device = MTLCreateSystemDefaultDevice();
   if (!im.device) {
-    im.deviceFailure = true;
-    im.failureReason = "No Metal device available";
+    storeInitFailure("No Metal device available");
     T8_LOG_ERROR("[Metal] MTLCreateSystemDefaultDevice returned nil");
     return;
   }
   im.queue = [im.device newCommandQueue];
   if (!im.queue) {
-    im.deviceFailure = true;
-    im.failureReason = "Failed to create MTLCommandQueue";
+    storeInitFailure("Failed to create MTLCommandQueue");
     T8_LOG_ERROR("[Metal] newCommandQueue failed");
     return;
   }
@@ -1976,17 +2493,13 @@ void MetalDriver::InitDriver() {
   // superset members read 0 (the ring writes start after it).
   if (im.constRing) memset(im.constRing.contents, 0, Impl::kDummyCBSliceSize);
   if (!im.constRing || !im.argRing) {
-    im.deviceFailure = true;
-    im.failureReason = "Failed to allocate Metal ring buffers";
+    storeInitFailure("Failed to allocate Metal ring buffers");
     T8_LOG_ERROR("[Metal] Ring buffer allocation failed");
     return;
   }
   im.ResetPendingForFrame();
   im.EnsureDummyResources();
-  im.viewport = { 0.0, 0.0, (double)width, (double)height, 0.0, 1.0 };
-  im.scissor = { 0, 0, (NSUInteger)width, (NSUInteger)height };
-  im.driverViewport = im.viewport;
-  im.driverScissor = im.scissor;
+  im.ResetViewportScissorToFull((uint32_t)width, (uint32_t)height);
   T8_LOG_INFO("[Metal] Driver initialized: device='%s' (%dx%d) layer=%s rgbs=%s",
               im.device.name ? [im.device.name UTF8String] : "unknown", width, height,
               im.layer ? "CAMetalLayer" : "none", "BGRA8Unorm");
@@ -2000,6 +2513,8 @@ void MetalDriver::BuildPipelineObjects() { T8_LOG_INFO("[Metal] BuildPipelineObj
 void MetalDriver::BeginResourceUploadBatch() { ++m_impl->uploadBatchDepth; }
 void MetalDriver::EndResourceUploadBatch() {
   if (m_impl->uploadBatchDepth > 0) --m_impl->uploadBatchDepth;
+  // Outermost batch ended: commit pending texture uploads without waiting.
+  if (m_impl->uploadBatchDepth == 0) m_impl->FlushTextureUploads();
 }
 bool MetalDriver::IsResourceUploadBatchActive() const { return m_impl->uploadBatchDepth > 0; }
 
@@ -2014,17 +2529,32 @@ uint64_t MetalDriver::ProfilingAdapterId() const {
 
 bool MetalDriver::GetDeviceFailure(std::string& diagnostic) const {
   diagnostic.clear();
-  if (m_impl->deviceFailure) { diagnostic = m_impl->failureReason; return true; }
+  if (!m_impl || !m_impl->failureState) return false;
+  auto state = m_impl->failureState;
+  std::lock_guard<std::mutex> lock(state->mutex);
+  if (state->failed) { diagnostic = state->reason; return true; }
   return false;
+}
+
+void MetalDriver::RecordDeviceFailure(const std::string& reason) {
+  if (!m_impl) return;
+  RecordMetalFailure(m_impl->failureState, reason);
 }
 
 void MetalDriver::WaitForGPU() {
   Impl& im = *m_impl;
+  im.FlushTextureUploads();
+  if (im.lastUploadCmd) {
+    [im.lastUploadCmd waitUntilCompleted];
+    if (im.lastUploadCmd.status == MTLCommandBufferStatusError) {
+      im.RecordGpuError("WaitForGPU texture upload", im.lastUploadCmd.error);
+    }
+    im.lastUploadCmd = nil;
+  }
   if (im.lastCommandBuffer) {
     [im.lastCommandBuffer waitUntilCompleted];
     if (im.lastCommandBuffer.status == MTLCommandBufferStatusError) {
-      T8_LOG_ERROR("[Metal] WaitForGPU: command buffer error: %s",
-                   im.lastCommandBuffer.error ? [[im.lastCommandBuffer.error localizedDescription] UTF8String] : "unknown");
+      im.RecordGpuError("WaitForGPU", im.lastCommandBuffer.error);
     }
     if (im.lastCommittedSerial > im.completedCbSerial) im.completedCbSerial = im.lastCommittedSerial;
   }
@@ -2033,6 +2563,7 @@ void MetalDriver::WaitForGPU() {
 void MetalDriver::FlushGPUResources() {
   Impl& im = *m_impl;
   if (!im.device) return;
+  im.FlushTextureUploads();
   if (im.frameStarted) CompleteFrame(FrameCompletionMode::SubmitNoPresent);
   WaitForGPU();
   im.EndEncoder();
@@ -2063,6 +2594,12 @@ void MetalDriver::DestroyDriver() {
     im.depthTexture = nil;
     im.fallbackColor = nil;
     im.drawable = nil;
+    im.uploadBlit = nil;
+    im.uploadCmd = nil;
+    im.lastUploadCmd = nil;
+    im.uploadStaging = nil;
+    im.uploadStagingCapacity = 0;
+    im.uploadStagingOffset = 0;
     im.cmd = nil;
     im.lastCommandBuffer = nil;
     im.constRing = nil;
@@ -2090,6 +2627,10 @@ bool MetalDriver::ResizeSwapchain(int newW, int newH) {
   im.drawable = nil;
   CurrentRT = -1;
   im.frameStarted = false;
+  // Reset all four tracked rects: StartBackbufferPass restores
+  // driverViewport/driverScissor, so leaving the old (larger) size here
+  // aborted MTL_DEBUG_LAYER with rect.width(1280) > render pass width(800).
+  im.ResetViewportScissorToFull((uint32_t)newW, (uint32_t)newH);
   return true;
 }
 
@@ -2111,6 +2652,9 @@ bool MetalDriver::ResumeWindowSurface(void* nativeWindow, int newW, int newH) {
   width = newW; height = newH;
   im.depthTexture = nil;
   im.fallbackColor = nil;
+  // Same stale-size reset as ResizeSwapchain (before SetupMetalViewFor so
+  // a failed resume still leaves coherent tracked rects).
+  im.ResetViewportScissorToFull((uint32_t)newW, (uint32_t)newH);
   if (!SetupMetalViewFor(&im, im.window, newW, newH)) return false;
   T8_LOG_INFO("[Metal] Window surface resumed (%dx%d)", width, height);
   return true;
@@ -2124,6 +2668,8 @@ void MetalDriver::BeginFrame(FrameTargetMode target) {
   Impl& im = *m_impl;
   if (im.frameStarted) return;
   if (!im.device) return;
+  // Textures loaded between frames must be uploaded before this frame's GPU work.
+  im.FlushTextureUploads();
   im.WaitPreviousFrame();
   for (Buffer* b : im.retiredBuffers) if (b) b->release();
   im.retiredBuffers.clear();
@@ -2165,19 +2711,29 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
     im.EndEncoder();
     if (im.cmd) {
       if (im.drawable) [im.cmd presentDrawable:im.drawable];
+      // Commit pending texture uploads first: same queue, so they execute before
+      // this frame's draws. Never wait here.
+      im.FlushTextureUploads();
       im.lastCommandBuffer = im.cmd;
       im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
+      im.AddFailureHandler(im.lastCommandBuffer, "Frame present");
       [im.lastCommandBuffer commit];
+    } else {
+      im.FlushTextureUploads();
     }
     im.drawable = nil;
   } else {
     im.EndEncoder();
     if (im.cmd) {
+      im.FlushTextureUploads();
       im.lastCommandBuffer = im.cmd;
       im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
+      im.AddFailureHandler(im.lastCommandBuffer, "Frame submit");
       [im.lastCommandBuffer commit];
+    } else {
+      im.FlushTextureUploads();
     }
     im.drawable = nil;
   }
@@ -2252,14 +2808,19 @@ bool MetalDriver::HasActiveEncoder() const { return m_impl->encoder != nil; }
 
 void MetalDriver::EnsureBackbufferRenderPass() {
   Impl& im = *m_impl;
-  if (im.encoder) return;
+  if (im.encoder && im.encoderIsBackbuffer) return;
   if (!im.frameStarted) BeginFrame(FrameTargetMode::Swapchain);
   EnsureBackbufferDrawable();
-  im.StartBackbufferPass(im.backbufferHasContent, 0.227f, 0.227f, 0.227f, 1.0f);
+  // An RT/offscreen encoder may be active (e.g. a scene whose final pass targeted an RT):
+  // switch the engine target to the backbuffer so StartBackbufferPass replaces that encoder
+  // and subsequent pipeline selection/overlays use the backbuffer layout.
+  if (im.StartBackbufferPass(im.backbufferHasContent, 0.227f, 0.227f, 0.227f, 1.0f))
+    CurrentRT = -1;
 }
 
 void MetalDriver::CommitCurrentCommandBufferAndWait(bool reopenPass) {
   Impl& im = *m_impl;
+  im.FlushTextureUploads();
   im.EndEncoder();
   if (im.cmd) {
     id<MTLCommandBuffer> c = im.cmd;
@@ -2267,8 +2828,7 @@ void MetalDriver::CommitCurrentCommandBufferAndWait(bool reopenPass) {
     [c commit];
     [c waitUntilCompleted];
     if (c.status == MTLCommandBufferStatusError) {
-      T8_LOG_ERROR("[Metal] CommitCurrentCommandBufferAndWait: %s",
-                   c.error ? [[c.error localizedDescription] UTF8String] : "unknown");
+      im.RecordGpuError("CommitCurrentCommandBufferAndWait", c.error);
     }
     if (im.cbSerial > im.completedCbSerial) im.completedCbSerial = im.cbSerial;
   }
@@ -2322,21 +2882,29 @@ void MetalDriver::SetCullFace(FaceCulling state) {
 }
 
 void MetalDriver::SetViewport(float x, float y, float w, float h) {
-  if (w <= 0.0f || h <= 0.0f) return;
+  if (w <= 0.0f || h <= 0.0f) return;  // preserve prior state, as the other drivers do
   Impl& im = *m_impl;
+  // Viewport: pass through exactly as the engine asked (scale+offset;
+  // negative/oversized viewports crop, they do not need clamping).
   im.viewport = { (double)x, (double)y, (double)w, (double)h, 0.0, 1.0 };
-  im.scissor = { (NSUInteger)std::max(0.0f, x), (NSUInteger)std::max(0.0f, y), (NSUInteger)w, (NSUInteger)h };
+  // Scissor: derived from (x, y, w, h) as before, negative origins
+  // clamped to 0 with a shrunk size. Upper-bound clamping is left to
+  // ApplyViewportScissor on a local copy against the live attachment.
+  im.scissor = Impl::ScissorFromRect(x, y, w, h);
   im.driverViewport = im.viewport;
   im.driverScissor = im.scissor;
   if (im.encoder) im.ApplyViewportScissor();
 }
 
 void MetalDriver::SetScissorRect(int x, int y, int w, int h) {
-  if (w <= 0 || h <= 0) return;
+  if (w <= 0 || h <= 0) return;  // preserve prior state, as the other drivers do
   Impl& im = *m_impl;
-  im.scissor = { (NSUInteger)x, (NSUInteger)y, (NSUInteger)w, (NSUInteger)h };
+  // Store the requested rect (negative origins clamped to 0, size shrunk);
+  // only the scissor is clamped, and only for the encoder call, in
+  // ApplyViewportScissor -- the viewport is untouched here.
+  im.scissor = Impl::ScissorFromRect((float)x, (float)y, (float)w, (float)h);
   im.driverScissor = im.scissor;
-  if (im.encoder) [im.encoder setScissorRect:im.scissor];
+  if (im.encoder) im.ApplyViewportScissor();
 }
 
 void MetalDriver::ClearPendingTextureBinding(int slot) {
@@ -2377,6 +2945,11 @@ void MetalDriver::OnShaderDestroying(ShaderBase& shader) {
     } else {
       ++it;
     }
+  }
+  // A recreated shader with the same program key gets a fresh pipeline attempt.
+  for (auto it = im.psoFailures.begin(); it != im.psoFailures.end();) {
+    if (it->program == shader.programKey) it = im.psoFailures.erase(it);
+    else ++it;
   }
 }
 
@@ -2447,6 +3020,7 @@ static void WritePPMFile(const std::string& path, uint32_t w, uint32_t h, const 
 // Commit and wait the current frame command buffer (if any), then start a fresh one so
 // rendering can continue after the readback.
 static void FlushFrameCommandBufferForReadback(MetalDriver::Impl& im) {
+  im.FlushTextureUploads();
   im.EndEncoder();
   if (im.cmd) {
     id<MTLCommandBuffer> c = im.cmd;
@@ -2454,8 +3028,7 @@ static void FlushFrameCommandBufferForReadback(MetalDriver::Impl& im) {
     [c commit];
     [c waitUntilCompleted];
     if (c.status == MTLCommandBufferStatusError) {
-      T8_LOG_ERROR("[Metal] readback flush: command buffer error: %s",
-                   c.error ? [[c.error localizedDescription] UTF8String] : "unknown");
+      im.RecordGpuError("Readback flush", c.error);
     }
     if (im.cbSerial > im.completedCbSerial) im.completedCbSerial = im.cbSerial;
   }
@@ -2481,7 +3054,7 @@ void MetalDriver::SaveScreenshot(std::string path) {
   const uint32_t h = (uint32_t)src.height;
   const uint32_t pf = (uint32_t)src.pixelFormat;
   const uint32_t bpp = BytesPerPixelForMTLFormat(pf);
-  ReadbackResult rb = ReadTextureRegion(im.device, im.queue, src, 0, 0, w, h, bpp);
+  ReadbackResult rb = ReadTextureRegion(im.device, im.queue, src, 0, 0, w, h, bpp, im.failureState);
   if (!rb.ok) return;
 
   std::vector<uint8_t> rgb((size_t)w * h * 3);
@@ -2521,7 +3094,7 @@ void MetalDriver::SaveRTToFile(int rtID, int attachment, std::string path) {
   const uint32_t bpp = BytesPerPixelForMTLFormat(pf);
   bool ok = false;
   if (tex && bpp > 0 && w > 0 && h > 0) {
-    ReadbackResult rb = ReadTextureRegion(im.device, im.queue, tex, 0, 0, w, h, bpp);
+    ReadbackResult rb = ReadTextureRegion(im.device, im.queue, tex, 0, 0, w, h, bpp, im.failureState);
     if (rb.ok) {
       ok = true;
       const MTLPixelFormat mpf = (MTLPixelFormat)pf;
@@ -2580,7 +3153,7 @@ bool MetalDriver::ReadRTColorFloat(int rtID, int attachment, float outRGBA[4]) {
   const uint32_t bpp = BytesPerPixelForMTLFormat(pf);
   bool ok = false;
   if (tex && bpp > 0) {
-    ReadbackResult rb = ReadTextureRegion(im.device, im.queue, tex, 0, 0, 1, 1, bpp);
+    ReadbackResult rb = ReadTextureRegion(im.device, im.queue, tex, 0, 0, 1, 1, bpp, im.failureState);
     if (rb.ok) {
       const uint8_t* pixels = rb.bytes.data();
       const MTLPixelFormat mpf = (MTLPixelFormat)pf;

@@ -178,6 +178,9 @@ public:
   // Reflection + MSL metadata from MetalShaderTranslator.
   metal::StageResult m_vs;
   metal::StageResult m_fs;
+  // Stage names from CreateShaderAPI (used in pipeline-failure logs; "<inline>" when unnamed).
+  std::string m_vsName;
+  std::string m_fsName;
 
   void* m_vsLibrary = nullptr;       // id<MTLLibrary>, retained
   void* m_fsLibrary = nullptr;       // id<MTLLibrary>, retained
@@ -241,6 +244,9 @@ public:
   unsigned MaxRenderTargetColorAttachments() const override { return 8; }
   uint64_t ProfilingAdapterId() const override;
   bool GetDeviceFailure(std::string& diagnostic) const override;
+  // Records a GPU/device failure so GetDeviceFailure() reports it (first reason retained),
+  // logging only the first failure.
+  void RecordDeviceFailure(const std::string& reason);
 
   // ── BaseDriver lifecycle ──
   void InitDriver() override;
@@ -333,8 +339,10 @@ public:
   void EndCurrentEncoder();
   bool HasActiveEncoder() const;
 
-  // Begins the backbuffer LOAD pass if no render encoder is currently active
-  // (ImGui overlay + late draws). Never clears.
+  // Ensures the backbuffer LOAD pass is active (ImGui overlay + late draws). Returns early
+  // only when the active encoder already is the backbuffer pass; an active RT/offscreen
+  // encoder is ended and replaced by the backbuffer pass (preserving backbuffer content if
+  // any was drawn this frame).
   void EnsureBackbufferRenderPass();
   // Acquires this frame's CAMetalDrawable if not yet acquired. Returns false if unavailable.
   bool EnsureBackbufferDrawable();

@@ -28,6 +28,10 @@ public:
   virtual void NewFrame() = 0;
   virtual void RenderDrawData(ImDrawData* drawData) = 0;
   virtual bool ShouldDeferPlatformWindowsUpdate() const { return false; }
+  // Called immediately before ImGui::UpdatePlatformWindows()/RenderPlatformWindowsDefault().
+  // Backends whose platform-window render passes differ from the main target (e.g. Metal,
+  // where secondary windows have no depth attachment) can prepare their renderer state here.
+  virtual void PreparePlatformWindows() {}
   virtual bool SetNativeWindow(void* nativeWindow) { return nativeWindow != nullptr; }
   virtual bool HandlePlatformInput(void* event) { (void)event; return false; }
   virtual ImTextureID GetTextureID(Texture* texture, ImGuiTextureMode mode) = 0;

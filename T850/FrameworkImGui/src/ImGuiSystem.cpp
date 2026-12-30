@@ -330,6 +330,9 @@ void ImGuiSystem::Render() {
     SDL_Window* backupWindow = SDL_GL_GetCurrentWindow();
     SDL_GLContext backupContext = SDL_GL_GetCurrentContext();
 #endif
+    // Must run after the main overlay draw and before windows are created/rendered:
+    // platform windows can have their own attachment format (Metal: colour-only).
+    m_rendererBackend->PreparePlatformWindows();
     ImGui::UpdatePlatformWindows();
     ImGui::RenderPlatformWindowsDefault();
 #if defined(USING_GL_COMMON)

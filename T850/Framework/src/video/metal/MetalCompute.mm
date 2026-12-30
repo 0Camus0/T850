@@ -705,8 +705,9 @@ bool MetalComputeTexture3D::Create(MetalDriver* driver, const ComputeTexture3DDe
       [cb commit];
       [cb waitUntilCompleted];
       if (cb.status != MTLCommandBufferStatusCompleted) {
-        T8_LOG_ERROR("[Metal][Compute] Volume upload failed for '%s': %s",
-                     desc.debugName.c_str(), cb.error ? ErrorText(cb.error) : "unknown error");
+        driver->RecordDeviceFailure(
+            std::string("Compute volume upload '") + desc.debugName + "': " +
+            (cb.error ? ErrorText(cb.error) : "unknown error"));
         return false;
       }
     }
@@ -1059,8 +1060,9 @@ bool MetalDriver::ReadComputeBuffer(ComputeBuffer& bufferBase, void* destination
     if (cb.status != MTLCommandBufferStatusCompleted && cb.status != MTLCommandBufferStatusError)
       [cb waitUntilCompleted];
     if (cb.status != MTLCommandBufferStatusCompleted) {
-      T8_LOG_ERROR("[Metal][Compute] Readback command buffer failed: %s",
-                   cb.error ? ErrorText(cb.error) : "unknown error");
+      RecordDeviceFailure(
+          std::string("Compute readback: ") +
+          (cb.error ? ErrorText(cb.error) : "unknown error"));
       return false;
     }
   } else {
@@ -1078,8 +1080,9 @@ bool MetalDriver::ReadComputeBuffer(ComputeBuffer& bufferBase, void* destination
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status != MTLCommandBufferStatusCompleted) {
-      T8_LOG_ERROR("[Metal][Compute] Standalone readback failed: %s",
-                   cb.error ? ErrorText(cb.error) : "unknown error");
+      RecordDeviceFailure(
+          std::string("Compute standalone readback: ") +
+          (cb.error ? ErrorText(cb.error) : "unknown error"));
       return false;
     }
   }
@@ -1167,9 +1170,9 @@ bool MetalDriver::ConsumeComputeReadback(int ticket, void* destination, size_t b
     }
     const MTLCommandBufferStatus status = slot.commandBuffer.status;
     if (status == MTLCommandBufferStatusError) {
-      T8_LOG_ERROR("[Metal][Compute] Readback command buffer failed: %s",
-                   slot.commandBuffer.error ? ErrorText(slot.commandBuffer.error)
-                                            : "unknown error");
+      RecordDeviceFailure(
+          std::string("Compute async readback: ") +
+          (slot.commandBuffer.error ? ErrorText(slot.commandBuffer.error) : "unknown error"));
       slot.pending = false;
       slot.commandBuffer = nil;
       return false;

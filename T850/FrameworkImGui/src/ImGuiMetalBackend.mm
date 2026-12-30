@@ -82,6 +82,7 @@ public:
     m_targetLayout = m_driver->GetRenderTargetLayout();
     m_targetReady = false;
     m_warnedMissingPass = false;
+    m_surfaceColorFormat = MTLPixelFormatBGRA8Unorm;
     return true;
   }
 
@@ -98,6 +99,8 @@ public:
       ImGui_ImplSDL3_Shutdown();
       m_platformInitialized = false;
     }
+    m_platformColorTexture = nil;
+    m_surfaceColorFormat = MTLPixelFormatBGRA8Unorm;
     m_driver = nullptr;
     m_targetLayout = {};
     m_targetReady = false;
@@ -116,6 +119,9 @@ public:
       m_driver->WaitForGPU();
       if (m_rendererInitialized) {
         ImGui_ImplMetal_DestroyDeviceObjects();
+        // Platform-window layers take their pixel format from the framebuffer
+        // descriptor when imgui_impl_metal recreates them below.
+        ResetPlatformWindowDescriptor();
         id<MTLDevice> device = ToMTLDevice(m_driver->GetMTLDevice());
         if (device)
           ImGui_ImplMetal_CreateDeviceObjects(device);
@@ -133,6 +139,7 @@ public:
         MTLRenderPassDescriptor* passDescriptor =
           ToMTLRenderPassDescriptor(m_driver->CurrentRenderPassDescriptor());
         if (passDescriptor) {
+          if (layout.surface) UpdateSurfaceColorFormat(passDescriptor);
           ImGui_ImplMetal_NewFrame(passDescriptor);
         } else {
           // No valid descriptor: skip the whole overlay frame instead of letting
@@ -149,6 +156,30 @@ public:
   }
 
   void RenderDrawData(ImDrawData* drawData) override {
+    RenderDrawDataInternal(drawData);
+    // Whatever path this frame took (including early returns), the descriptor left
+    // behind must be the colour-only platform-window shape for ImGuiSystem::Render()
+    // and for the next frame's platform-window creation.
+    ResetPlatformWindowDescriptor();
+  }
+
+  void PreparePlatformWindows() override {
+    ResetPlatformWindowDescriptor();
+  }
+
+  ImTextureID GetTextureID(Texture* texture, ImGuiTextureMode) override {
+    if (!texture) return (ImTextureID)0;
+    // imgui_impl_metal's native texture identifier is the MTLTexture pointer itself.
+    auto* metalTexture = static_cast<MetalTexture*>(texture);
+    if (!metalTexture->m_texture) return (ImTextureID)0;
+    return (ImTextureID)(uintptr_t)metalTexture->m_texture;
+  }
+
+  void PruneTextureIDs(const std::unordered_set<Texture*>&) override {}
+  void ReleaseTextureIDs() override {}
+
+private:
+  void RenderDrawDataInternal(ImDrawData* drawData) {
     if (!m_driver || !drawData || !m_rendererInitialized) return;
     if (!m_targetReady || !ValidateOverlayDraw(*m_driver, m_targetLayout)) return;
 
@@ -169,47 +200,71 @@ public:
       m_targetReady = false;
       return;
     }
+    if (m_targetLayout.surface) UpdateSurfaceColorFormat(passDescriptor);
     ImGui_ImplMetal_NewFrame(passDescriptor);
     id<MTLCommandBuffer> commandBuffer = ToMTLCommandBuffer(m_driver->CurrentCommandBuffer());
     id<MTLRenderCommandEncoder> renderEncoder = ToMTLRenderEncoder(m_driver->CurrentRenderEncoder());
     if (!commandBuffer || !renderEncoder) return;
     ImGui_ImplMetal_RenderDrawData(drawData, commandBuffer, renderEncoder);
+  }
 
-    // Multi-viewport: imgui_impl_metal's RenderWindow() builds its platform-window
-    // render passes with only a colour attachment, but shares the single
-    // FramebufferDescriptor stored by ImGui_ImplMetal_NewFrame(). The driver's
-    // backbuffer pass always carries a depth attachment, so reset the descriptor to
-    // the colour-only shape for the platform windows that ImGuiSystem::Render()
-    // draws right after RenderDrawData() (otherwise Metal validation fails with
-    // "depth attachment pixelFormat must be Invalid, as no texture is set").
-    if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
-      id<MTLTexture> colorTexture = passDescriptor.colorAttachments[0].texture;
-      if (colorTexture) {
-        MTLRenderPassDescriptor* platformDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
-        platformDescriptor.colorAttachments[0].texture = colorTexture;
-        ImGui_ImplMetal_NewFrame(platformDescriptor);
-      }
+  // Remember the actual swapchain colour pixel format (BGRA8Unorm on the Metal
+  // driver) from the driver's pass texture so platform windows and pipelines stay
+  // in sync even if the surface format ever changes.
+  void UpdateSurfaceColorFormat(MTLRenderPassDescriptor* passDescriptor) {
+    id<MTLTexture> colorTexture = passDescriptor ? passDescriptor.colorAttachments[0].texture : nil;
+    if (!colorTexture) return;
+    MTLPixelFormat format = colorTexture.pixelFormat;
+    if (format == MTLPixelFormatInvalid) return;
+    if (format != m_surfaceColorFormat) {
+      m_surfaceColorFormat = format;
+      m_platformColorTexture = nil;
     }
   }
 
-  ImTextureID GetTextureID(Texture* texture, ImGuiTextureMode) override {
-    if (!texture) return (ImTextureID)0;
-    // imgui_impl_metal's native texture identifier is the MTLTexture pointer itself.
-    auto* metalTexture = static_cast<MetalTexture*>(texture);
-    if (!metalTexture->m_texture) return (ImTextureID)0;
-    return (ImTextureID)(uintptr_t)metalTexture->m_texture;
+  // Multi-viewport: imgui_impl_metal's RenderWindow() builds each secondary platform
+  // window's render pass from its CAMetalLayer drawable with only a colour attachment
+  // (no depth/stencil), but selects the pipeline from the single FramebufferDescriptor
+  // stored by the last ImGui_ImplMetal_NewFrame() call. The driver's backbuffer pass
+  // always carries a depth attachment, so the descriptor has to be reset to the
+  // colour-only shape before platform windows are created or rendered (otherwise Metal
+  // validation fails in setRenderPipelineState: with "depth attachment pixelFormat must
+  // be Invalid, as no texture is set"). The window's CAMetalLayer pixel format is also
+  // taken from this descriptor when imgui_impl_metal creates the window, so the
+  // descriptor must be valid even before the main target is ready.
+  void ResetPlatformWindowDescriptor() {
+    if (!m_rendererInitialized || !m_driver) return;
+    if (!ImGui::GetCurrentContext()) return;
+    if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) == 0) return;
+    if (!m_platformColorTexture || m_platformColorTexture.pixelFormat != m_surfaceColorFormat) {
+      m_platformColorTexture = nil;
+      id<MTLDevice> device = ToMTLDevice(m_driver->GetMTLDevice());
+      if (!device) return;
+      MTLTextureDescriptor* desc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:m_surfaceColorFormat
+                                                           width:1
+                                                          height:1
+                                                       mipmapped:NO];
+      desc.usage = MTLTextureUsageRenderTarget;
+      desc.storageMode = MTLStorageModePrivate;
+      m_platformColorTexture = [device newTextureWithDescriptor:desc];
+      if (!m_platformColorTexture) return;
+    }
+    MTLRenderPassDescriptor* platformDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+    platformDescriptor.colorAttachments[0].texture = m_platformColorTexture;
+    platformDescriptor.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    platformDescriptor.colorAttachments[0].storeAction = MTLStoreActionDontCare;
+    ImGui_ImplMetal_NewFrame(platformDescriptor);
   }
 
-  void PruneTextureIDs(const std::unordered_set<Texture*>&) override {}
-  void ReleaseTextureIDs() override {}
-
-private:
   MetalDriver* m_driver = nullptr;
   bool m_platformInitialized = false;
   bool m_rendererInitialized = false;
   RenderTargetLayout m_targetLayout;
   bool m_targetReady = false;
   bool m_warnedMissingPass = false;
+  MTLPixelFormat m_surfaceColorFormat = MTLPixelFormatBGRA8Unorm;
+  id<MTLTexture> m_platformColorTexture = nil;
 };
 
 } // namespace

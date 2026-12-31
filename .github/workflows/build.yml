@@ -656,8 +656,95 @@ jobs:
           name: T850-SteamDeck-Release
           path: artifacts/steamdeck/T850-SteamDeck-Release.tar.gz
 
+  macos:
+    needs: validate-build-registration
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Prepare pinned vcpkg checkout
+        run: bash T850/scripts/macos/PrepareVcpkg.sh --no-bootstrap
+
+      - name: Cache macOS vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            T850/Librerias/vcpkg/installed
+            T850/Librerias/vcpkg/downloads
+          key: macos-vcpkg-arm64-osx-${{ hashFiles('.github/workflows/build.yml', 'T850/scripts/macos/vcpkg-triplets/**', 'T850/scripts/macos/PrepareVcpkg.sh') }}
+          restore-keys: |
+            macos-vcpkg-arm64-osx-
+
+      - name: Build macOS Release (DayScene and T8ditor)
+        run: bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
+
+      - name: Run macOS Release gates
+        run: bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
+
+      - name: Package macOS runtime
+        run: bash T850/scripts/macos/PackageMacRelease.sh --configuration Release --output T850/artifacts/macos/T850-macOS-arm64-Release.zip
+
+      - name: Verify macOS package
+        run: bash T850/scripts/macos/VerifyMacRelease.sh --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: T850-macOS-arm64-Release
+          path: T850/artifacts/macos/T850-macOS-arm64-Release.zip
+          if-no-files-found: error
+
+  ios:
+    needs: validate-build-registration
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+
+      - name: Prepare pinned vcpkg checkout
+        run: bash T850/scripts/ios/PrepareVcpkg.sh --no-bootstrap
+
+      - name: Cache iOS vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            T850/Librerias/vcpkg/installed
+            T850/Librerias/vcpkg/downloads
+          key: ios-vcpkg-${{ hashFiles('.github/workflows/build.yml', 'T850/CMakeLists.txt', 'T850/scripts/ios/BuildIOS.sh') }}
+          restore-keys: |
+            ios-vcpkg-
+
+      - name: Build, validate and package iOS Release
+        run: bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3 --output-dir T850/artifacts/ios
+
+      - name: Run bounded iOS Simulator smoke test
+        run: bash T850/scripts/ios/SmokeTestIOS.sh --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+
+      - name: Upload iOS Simulator package
+        uses: actions/upload-artifact@v4
+        with:
+          name: T850-iOS-Simulator-Release
+          path: T850/artifacts/ios/T850-iOS-Simulator-Release.zip
+          if-no-files-found: error
+
+      - name: Upload unsigned iOS device package
+        uses: actions/upload-artifact@v4
+        with:
+          name: T850-iOS-Device-Release-unsigned
+          path: T850/artifacts/ios/T850-iOS-Device-Release-unsigned.zip
+          if-no-files-found: error
+
   release:
-    needs: [build, browser-webgpu, android, steamdeck]
+    needs: [build, browser-webgpu, android, steamdeck, macos, ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
@@ -739,6 +826,12 @@ jobs:
 
           foreach ($steamDeckPackage in Get-ChildItem -Path artifacts -Recurse -Filter "T850-SteamDeck-*.tar.gz") {
             Copy-Item $steamDeckPackage.FullName -Destination (Join-Path $releaseDir $steamDeckPackage.Name) -Force
+          }
+
+          foreach ($applePackageName in @("T850-macOS-arm64-Release.zip", "T850-iOS-Simulator-Release.zip", "T850-iOS-Device-Release-unsigned.zip")) {
+            $packages = @(Get-ChildItem -Path artifacts -Recurse -Filter $applePackageName)
+            if ($packages.Count -ne 1) { throw "Expected exactly one $applePackageName artifact, found $($packages.Count)." }
+            Copy-Item $packages[0].FullName -Destination (Join-Path $releaseDir $packages[0].Name) -Force
           }
 
           Copy-Item $webPackages[0].FullName -Destination (Join-Path $releaseDir $webPackages[0].Name) -Force

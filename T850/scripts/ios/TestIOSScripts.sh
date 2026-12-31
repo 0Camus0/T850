@@ -21,4 +21,13 @@ if ! grep -Fq "Simulator app not found: ${REPO_ROOT}/T850/bin/missing/DayScene.a
   echo "FAIL SmokeTestIOS.sh does not resolve a relative --app from the repository root" >&2
   exit 1
 fi
-echo "PASS iOS script syntax and relative --app path"
+
+# A hanging simctl must not hold a CI job, so every call that acts on a device goes through a limit.
+UNBOUNDED="$(grep -nE 'xcrun simctl' "${SOURCE_ROOT}/scripts/ios/SmokeTestIOS.sh" | \
+  grep -vE 't850_run_bounded|simctl list|^[0-9]+: *(#|t850_die)' || true)"
+if [[ -n "${UNBOUNDED}" ]]; then
+  printf '%s\n' "${UNBOUNDED}" >&2
+  echo "FAIL SmokeTestIOS.sh has simctl calls without a time limit" >&2
+  exit 1
+fi
+echo "PASS iOS script syntax, relative --app path and simctl time limits"

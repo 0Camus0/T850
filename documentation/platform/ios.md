@@ -526,9 +526,16 @@ bash T850/scripts/ios/SmokeTestIOS.sh \
 
 `T850/scripts/ios/SmokeTestIOS.sh` derives a Simulator UDID dynamically from
 `xcrun simctl list devices available` (preferring iPhone 17e), boots it,
-installs the Simulator bundle, runs bounded `xcrun simctl launch --console
---terminate-running-process` checks (90 s self-test, 120 s scene, 180 s
-`bootstatus`), then terminates, uninstalls and shuts down a device it booted.
+installs the Simulator bundle, runs `xcrun simctl launch --console
+--terminate-running-process` checks, then terminates, uninstalls and shuts
+down a device it booted. Every step that acts on the device has a time limit
+and setup, boot and launch log their duration: 90 s for the self-test
+(`--launch-timeout`), 120 s for the scene (`--timeout`) and 300 s each for
+boot, boot wait and install (`--setup-timeout`). CI passes 420, 600 and 900 s
+because a hosted machine can need many minutes for a first boot, and with `CI`
+set the script first runs `simctl runtime dyld_shared_cache update --all`. The
+self-test launch is repeated once only if it hit its limit without printing a
+single test line.
 It runs `--game-selftest --unattended` (requires exactly 78 PASS and 0 FAIL)
 and tracked-assets scene 4 (`--api metal --unattended --scene 4 --sceneFile
 Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`, requiring the

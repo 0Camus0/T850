@@ -8,9 +8,12 @@
 # returned nil / Metal device initialization failed), ONLY the Metal scene step
 # is skipped with a clear [SKIP] line (and GitHub step summary) and exit 0; a
 # skip is never reported as a pass. Always terminates, uninstalls and shuts
-# down a simulator it booted.
+# down a simulator it booted. Every simctl call has a time limit and logs its
+# duration, because a CI machine can need many minutes for a first boot. The
+# self-test launch is repeated once only if the app printed no test line at all.
 #
 # Usage: SmokeTestIOS.sh [--app DayScene.app] [--timeout 120]
+#                        [--launch-timeout 90] [--setup-timeout 300]
 #                        [--crash-helper PATH | --no-crash-helper]
 set -euo pipefail
 
@@ -21,6 +24,8 @@ source "${SCRIPT_DIR}/../macos/ci_env.sh"
 CONFIG="Release"
 APP="${SOURCE_ROOT}/bin/iOS-Simulator/${CONFIG}/DayScene.app"
 TIMEOUT=120
+LAUNCH_TIMEOUT=90
+SETUP_TIMEOUT=300
 CRASH_HELPER="${T850_IOS_SIM_CRASH_HELPER:-}"
 NO_CRASH_HELPER=0
 
@@ -28,6 +33,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --app) APP="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
+    --launch-timeout) LAUNCH_TIMEOUT="$2"; shift 2 ;;
+    --setup-timeout) SETUP_TIMEOUT="$2"; shift 2 ;;
     --crash-helper) CRASH_HELPER="$2"; shift 2 ;;
     --no-crash-helper) NO_CRASH_HELPER=1; shift ;;
     --configuration|--config) CONFIG="$2"; APP="${SOURCE_ROOT}/bin/iOS-Simulator/${CONFIG}/DayScene.app"; shift 2 ;;
@@ -37,6 +44,10 @@ Usage: SmokeTestIOS.sh [options]
   --app PATH            DayScene.app to install; a relative path starts at the repository root
                         (default T850/bin/iOS-Simulator/Release/DayScene.app)
   --timeout SECONDS     Hard limit for the Metal scene launch (default 120)
+  --launch-timeout SECONDS
+                        Hard limit for one --game-selftest launch (default 90)
+  --setup-timeout SECONDS
+                        Hard limit for each of: cache preparation, boot, boot wait, install (default 300)
   --crash-helper PATH   Simulator crash-report dylib passed via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES
   --no-crash-helper     Do not auto-detect build/metal-port/crashstack-iossim.dylib
 USAGE
@@ -47,7 +58,9 @@ USAGE
 done
 [[ "${APP}" = /* ]] || APP="${REPO_ROOT}/${APP}"
 [[ -d "${APP}" && -x "${APP}/DayScene" ]] || t850_die "Simulator app not found: ${APP}"
-[[ "${TIMEOUT}" =~ ^[0-9]+$ ]] || t850_die "Invalid --timeout '${TIMEOUT}'."
+for value in "${TIMEOUT}" "${LAUNCH_TIMEOUT}" "${SETUP_TIMEOUT}"; do
+  [[ "${value}" =~ ^[1-9][0-9]*$ ]] || t850_die "Invalid time limit '${value}'; expected whole seconds."
+done
 
 t850_require_tools xcrun plutil
 
@@ -70,6 +83,24 @@ if [[ -n "${CRASH_HELPER}" ]]; then
   t850_log "Simulator crash helper: ${CRASH_HELPER}"
 fi
 
+# Run one simctl step with a hard limit, log its duration and show its output on failure.
+simctl_step() {
+  local name="$1" limit="$2"
+  shift 2
+  local log="${TMP_DIR}/step.log" start="${SECONDS}" rc=0
+  t850_run_bounded "${limit}" "${log}" xcrun simctl "$@" || rc=$?
+  t850_log "Simulator ${name}: exit=${rc}, $((SECONDS - start)) s (limit ${limit} s)"
+  [[ "${rc}" -eq 0 ]] || cat "${log}" >&2 || true
+  return "${rc}"
+}
+
+# A fresh CI machine builds the runtime's shared cache during the first boot,
+# which slows everything after it. Build it first; a failure only costs time.
+if [[ -n "${CI:-}" ]]; then
+  simctl_step "shared cache" "${SETUP_TIMEOUT}" runtime dyld_shared_cache update --all || \
+    t850_warn "The Simulator shared cache was not prepared; continuing."
+fi
+
 UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')"
 if [[ -z "${UDID}" ]]; then
   UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone [0-9]/ {print $2; exit}')"
@@ -83,7 +114,6 @@ t850_log "Using Simulator device ${UDID}"
 WAS_BOOTED=1
 if ! xcrun simctl list devices | grep -F "${UDID}" | grep -q 'Booted'; then
   WAS_BOOTED=0
-  xcrun simctl boot "${UDID}" || t850_die "Failed to boot Simulator ${UDID}."
 fi
 
 APP_DIR="$(dirname -- "${APP}")"
@@ -91,40 +121,45 @@ APP_NAME="$(basename -- "${APP}")"
 BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${APP}/Info.plist" 2>/dev/null || true)"
 [[ -n "${BUNDLE_ID}" ]] || BUNDLE_ID="com.t850.dayscene"
 
+remove_app() {
+  t850_run_bounded 30 /dev/null xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" || true
+  t850_run_bounded 60 /dev/null xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" || true
+}
+
 cleanup() {
-  xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
-  xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
+  remove_app
   if [[ "${WAS_BOOTED}" == "0" ]]; then
-    xcrun simctl shutdown "${UDID}" >/dev/null 2>&1 || true
+    t850_run_bounded 60 /dev/null xcrun simctl shutdown "${UDID}" || true
   fi
   rm -rf "${TMP_DIR}"
 }
 trap cleanup EXIT
 
-# Wait for boot services with a hard limit.
-BOOT_LOG="${TMP_DIR}/bootstatus.log"
-BOOT_RC=0
-t850_run_bounded 180 "${BOOT_LOG}" xcrun simctl bootstatus "${UDID}" -b || BOOT_RC=$?
-if [[ "${BOOT_RC}" -ne 0 ]]; then
-  cat "${BOOT_LOG}" >&2 || true
-  t850_die "Simulator ${UDID} did not finish booting (exit ${BOOT_RC})."
+if [[ "${WAS_BOOTED}" == "0" ]]; then
+  simctl_step "boot" "${SETUP_TIMEOUT}" boot "${UDID}" || t850_die "Failed to boot Simulator ${UDID}."
 fi
-
-xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
-xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" >/dev/null 2>&1 || true
-xcrun simctl install "${UDID}" "${APP}" || t850_die "Failed to install ${APP} on Simulator ${UDID}."
+simctl_step "boot wait" "${SETUP_TIMEOUT}" bootstatus "${UDID}" -b || \
+  t850_die "Simulator ${UDID} did not finish booting."
+remove_app
+simctl_step "install" "${SETUP_TIMEOUT}" install "${UDID}" "${APP}" || \
+  t850_die "Failed to install ${APP} on Simulator ${UDID}."
 
 # Run from the output directory (the bundle's parent), as documented.
 cd "${APP_DIR}"
 
 # --- 1. --game-selftest (does not need Metal or cloud assets)
 SELFTEST_LOG="${TMP_DIR}/game-selftest.log"
-SELFTEST_RC=0
-t850_run_bounded 90 "${SELFTEST_LOG}" xcrun simctl launch --console --terminate-running-process \
-  "${UDID}" "${BUNDLE_ID}" --game-selftest --unattended || SELFTEST_RC=$?
-PASS_COUNT="$(grep -c '^PASS ' "${SELFTEST_LOG}" || true)"
-FAIL_COUNT="$(grep -c '^FAIL ' "${SELFTEST_LOG}" || true)"
-t850_log "Simulator --game-selftest: exit=${SELFTEST_RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}"
+for attempt in 1 2; do
+  SELFTEST_RC=0
+  LAUNCH_START="${SECONDS}"
+  t850_run_bounded "${LAUNCH_TIMEOUT}" "${SELFTEST_LOG}" xcrun simctl launch --console --terminate-running-process \
+    "${UDID}" "${BUNDLE_ID}" --game-selftest --unattended || SELFTEST_RC=$?
+  PASS_COUNT="$(grep -c '^PASS ' "${SELFTEST_LOG}" || true)"
+  FAIL_COUNT="$(grep -c '^FAIL ' "${SELFTEST_LOG}" || true)"
+  t850_log "Simulator --game-selftest attempt ${attempt}: exit=${SELFTEST_RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}, $((SECONDS - LAUNCH_START)) s (limit ${LAUNCH_TIMEOUT} s)"
+  # 142 is the time limit. Repeat only when the app never got as far as a test.
+  [[ "${SELFTEST_RC}" -eq 142 && "${PASS_COUNT}" -eq 0 && "${FAIL_COUNT}" -eq 0 ]] || break
+done
 if [[ "${PASS_COUNT}" -ne 78 || "${FAIL_COUNT}" -ne 0 ]]; then
   cat "${SELFTEST_LOG}" >&2
   t850_die "Simulator --game-selftest expected 78 PASS / 0 FAIL, got ${PASS_COUNT} PASS / ${FAIL_COUNT} FAIL (exit ${SELFTEST_RC})."
@@ -133,9 +168,11 @@ fi
 # --- 2. Tracked-assets Metal scene (scene 4, HeightmapExample)
 SCENE_LOG="${TMP_DIR}/scene4.log"
 SCENE_RC=0
+LAUNCH_START="${SECONDS}"
 t850_run_bounded "${TIMEOUT}" "${SCENE_LOG}" xcrun simctl launch --console --terminate-running-process \
   "${UDID}" "${BUNDLE_ID}" --api metal --unattended --scene 4 \
   --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5 || SCENE_RC=$?
+t850_log "Simulator scene 4: exit=${SCENE_RC}, $((SECONDS - LAUNCH_START)) s (limit ${TIMEOUT} s)"
 
 write_summary() {
   local line="$1"

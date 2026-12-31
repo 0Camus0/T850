@@ -1,7 +1,7 @@
 # GPU Timestamp Profiling
 
-Status: whole-frame profiling is implemented for D3D12, Vulkan, and native
-Dawn/WebGPU as an opt-in build. Local x64 Release validation passed on all three
+Status: whole-frame profiling is implemented for D3D12, Vulkan, native
+Dawn/WebGPU and Metal as an opt-in build. Local x64 Release validation passed on all three
 backends. Flat logical render-graph pass timing is also implemented on all three.
 The final 1920x1080 held-frame pass matrix used five 600-frame repetitions for
 all six cells on each x64 and ARM64 host. Each host retained 18,000 frame
@@ -53,6 +53,7 @@ out of normal builds.
 | D3D12 | Per-batch timestamp ranges resolve to readback and map only after the exact submission fence completes. Each logical pass has an `EndQuery` pair. | External correlation and perturbation measurement. |
 | Vulkan | Per-batch queries use submission serial/fence completion, nonblocking reads, timestamp-period conversion, valid-bit masking, and pass timestamp pairs. | Broader device coverage and external correlation. |
 | WebGPU | `TimestampQuery`, resolve/copy buffers, `OnSubmittedWorkDone`, asynchronous `MapAsync`, `ProcessEvents` polling, and logical pass pairs. Native Dawn enables `allow_unsafe_apis` only for an active profiling run because encoder `WriteTimestamp` requires it in the pinned package. | Feature-negative hardware coverage, device-loss stress, and browser decision. |
+| Metal | `MTLCommonCounterSetTimestamp` stage-boundary counter samples attached to render/compute pass descriptors (`sampleBufferAttachments`), one encoder start/end pair per render-pass or compute-kernel region; whole-frame time is first-encoder start to last-encoder end. Falls back to `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` for whole-frame time when counter sampling or sample-buffer creation is unavailable (region rows `valid:false`). Adds `"timestampSource":"counter-sample-buffer"\|"command-buffer"` to the JSON and one `kernel:<name>` row per compute dispatch in addition to pass rows and `gpu.frame`. With `--profileGpu` compute encoders are split per kernel so counters can sample between dispatches, which changes compute timing compared with normal rendering. | iOS Simulator/device profiling runs and counter-sampling coverage on older Apple families. |
 | Shared profiler | Bounded completion-driven batch ring, explicit drops/failures, dedicated JSON, deterministic transition/reset/stale-callback tests, and stable named pass regions. | Pending-callback teardown stress. |
 
 Timestamp capture arms at the deterministic benchmark hold rather than asset

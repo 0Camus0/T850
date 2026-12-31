@@ -631,8 +631,12 @@ See [commands](../development/windows-build-and-run.md#strict-spir-v-visual-comp
 Every HLSL shader in `Assets/Shaders/` has a hand-written native Metal twin
 (`<Stem>.metal`) using a shared `struct T850Args` argument buffer whose member
 names encode the engine binding (`ubo<N>`, `tex<N>`, `smp<N>`, `ro<N>`, `rw<N>`).
-At runtime the Metal backend reads `Shaders/<Stem>.metal`, preprocesses it with
-the same permutation `#define` header the HLSL gets (`PreprocessNativeMetal`,
+Target shader stems (`FS_Mesh`, `FS_Quad`) resolve to
+`Shaders/targets/<target>/<Stem>.metal` for `macos`/`ios` and include shared
+bodies from `Shaders/include/*.inc`; every other stem uses
+`Shaders/<Stem>.metal`. At runtime the Metal backend reads the resolved native
+file, preprocesses it with the same permutation `#define` header the HLSL gets
+(`PreprocessNativeMetal`, including quoted `"include/..."` expansion and
 simplecpp), parses the metadata (`ParseNativeGraphicsStages` /
 `ParseNativeComputeStage`), and compiles it directly with the Metal compiler —
 no glslang or SPIRV-Cross. The HLSL → SPIR-V → MSL translator remains the
@@ -646,9 +650,13 @@ Flow selection (also used by `--shaderFlow`; JSON key `metalShaderFlow`):
 | `metal` | strict native; a missing/failing `.metal` is an error. Inline/unnamed test shaders still use the translator |
 | `spirv` | strict translator (reference/regression path) |
 
-The conventions, coverage (75 files: 16 graphics + 59 compute), validation
-tools (`native_check audit-all` over every recorded permutation and compute
-kernel) and gates are documented in [native Metal shaders](metal-shaders.md).
+The conventions, coverage (73 shared top-level `.metal` files plus four
+target-specific `FS_Mesh`/`FS_Quad` files under `targets/{macos,ios}/`: 16
+graphics families + 59 compute), in-repo validation
+(`scripts/validation/check_shader_limits.py`, `check_sampler_registers.py`,
+target-file resolution and the permutation dump manifest) and gates are
+documented in [native Metal shaders](metal-shaders.md). A local developer
+audit tool may also compare native bindings against the translated references.
 Cross-API parity is verified by running the same scenes under
 `--shaderFlow metal` and `--shaderFlow spirv` and comparing dumps.
 
@@ -660,7 +668,7 @@ Important details:
 
 - `ShaderKey(0)` means an empty valid key.
 - `ShaderKey()` means `0xFFFFFFFFFFFFFFFF` and is an invalid sentinel.
-- `ShaderProgramCache` stores compiled `ShaderBase*` by shader family, permutation, compiler/translation flow, and pipeline target. B1 adds a `target` field to `ShaderProgramKey` (after `flow`, default 0 for every non-Metal backend, so existing keys are unchanged); `BaseDriver::GetShaderProgramTargetId()` supplies it (Metal overrides with a stable id for the active `macos`/`ios` target), and `MetalPSOKey` inherits it through the program key. The `RenderTargetLayout` in the PSO key independently distinguishes the 36- vs 32-byte GBuffer layouts.
+- `ShaderProgramCache` stores compiled `ShaderBase*` by shader family, permutation, compiler/translation flow, and pipeline target. `ShaderProgramKey` has a `target` field (after `flow`, default 0 for every non-Metal backend, so existing keys are unchanged); `BaseDriver::GetShaderProgramTargetId()` supplies it (Metal overrides with a stable id for the active `macos`/`ios` target), and `MetalPSOKey` inherits it through the program key. The `RenderTargetLayout` in the PSO key independently distinguishes the 36- vs 32-byte GBuffer layouts.
 - `ShaderProgramCache` is non-owning and render-thread-affine; `BaseDriver` owns shader destruction and Debug builds assert cache access from the creating thread.
 - `ShaderFamilyId` hashes vertex/fragment source names and source contents.
 - `ShaderProgramFlow` distinguishes D3D12 DXC from `legacyHLSL` and WebGPU auto/WGSL/SPIR-V flows.
@@ -760,7 +768,7 @@ For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#versi
 | D3D11 | HLSL, e.g. `Shaders/VS_Mesh.hlsl`, `Shaders/FS_Mesh.hlsl` | `D3DCompile()` to `vs_5_0` / `ps_5_0`. |
 | D3D12 | HLSL | Default DXC to the highest supported SM6 profile (up to 6.6) and DXIL; `legacyHLSL` uses `D3DCompile()` SM5/DXBC. |
 | Vulkan | HLSL | glslang with `EShSourceHlsl` to SPIR-V, entry points `VS` and `FS`. |
-| Metal (macOS / iOS) | native `.metal` first (hand-written MSL), HLSL fallback (macOS default) or native-only (iOS / `T850_METAL_NATIVE_ONLY`) | `MetalShaderTranslator` compiles `Shaders/<Stem>.metal` directly with the Metal runtime compiler; `auto` falls back per shader to HLSL → glslang/SPIR-V → SPIRV-Cross/MSL. `--shaderFlow auto|metal|spirv`. See [native Metal shaders](metal-shaders.md). |
+| Metal (macOS / iOS) | native `.metal` first (hand-written MSL), HLSL fallback (macOS default) or native-only (iOS / `T850_METAL_NATIVE_ONLY`) | `MetalShaderTranslator` compiles the resolved native file (`Shaders/targets/<target>/<Stem>.metal` for target stems, else `Shaders/<Stem>.metal`) directly with the Metal runtime compiler; `auto` falls back per shader to HLSL → glslang/SPIR-V → SPIRV-Cross/MSL. `--shaderFlow auto|metal|spirv`. See [native Metal shaders](metal-shaders.md). |
 | OpenGL | GLSL, e.g. `Shaders/VS_Mesh.glsl`, `Shaders/FS_Mesh.glsl` | GL shader compile/link or program-binary cache. |
 
 Although D3D12 and Vulkan share the same HLSL source files, they do not share the same compiler or final shader representation. D3D12 defaults to DXIL through DXC, while Vulkan compiles HLSL to SPIR-V through glslang with automatic binding/location mapping and SPIR-V reflection. Treat shared HLSL as shared intent, not proof of identical raster/depth behavior.
@@ -777,7 +785,7 @@ Important shader assets:
 - `VS_W.*` / `FS_W.*`
 - `FS_WireMesh.*`
 - `FS_LineFlat.*`
-- `*.metal` — hand-written native Metal twins of every `.hlsl` file (75 files; see [native Metal shaders](metal-shaders.md))
+- `*.metal` and `targets/<target>/*.metal` — hand-written native Metal twins of every `.hlsl` file (73 shared top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files; see [native Metal shaders](metal-shaders.md))
 - `shader_permutations.json`
 
 ## Backend compilation and reflection
@@ -943,13 +951,13 @@ or with JSON config fields:
 
 `DayScene/App.cpp` starts recording before app/framework creation and flushes after creation instead of running the normal update loop. The version-2 output JSON keeps the established graphics convention homogeneous under `permutations`: every object key is a hexadecimal `ShaderKey`, with matching `key`, `bits`, pass, VS, FS, and defines. Compute entries live separately under `compute_permutations`, use `<file>:<entry-point>:<permutation>` identities, repeat that identity in `key`, and record `kind`, `computeShader`, `entryPoint`, `permutation`, and sorted unique `defines`. One identity has one canonical define set: the recorder rejects conflicting duplicates, and a define-distinct variant requires a different registered permutation name. Compute entries deliberately omit a backend profile: D3D `cs_5_0` and Vulkan SPIR-V are artifacts of the same source permutation and are identified in backend cache manifests/logs. Existing entries of either section are merged by identity; legacy mixed `compute:` entries are migrated when a dump is rewritten.
 
-B1 also records the pipeline target in permutation dumps: an optional
-`"target"` field on manifest entries (set from the active target when
-recording), omitted for the default. There is **no manifest version bump**
-and the checked-in `Assets/Shaders/shader_permutations.json` is not
-regenerated for B1; the hex dictionary key format is preserved so
-`ShaderPrecompiler` (which ignores the unknown `"target"` field) and
-`native_check` keep reading the manifest unchanged.
+Permutation dumps also record the pipeline target: an optional `"target"`
+field on manifest entries (set from the active target when recording),
+omitted for the default. There is **no manifest version bump** and the
+checked-in `Assets/Shaders/shader_permutations.json` is not regenerated; the
+hex dictionary key format is preserved so `ShaderPrecompiler` (which ignores
+the unknown `"target"` field) and the in-repo validation scripts keep reading
+the manifest unchanged.
 
 The checked-in `Assets/Shaders/shader_permutations.json` is an offline inventory
 and prewarm input. `ShaderPrecompiler` compiles both sections: graphics entries

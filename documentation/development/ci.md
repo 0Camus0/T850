@@ -1,0 +1,316 @@
+# Continuous Integration and Release Packaging
+
+Status: verified locally 2026-12-30 on arm64 macOS (Apple M5, macOS 27.3.1,
+Xcode 27.3 with iOS 27.3 SDK, CMake 4.5.2, Ninja 1.13.2, pinned
+`T850/Librerias/vcpkg`); the Windows release validator was exercised with a
+portable PowerShell 7 on the same host. A real GitHub Actions run is still
+required to confirm the hosted `xcode-27` image, cache behaviour and Simulator
+runtime.
+
+Workflow: [`.github/workflows/build.yml`](../../.github/workflows/build.yml).
+Triggers: pushes to `master` and `microsoft_webgpu_branch`, pull requests
+against either branch, and `v*` tags.
+
+## Jobs
+
+| Job | Runner | Purpose / gates |
+|---|---|---|
+| `validate-build-registration` | `windows-latest` | MSBuild/CMake source registration, launcher routing, Minecraft atlas mappings |
+| `build` | `windows-2022` (Win32/x64), `windows-11-arm` (ARM64) | Debug/Release matrix, gameplay self-test, WebAssembly bundle on x64 Release |
+| `browser-webgpu` | `windows-2022` (x64), `windows-11-arm` (ARM64) | Native Edge WebGPU compute and device-loss recovery tests |
+| `android` | `windows-latest` | `arm64-v8a` and `x86_64` Release APKs |
+| `steamdeck` | `ubuntu-latest` | Steam Runtime build, launcher script test, `T850-SteamDeck-Release.tar.gz` |
+| `macos` | `xcode-27` | macOS arm64 Release build of DayScene + T8ditor, 78-PASS self-test, shader audits, package + read-only/clean-env verification |
+| `ios` | `xcode-27` | iOS Simulator + device Release builds, `plutil`/`vtool`/codesign checks, zips, bounded Simulator smoke test |
+| `release` | `windows-latest` | Tag-only (`v*`): assemble release assets, validate packages, publish GitHub Release |
+
+`macos` and `ios` each declare `permissions: contents: read` and use no
+secrets. `release` keeps `permissions: contents: write`. New steps use only
+`actions/checkout@v4`, `actions/cache@v4`, `actions/upload-artifact@v4` and
+`actions/download-artifact@v4`; the existing Windows, Web, Android and Steam
+Deck jobs are unchanged.
+
+The workflow has eight jobs (plus matrix expansion): the Windows `build` matrix
+is 6 jobs (Win32, x64, ARM64 × Debug/Release), `browser-webgpu` and `android`
+are 2 jobs each, and `validate-build-registration`, `steamdeck`, `macos`, `ios`
+and `release` are 1 job each (`release` only on `v*` tags).
+
+## macOS runner and toolchain pins
+
+`xcode-27` is GitHub's macOS 27.0.1 arm64 runner image (Apple M1, 3 cores,
+7 GB RAM, 14 GB disk). It ships Xcode 27.0, 27.1 (default), 27.2 and 27.3 under
+`/Applications/Xcode_27.N.app`, CMake 4.1.2 (and 3.31.5) and Ninja 1.13.2 on
+`PATH`.
+
+`T850/scripts/macos/ci_env.sh` pins **Xcode 27.3** explicitly with
+`DEVELOPER_DIR=/Applications/Xcode_27.3.app/Contents/Developer`. The reason is
+that 27.3 matches the verified iOS 27.3 SDK used for the device/Simulator
+builds, while the runner's default Xcode (currently 27.1) can drift between
+image updates. The helper verifies the directory exists and that
+`xcodebuild -version` reports `Xcode 27.3`, failing clearly otherwise. On a
+developer Mac with only `/Applications/Xcode.app`, that install is accepted
+when it reports Xcode 27.3; override with `T850_XCODE_DEVELOPER_DIR`.
+
+Local toolchains may live in `~/.local/bin` (see
+[`SetupMacToolchain.sh`](../../T850/scripts/macos/SetupMacToolchain.sh)); the scripts
+prepend it to `PATH` and also use the runner's `cmake`/`ninja` on `PATH`.
+
+Public repositories get free standard GitHub-hosted macOS runners with a
+5-concurrent-job limit and 6 hours per job. The workflow runs at most two
+macOS jobs at once (`macos`, `ios`); both scripts default to 3 parallel build
+jobs, and only when `GITHUB_ACTIONS` is set is a larger `--jobs` capped to 3
+(`--jobs 3`, `CMAKE_BUILD_PARALLEL_LEVEL=3`, `VCPKG_MAX_CONCURRENCY=3`). Local
+runs keep a larger `--jobs` value. The 3-job cap keeps both CI jobs inside the
+7 GB RAM / 14 GB disk runner envelope.
+
+### Resource envelope
+
+The macOS and iOS jobs were exercised locally from a clean copy of the working
+tree with an empty `T850/Librerias/vcpkg` folder, cloning vcpkg at the pinned
+revision with `-j 3`. Measured wall time, peak RSS and peak/final disk for the
+macOS job were recorded in the table below; the 3-job cap keeps both jobs inside
+the 7 GB RAM / 14 GB disk runner envelope.
+
+| Local fresh-clone job | Wall time | Peak RSS | Peak disk | Final disk |
+|---|---|---|---|---|
+| `macos` (vcpkg install, Release build, gates, package, verify) | 353 s (5.9 min), cold vcpkg build from source | 1.18 GB max RSS | 2.27 GiB | 2.34 GiB |
+| `ios` (vcpkg install, device + Simulator builds, package) | 320 s (5.3 min), cold vcpkg build from source (104 s with this Mac's vcpkg binary cache warm) | 1.22 GB max RSS | 2.13 GiB | 2.20 GiB |
+
+The `macos` numbers sum the fresh-clone build (349 s), gates (0.7 s),
+package (2.1 s) and package verification (1.5 s). The `ios` cold run used
+`VCPKG_BINARY_SOURCES=clear` so both `arm64-ios` and `arm64-ios-simulator`
+packages were compiled from source; the zipped Simulator and device bundles are
+both about 7.9 MiB (tracked assets only). Both jobs used 3 parallel jobs and
+stayed far inside the 7 GB RAM / 14 GB disk runner limits.
+
+GitHub's `actions/cache` stores `T850/Librerias/vcpkg/installed` and
+`T850/Librerias/vcpkg/downloads`, keyed on the workflow/scripts for
+`macos-vcpkg-arm64-osx-` and `ios-vcpkg-`. The cache is an optimisation: a
+cold run builds the same pinned packages from source.
+
+## macOS CI (`macos` job)
+
+Scripts live under `T850/scripts/macos/`; the workflow only invokes them:
+
+```bash
+# 1. Clone/verify the pinned vcpkg revision (before cache restore)
+bash T850/scripts/macos/PrepareVcpkg.sh --no-bootstrap
+# 2. Build Release with the arm64-osx overlay triplet (minimum macOS 14.0)
+bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
+# 3. Gate: --game-selftest must exit 0 with exactly 78 PASS and 0 FAIL;
+#    check_shader_limits.py and check_sampler_registers.py must pass
+bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
+# 4. Stage, rpath-fix, ad-hoc sign and zip the runtime
+bash T850/scripts/macos/PackageMacRelease.sh --configuration Release \
+  --output T850/artifacts/macos/T850-macOS-arm64-Release.zip
+# 5. Audit the zip (otool/vtool/codesign/strings) and self-test it from a
+#    read-only extraction with a clean environment and via T850.sh
+bash T850/scripts/macos/VerifyMacRelease.sh \
+  --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
+```
+
+`BuildMacRelease.sh` uses the overlay triplet
+`T850/scripts/macos/vcpkg-triplets/arm64-osx.cmake` with
+`VCPKG_OSX_DEPLOYMENT_TARGET=14.0`, configures
+`CMAKE_OSX_DEPLOYMENT_TARGET=14.0` and passes
+`-ffile-prefix-map`/`-fdebug-prefix-map` flags so packaged Mach-O files carry
+final LC_BUILD_VERSION `macos 14.0` and no `/Users`, build-directory or vcpkg
+paths. The Artifact uploaded by the job is `T850-macOS-arm64-Release` (the zip).
+Local prerequisites are a full Xcode 27.3 install (iOS SDKs are required by the
+iOS job; macOS only needs the macOS SDK) and either `~/.local/bin` tools or
+`PATH` CMake/Ninja (see `SetupMacToolchain.sh` for a home-free setup).
+
+### macOS package contents
+
+`T850-macOS-arm64-Release.zip` extracts to `T850-macOS-arm64-Release/`:
+
+```text
+DayScene, T8ditor              # arm64, LC_BUILD_VERSION minos 14.0, ad-hoc signed
+lib/libvulkan.1.4.341.dylib    # vcpkg Vulkan loader, minos 14.0, rpath @executable_path/lib
+lib/libMoltenVK.dylib          # MoltenVK 1.4.2 for --api vulkan (min macOS 12.0)
+lib/MoltenVK_icd.json          # library_path ./libMoltenVK.dylib
+T850.sh, T850.command          # launcher script and double-clickable wrapper
+config.json                    # default macOS runtime config (Metal, scene 7)
+DownloadCloudAssets.py         # Steam Deck cloud downloader (portable stdlib Python)
+.assets-version                # content hash of the packaged tracked assets
+LICENSE                        # repository license (MITNC-1.0)
+licenses/vulkan-loader.txt     # Vulkan loader license (vcpkg share/vulkan-loader/copyright)
+licenses/moltenvk.txt          # MoltenVK license (LICENSE from the pinned MoltenVK archive)
+Assets/                        # tracked Shaders, Models, Fonts, Textures, Scenes, Layouts
+Assets/model-cloud-manifest.json
+```
+
+`PackageMacRelease.sh` always uses the pinned MoltenVK 1.4.2 release archive
+(`MoltenVK-macos.tar`, SHA-256
+`f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e`), stops on
+an archive mismatch, extracts `libMoltenVK.dylib` and verifies its SHA-256
+(`aef00b13bcc808adf15b85bef9ae67393d92be7ed5dfe41cad16fa809e4a4c5f`), so a
+local package and a CI package ship the same file. `VerifyMacRelease.sh`
+requires `LICENSE`, `licenses/vulkan-loader.txt` and `licenses/moltenvk.txt`
+(non-empty); `ValidateReleasePackages.ps1` requires the same entries in the
+macOS zip. The iOS zips are unchanged: the other platform packages (Windows,
+Web, Android, Steam Deck) do not carry the repository `LICENSE`, so the iOS
+zips do not either.
+
+All non-system dylib dependencies use `@rpath`/`@loader_path`; DayScene and
+T8ditor have `LC_RPATH=@executable_path/lib`. Heavy cloud models/textures are
+not in the zip: `T850.sh` copies the tracked `Assets/` into a writable data
+directory (`~/Library/Application Support/T850/DayScene` by default, or
+`--data-dir` / `T850_MACOS_DATA_DIR`), downloads missing heavy assets with
+`DownloadCloudAssets.py`, and runs DayScene/T8ditor with that directory as
+`cwd`. Logs, dumps (`dumps_metal_*`), `config.json`, the cloud stamp
+(`Assets/.t850-cloud-assets.json`), and shader/mesh caches therefore never
+modify the package folder, which may be read-only. Launcher options:
+`--editor`, `--data-dir DIR`, `--no-download` (offline), `--reset-config`;
+remaining arguments pass to the executable (`--game-selftest`, `--scene`,
+`--sceneFile`, ...). `VerifyMacRelease.sh` proves this by running
+`env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=<tmp> ./DayScene
+--game-selftest --unattended` and the launcher from a `chmod a-w` extraction.
+
+### Non-notarised distribution (Gatekeeper)
+
+Release packages are ad-hoc signed, not Developer ID signed or notarised. On
+another Mac, unzip the folder and allow the blocked item in **System Settings
+→ Privacy & Security** with **Open Anyway**. Do not disable Gatekeeper.
+Terminal users can instead remove the download quarantine attribute once with
+`xattr -dr com.apple.quarantine T850-macOS-arm64-Release` (or `xattr -d
+com.apple.quarantine DayScene T8ditor T850.sh lib/*.dylib`), then run
+`./T850.sh`. Verify signatures with `codesign --verify --strict DayScene
+T8ditor lib/*.dylib`.
+
+Future notarisation requires a Developer ID Application certificate,
+`codesign --options runtime --timestamp`, `xcrun notarytool submit --wait`, and
+`xcrun stapler staple` (none are required for the CI package).
+
+## iOS CI (`ios` job)
+
+Scripts live under `T850/scripts/ios/` (and share `macos/ci_env.sh`):
+
+```bash
+bash T850/scripts/ios/PrepareVcpkg.sh --no-bootstrap
+bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3 \
+  --output-dir T850/artifacts/ios
+bash T850/scripts/ios/SmokeTestIOS.sh \
+  --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+```
+
+`BuildIOS.sh` configures and builds both targets from their own build
+directories with the pinned Xcode 27.3 and iOS 17.0 minimum:
+`iphoneos`/`arm64` (`bin/iOS/Release/DayScene.app`) and
+`iphonesimulator`/`arm64` (`bin/iOS-Simulator/Release/DayScene.app`). CMake's
+iOS overlay port/triplets install `arm64-ios` and `arm64-ios-simulator`
+packages into the pinned vcpkg `installed/` tree. For each bundle the script
+runs `plutil -lint`, compares `config.json` with `cmake/ios/config.json`,
+`codesign --verify --deep --strict`, `vtool -show-build` (device platform
+`IOS`, Simulator `IOSSIMULATOR`, both `minos 17.0`), and checks that only
+system libraries are linked. CMake ad-hoc signs both bundles (no signing
+identity). Zips are written as:
+
+- `T850-iOS-Simulator-Release.zip` — `DayScene.app/` for the arm64 Simulator;
+- `T850-iOS-Device-Release-unsigned.zip` — `DayScene.app/` for arm64 devices,
+  ad-hoc signed and therefore explicitly named `unsigned` so nobody expects a
+  direct device install without re-signing with an Apple Development identity
+  (see [iOS build and run](../platform/ios.md)).
+
+Each zip contains `DayScene.app/DayScene`, `Info.plist`, `config.json`,
+`Shaders/`, `Models/`, `Fonts/`, `Textures/`, `Scenes/` and `Layouts/`, with
+tracked assets only on a clean runner.
+
+### Simulator smoke test and skip semantics
+
+`SmokeTestIOS.sh` derives a Simulator UDID dynamically (prefers `iPhone 17e`,
+falls back to the first available iPhone/iPad):
+
+```bash
+UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
+```
+
+It boots the device with `bootstatus`, installs `DayScene.app`, runs bounded
+(`--timeout`, default 120 s; `bootstatus` 180 s; self-test 90 s)
+`xcrun simctl launch --console --terminate-running-process` checks, then
+terminates, uninstalls and shuts down the device if it booted it. On a local
+Mac the simulator crash helper `build/metal-port/crashstack-iossim.dylib` is
+passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present (ignored on
+the clean runner; override with `--crash-helper` / `--no-crash-helper`).
+
+1. `--game-selftest --unattended` must print exactly 78 `PASS` lines and 0
+   `FAIL` lines.
+2. Scene 4 with tracked assets (`--api metal --unattended --scene 4
+   --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`)
+   must load `Scenes/HeightmapExample.t8scene`, complete `RT dump complete`, and
+   log no unexpected `[ERROR]` lines. A clean checkout has only tracked assets,
+   so scene 4 falls back to checker textures for the cloud-only sky/LUT DDS
+   files; those `Texture '...' not found, loading checker` lines are counted
+   and allowed (4 observed locally), any other `[ERROR]` fails.
+
+If the Simulator has no usable Metal device, the scene 4 launch logs one of
+`MTLCreateSystemDefaultDevice returned nil`, `No Metal device available` or
+`Metal device initialization failed`; the script prints the matching line(s),
+logs `[SKIP] iOS Simulator Metal smoke skipped: no usable Metal device ...`,
+adds an explicit **SKIPPED** bullet to `$GITHUB_STEP_SUMMARY`, and exits 0 so
+only that Metal step is skipped while the job stays green. A skip is never
+printed or summarised as PASS; the self-test still has to pass, and any other
+failure fails the job.
+
+## Release assembly and validation
+
+On a `v*` tag, `release` downloads all artifacts, builds the Windows launcher,
+and assembles `release-assets/` with:
+
+- `T850-(Win32|x64|ARM64)-Release.zip` (Windows, unchanged);
+- `T850-Web-Release.zip` (unchanged);
+- `T850-Android-*.apk` (unchanged);
+- `T850-SteamDeck-Release.tar.gz` (unchanged);
+- `T850-macOS-arm64-Release.zip`;
+- `T850-iOS-Simulator-Release.zip`;
+- `T850-iOS-Device-Release-unsigned.zip`.
+
+`T850/scripts/ValidateReleasePackages.ps1 -ReleaseDirectory release-assets
+-RequireSignedAndroid` runs on `windows-latest` (Windows PowerShell 5.1,
+`System.IO.Compression.ZipFile` for zips and `tar -tzf` for Steam Deck). It
+requires exactly one macOS zip, one iOS Simulator zip and one iOS device zip
+whose name contains `unsigned`, checks their entry patterns (executables, libs,
+launcher, cloud manifest, `LICENSE`, `licenses/vulkan-loader.txt`,
+`licenses/moltenvk.txt`, tracked assets; `DayScene.app/DayScene`,
+`Info.plist`, `config.json`, asset folders), rejects unknown zip and non-zip
+release assets, keeps the existing Windows/Web/Android/Steam Deck checks
+unchanged, and writes `SHA256SUMS.txt`. `softprops/action-gh-release@v2`
+publishes every file in `release-assets/`.
+
+## Local validation commands
+
+```bash
+# Syntax and launcher fixture (no build)
+bash T850/scripts/macos/TestMacScripts.sh
+bash T850/scripts/ios/TestIOSScripts.sh
+
+# Workflow syntax (actionlint ignores the real xcode-27 runner label it does
+# not know about)
+actionlint -ignore 'label "xcode-27" is unknown' .github/workflows/build.yml
+
+# iOS package + simulator smoke without CI
+bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3
+bash T850/scripts/ios/SmokeTestIOS.sh --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+```
+
+## What only a real GitHub run can confirm
+
+- That the `xcode-27` image really provides `/Applications/Xcode_27.3.app`
+  (Xcode 27.3 with iOS 27.3 SDK) and the expected `cmake`/`ninja` on `PATH`.
+- `actions/cache` restore/save behaviour and timing for the arm64-osx,
+  arm64-ios and arm64-ios-simulator vcpkg trees.
+- The hosted runner's actual wall time, peak RSS and disk use (local clean-clone
+  measurements are in the table above).
+- Whether the runner has a usable Metal device in the iOS Simulator (if not,
+  the smoke step must show `[SKIP]` and the job summary must say SKIPPED).
+- Artifact upload/download size and release-asset assembly on `windows-latest`
+  with the new macOS/iOS zips.
+
+## Related documents
+
+- [macOS build and run](../platform/macos.md)
+- [iOS build and run](../platform/ios.md)
+- [Cloud assets](cloud-assets.md)
+- [Steam Deck build and deployment](../platform/steam-deck.md)
+- [Windows setup, build, and run](windows-build-and-run.md)
+- [Documentation index](../README.md)

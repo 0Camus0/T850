@@ -6,15 +6,16 @@ submodule). Both the device (`arm64-ios`) and simulator (`arm64-ios-simulator`)
 targets build from empty build directories, link, stage and sign, and the
 simulator app was launched on an iPhone 17e Simulator device.
 Argument forwarding, the bundled `cmake/ios/config.json` load and
-`Application Support` dump/log paths were confirmed by run. With the B1
-`ios` target (32-byte GBuffer and edge depth borders) scene 4
-(`Scenes/HeightmapExample.t8scene`) renders on the Simulator with
-`MTL_DEBUG_LAYER=1` and dumps; full scene 0–8 simulator verification is
-B3 (see Verification and Known limitations). No physical device has been
-run yet.
+`Application Support` dump/log paths were confirmed by run. The Simulator
+draws scenes 0, 1 and 4 undistorted (scene 1 also under `MTL_DEBUG_LAYER=1`;
+scene 4 with `Scenes/HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`)
+using the 32 B/px `ios` target with edge-clamped depth borders. Full scene
+0–8 Simulator coverage and a physical device are not yet verified (see
+Verification and Known limitations).
 
 DayScene on iOS is **100% native Metal**: the app bundle contains the
-hand-written `Assets/Shaders/*.metal` files and a Metal-only engine build
+hand-written `Assets/Shaders/*.metal` files (with the target-specific
+`Assets/Shaders/targets/` files) and a Metal-only engine build
 (`T850_METAL_NATIVE_ONLY=ON`) with no glslang, no SPIRV-Cross, no Vulkan and no
 runtime shader translation code compiled in. The same engine runs through the
 shared SDL3 `LinuxFramework` loop with `MetalDriver`, `MetalCompute` and
@@ -151,7 +152,7 @@ DayScene.app/
   DayScene        # Mach-O arm64, LC_BUILD_VERSION platform IOS (or IOSSIMULATOR), minos 17.0
   Info.plist      # generated from cmake/ios/Info.plist.in
   config.json     # copied from T850/cmake/ios/config.json (iOS defaults; see Inputs and options); loaded at startup on iOS unless --config overrides it
-  Shaders/        # all HLSL/GLSL/WGSL twins plus the 75 native .metal files
+  Shaders/        # all HLSL/GLSL/WGSL twins, 73 shared .metal files, plus targets/ and include/
   Models/  Fonts/  Textures/  Scenes/  Layouts/
   _CodeSignature/ # ad-hoc signature written by the post-build codesign step
 ```
@@ -325,9 +326,10 @@ Device bundle (`bin/iOS/Release/DayScene.app`):
 - `plutil -lint` OK; `plutil -p` shows the keys listed in the table above;
   `codesign --verify --deep --strict` OK (`Identifier=com.t850.dayscene`,
   `Signature=adhoc`).
-- Bundle contents: executable, `Info.plist`, `config.json`, `Shaders` (254
-  entries incl. 75 `.metal`), `Models`, `Fonts`, `Textures`, `Scenes`,
-  `Layouts`, `_CodeSignature`; no symlinks; 1.7 GB.
+- Bundle contents: executable, `Info.plist`, `config.json`, `Shaders`
+  (recursive copy, including the 73 shared `.metal` files plus
+  `targets/{macos,ios}/` and `include/`), `Models`, `Fonts`, `Textures`,
+  `Scenes`, `Layouts`, `_CodeSignature`; no symlinks; 1.7 GB.
 
 Simulator bundle (`bin/iOS-Simulator/Release/DayScene.app`):
 
@@ -349,8 +351,7 @@ SDL3, imgui, Jolt, Recast, Detour). `T850_AUTO_INSTALL_VCPKG_DEPS=ON`
 configure was exercised for the iOS device build; it installs from the binary
 cache without removing the `arm64-osx` or simulator packages.
 
-Simulator run (iPhone 17e, 2026-12-30, pre-B1 build — B1 results are in
-Pipeline target and B1 verification status below): both iOS targets built from empty
+Simulator runs (iPhone 17e, 2026-12-30): both iOS targets built from empty
 build directories, rc 0; each bundle's `config.json` was byte-identical to
 `cmake/ios/config.json`, `plutil -lint` OK, `codesign --verify --deep
 --strict` OK, `vtool` showed platform IOS / IOSSIMULATOR, minos 17.0, sdk
@@ -359,35 +360,45 @@ build directories, rc 0; each bundle's `config.json` was byte-identical to
 `xcrun simctl launch --console --terminate-running-process "$UDID"
 com.t850.dayscene --api metal ...`:
 
+- Scenes 0, 1 and 4 draw undistorted on the Simulator and run with 0
+  `[ERROR]` lines under `MTL_DEBUG_LAYER=1` (`--unattended`, explicit
+  `--scene`, bounded by `--dump-frame 5`; scene 4 uses `--sceneFile
+  Scenes/HeightmapExample.t8scene`).
+- Start upright (drawable 1170×2532, camera aspect 0.4620853), start
+  landscapeLeft and landscapeRight (drawable 2532×1170, camera aspect
+  2.1641026), and mid-run rotation both ways twice (`portrait ->
+  landscapeLeft -> portrait -> landscapeRight -> portrait`) were run for
+  scenes 0, 1 and 4 with `MTL_DEBUG_LAYER=1`: each rotation logs
+  `MetalDriver::ResizeSwapchain` (1170×2532 ↔ 2532×1170), exits 0 with 0
+  `[ERROR]` lines, and `snapshot.json`'s camera `aspect_ratio` equals the
+  dumped image aspect. The round helmet and sun halo stay round in both
+  orientations.
+- `--scene 4 --sceneFile Scenes/HeightmapExample.t8scene --logLevel info
+  --dump-frame 5` selects `target='ios'` (32 B/px, `shaders=target`), logs
+  `texture policy bcDirect=0 floatCube=RGBA16F border=edge`, writes 16 PPM
+  dumps, `RT_Dump_GBuffer_Emissive.rgba` and `snapshot.json` (18 files) to
+  the container and exits 0 with 0 `[ERROR]` lines and no validation
+  assertion.
 - `--scene 4 --unattended --dump-frame 5 --width 640 --height 360
   --logLevel info` logged the 14 launch arguments,
   `config='config.json' (loaded=1)`, the bundle/cache paths and the iOS log
-  file path, then dumped `RT_Dump_BackBuffer.ppm` + `snapshot.json` to
-  `<container>/Library/Application Support/T850/DayScene/dumps_metal_f5_.../`
-  and exited 0; `logs/T850.log` exists in the container.
-- `--scene 3` selected RagdollEditor despite the bundled default scene 7,
-  proving CLI overrides the config, and aborts at its first mesh draw on the
-  known simulator render-target limit ("This set of render targets requires
-  36 bytes of pixel storage. This device supports 32 bytes.").
+  file path, and wrote `logs/T850.log` in the container.
 - `--scene 4 --sceneFile Scenes/HeightmapExample.t8scene` loaded the bundled
   scene (`[SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1
-  cameras, 1 lights)`) from the bundle path, then simulator pipeline limits
-  block rendering.
-- With `MTL_DEBUG_LAYER=1` on the simulator the app aborted earlier, on
-  `MTLSamplerBorderColorOpaqueWhite is not supported on this device` when
-  creating RT sampler states — an observed simulator/debug-layer note from
-  the pre-B1 run, not a pass/fail. B1 resolves this: Apple5/6 and the
-  Simulator clamp depth borders to the edge (no border-colour descriptor),
-  so the debug layer should be clean after B1 (see Pipeline target (B1)
-  below).
+  cameras, 1 lights)`) from the bundle path.
+- Forcing `--target macos` on the Simulator fails the startup limit check
+  with `limit=maxColorBytesPerPixel needed=36 available=32`, logs the device
+  failure and stops before creating assets/targets. There is no
+  `MTLSamplerBorderColorOpaqueWhite` debug-layer abort: Apple5/6 and the
+  Simulator clamp depth borders to the edge with no border-colour descriptor.
 
-Not run: a physical iPhone (the environment block is lifted for the
-Simulator; device verification is still open). The macOS-hosted Metal driver,
+Not run: a physical iPhone. Scenes 0, 1 and 4 are verified on the Simulator;
+full scene 0–8 Simulator coverage remains open. The macOS-hosted Metal driver,
 compute and native shader paths shared by iOS were re-verified in the same
 tree with the default macOS self-tests and strict-metal scene gates (PASS)
 and with the translator-free macOS build (see Native Metal mode above).
 
-## Pipeline target (B1)
+## Pipeline target
 
 The default target on iOS is **`ios`**, selected when no `--target` / JSON
 `"target"` is given:
@@ -413,11 +424,36 @@ The default target on iOS is **`ios`**, selected when no `--target` / JSON
 - Border policy: `MTLSamplerBorderColorOpaqueWhite` needs Apple7+, so
   Apple5/6 devices and the Simulator clamp depth borders to the edge with
   filtering unchanged and no border-colour descriptor — `MTL_DEBUG_LAYER=1`
-  runs clean after B1. `T850_METAL_FORCE_BORDER_EDGE=1` is a Mac-side test
-  override and does not change the iOS edge default.
-- In B1 the `ios` layout is in place but the shared `FS_Mesh` still clips
-  emissive values above 1.0 in COLOR4; HDR packing arrives in B2. Do not
-  treat B1 `ios` emissive as bit-identical to `macos` until B2.
+  runs clean. `T850_METAL_FORCE_BORDER_EDGE=1` is a Mac-side test override
+  and does not change the iOS edge default.
+- Target shaders: `macos` and `ios` use
+  `Assets/Shaders/targets/<target>/{FS_Mesh,FS_Quad}.metal` (the target's
+  `targetShaders`); shared bodies live in `Assets/Shaders/include/*.inc`.
+  A missing target shader is a hard error naming target, shader and exact
+  path, and the startup log shows `shaders=target` (see
+  [native Metal shaders](../rendering/metal-shaders.md#shared-includes-and-target-shaders)).
+- Emissive packing on `ios`: COLOR4 is `RGBA8` with packed HDR emissive
+  (shared exponent in alpha). `FS_Mesh` writes the packed value; `FS_Quad`
+  fetches the texel unfiltered and decodes it in the two deferred passes
+  (`DEFERRED_PASS`, `DEFERRED_LDR_PASS`). Values above 1.0 are preserved
+  (decoded range up to 65536, input channels clamped to 65504, 8-bit
+  mantissa per channel), and a cleared target (`0,0,0,0`, exponent byte 0)
+  decodes to exactly zero.
+
+### Camera, rotation and viewport
+
+`g_config.width`/`height` and the scene cameras follow the real drawable
+pixel size at startup and on every resize/rotation: `LinuxFramework` takes
+`SDL_GetWindowSizeInPixels` before creating scenes and on
+`SDL_EVENT_WINDOW_RESIZED` / `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`, and
+`MetalDriver::ResizeSwapchain` updates the drawable. An upright drawable
+(for example 1170×2532 on the iPhone 17e Simulator) therefore gets aspect
+1170/2532, not the 1280×720 launch default, and `snapshot.json` records the
+same ratio. On an upright phone (aspect < 1), scene cameras treat the
+authored camera `Fov` as horizontal and derive the vertical FOV from it
+(`2 * atan(tan(Fov / 2) / aspect)`), so the picture is not stretched; the
+authored `Fov` value stored in scene profiles and saved cameras is
+unchanged. `aspect >= 1` keeps the existing vertical-FOV behavior.
 
 ### Scene-profile fallback on iOS
 
@@ -429,22 +465,26 @@ profile log names the applied profile and the fallback; a warning is
 logged when a scene file has profiles but none applies. `--sceneProfile`
 is unchanged.
 
-### B1 verification status
+### Simulator verification
 
-Verified for B1 (Release, 2026-12-30): both iOS targets build from empty
-build directories (`arm64-ios`, `arm64-ios-simulator`) and stage/sign
-with a bundle byte-identical `config.json`; on the iPhone 17e Simulator
-with `MTL_DEBUG_LAYER=1` (crash helper passed through `SIMCTL_CHILD_`),
-`--api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene
---logLevel info --dump-frame 5` selects `target='ios'` (32 B/px,
-`shaders=shared`), logs `texture policy bcDirect=0 floatCube=RGBA16F
-border=edge`, dumps 17 files (16 PPM + `snapshot.json`) to the container
-and exits 0 with 0 `[ERROR]` lines and no validation assertion. Forcing
-`--target macos` on the Simulator fails the startup limit check with
+Verified on the iPhone 17e Simulator (Release, 2026-12-30): both iOS targets
+build from empty build directories (`arm64-ios`, `arm64-ios-simulator`) and
+stage/sign with a bundle byte-identical `config.json`; scenes 0, 1 and 4
+draw undistorted. With `MTL_DEBUG_LAYER=1` (crash helper passed through
+`SIMCTL_CHILD_`), `--api metal --unattended --scene 4 --sceneFile
+Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5` selects
+`target='ios'` (32 B/px, `shaders=target`), logs `texture policy bcDirect=0
+floatCube=RGBA16F border=edge`, writes 16 PPM dumps, the raw
+`RT_Dump_GBuffer_Emissive.rgba` sidecar and `snapshot.json` to the container
+and exits 0 with 0 `[ERROR]` lines and no validation assertion; scenes 0 and
+1 also run clean under `MTL_DEBUG_LAYER=1`, and start/rotation runs for
+scenes 0, 1 and 4 keep the camera aspect equal to the drawable. Forcing
+`--target macos`
+on the Simulator fails the startup limit check with
 `limit=maxColorBytesPerPixel needed=36 available=32`, logs the device
 failure and stops before creating assets/targets. No physical iPhone is
-claimed yet — this remains Simulator-only evidence; full scene 0–8
-coverage is B3.
+claimed yet — this remains Simulator-only evidence; full scene 0–8 coverage
+remains open.
 
 Simulator commands use the derived device variable from the available
 devices list (no literal UDID):
@@ -452,6 +492,60 @@ devices list (no literal UDID):
 ```bash
 UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
 ```
+
+## CI builds, packages and Simulator smoke test
+
+The GitHub Actions job `ios` (`.github/workflows/build.yml`, runner
+`xcode-27`, Xcode 27.3 pinned via
+`/Applications/Xcode_27.3.app/Contents/Developer`) builds both Release targets
+from the pinned vcpkg checkout with
+`T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3` (default 3
+parallel jobs; `--jobs` above 3 is capped to 3 only when `GITHUB_ACTIONS` is
+set). For each
+bundle it runs `plutil -lint Info.plist`, checks `config.json` equals
+`cmake/ios/config.json`, `codesign --verify --deep --strict` (CMake ad-hoc
+signs both bundles; no signing identity), and `vtool -show-build` (device
+platform `IOS`, Simulator `IOSSIMULATOR`, both `minos 17.0`), then packages
+`T850-iOS-Simulator-Release.zip` and
+`T850-iOS-Device-Release-unsigned.zip`. Each zip contains `DayScene.app/` with
+`DayScene`, `Info.plist`, `config.json` and tracked `Shaders/`, `Models/`,
+`Fonts/`, `Textures/`, `Scenes/`, `Layouts/` (the zips do not include the
+repository `LICENSE`, matching the Windows, Web, Android and Steam Deck
+packages, which do not carry it either). The device artifact explicitly
+includes `unsigned` in its name because it is ad-hoc signed only and must be
+re-signed with an Apple Development identity
+(`codesign --force --sign "Apple Development: <team>" DayScene.app`) before
+`devicectl` installation. Local commands:
+
+```bash
+bash T850/scripts/ios/PrepareVcpkg.sh
+bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3
+bash T850/scripts/ios/SmokeTestIOS.sh \
+  --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+```
+
+`T850/scripts/ios/SmokeTestIOS.sh` derives a Simulator UDID dynamically from
+`xcrun simctl list devices available` (preferring iPhone 17e), boots it,
+installs the Simulator bundle, runs bounded `xcrun simctl launch --console
+--terminate-running-process` checks (90 s self-test, 120 s scene, 180 s
+`bootstatus`), then terminates, uninstalls and shuts down a device it booted.
+It runs `--game-selftest --unattended` (requires exactly 78 PASS and 0 FAIL)
+and tracked-assets scene 4 (`--api metal --unattended --scene 4 --sceneFile
+Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`, requiring the
+scene to load, `RT dump complete`, and no unexpected `[ERROR]`; a clean
+tracked-only bundle logs expected missing cloud sky/LUT texture fallbacks —
+4 observed — which are counted and allowed). On a local Mac a Simulator crash
+helper can be passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
+(`--crash-helper` / `--no-crash-helper` override). If the runner has no usable
+Metal device (log shows `MTLCreateSystemDefaultDevice returned nil`, `No Metal
+device available` or `Metal device initialization failed`), only the Metal
+scene step is skipped with a `[SKIP] ...` log line and an explicit **SKIPPED**
+GitHub step-summary entry; `--game-selftest` must still pass and the job stays
+green without reporting the skip as PASS. Tagged releases publish
+`T850-iOS-Simulator-Release.zip` and
+`T850-iOS-Device-Release-unsigned.zip`; `ValidateReleasePackages.ps1` requires
+the device zip name to contain `unsigned` and checks all `DayScene.app` entries.
+See [CI and release packaging](../development/ci.md).
 
 ## Stop conditions and failure classification
 
@@ -469,17 +563,16 @@ UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print 
 
 ## Known limitations
 
-- Simulator rendering limits (iPhone 17e, observed 2026-12-30, pre-B1):
-  the then-current 36-byte GBuffer set exceeded the simulator's 32-byte
-  device limit, so scene 3 aborted at its first mesh draw; scene 4 loaded
-  its bundled scene but pipeline limits blocked rendering, and with
-  `MTL_DEBUG_LAYER=1` the simulator aborted earlier on
-  `MTLSamplerBorderColorOpaqueWhite`. B1 supersedes both points: the `ios`
-  target uses the 32-byte layout and Apple5/6/Simulator depth borders clamp
-  to the edge; with B1, scene 4 (`HeightmapExample.t8scene`) renders and
-  dumps cleanly on the Simulator under `MTL_DEBUG_LAYER=1` (see B1
-  verification status above). Full scene 0–8 simulator rendering is B3;
-  physical devices remain untested.
+- Simulator/iOS device limits: the `ios` target uses the 32 B/px GBuffer
+  (COLOR4 `RGBA8`) because Apple5/6 devices and the Simulator cap colour
+  attachments at 32 B/px; forcing `--target macos` fails the startup limit
+  check. Depth borders clamp to the edge on Apple5/6 and the Simulator
+  (no `MTLSamplerBorderColorOpaqueWhite`, which the debug layer rejects),
+  so `MTL_DEBUG_LAYER=1` runs clean. The Simulator draws scenes 0, 1 and 4
+  undistorted (scene 1 also under `MTL_DEBUG_LAYER=1`; scene 4 with
+  `HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`, see Simulator
+  verification above). Full scene 0–8 Simulator rendering and physical
+  devices remain untested.
 - Minimum iOS 17.0 (MSL 3.0 / Metal 3 argument buffers; vcpkg triplets pinned
   to 17.0). `T850_METAL_NATIVE_ONLY` builds have no `--shaderFlow spirv`.
 - The bundle copies every asset directory (about 1.7 GB); no on-demand or

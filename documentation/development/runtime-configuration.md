@@ -107,7 +107,9 @@ From the output directory (`T850/bin/macOS/Release`):
 ./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 --dump-frame 120 --unattended
 ```
 
-`auto` (default) loads `Shaders/<Stem>.metal` (hand-written MSL) first and
+`auto` (default) loads the native `.metal` shader for the active target first
+(`Shaders/targets/<target>/<Stem>.metal` for the target's `targetShaders`,
+else `Shaders/<Stem>.metal`; hand-written MSL) and
 falls back per shader to the HLSL -> glslang/SPIR-V -> SPIRV-Cross/MSL
 translator with an INFO log line. `metal` is strict native (a missing/failing
 `.metal` file is an error); `spirv` is strict translation and never loads
@@ -283,13 +285,14 @@ If both `model` and `sceneFile` are supplied, a non-empty scene file wins and cl
 
 ## Pipeline target (`target` / `--target`)
 
-B1 adds a pipeline **target** — the Apple `macos`/`ios` rows plus the
-existing `pc/*` and `android/*` rows — that decides the named render-graph
+A pipeline **target** — the Apple `macos`/`ios` rows plus the
+existing `pc/*` and `android/*` rows — decides the named render-graph
 layouts (see [render graph](../rendering/render-graph.md#named-colour-layouts)),
-the GPU limits checked at Metal startup, and the texture-format policy
-(BC direct upload, float cube format, border colour). It is distinct from
-`sceneProfile`: `--sceneProfile` selects a scene sandbox profile and never
-changes the pipeline target.
+the GPU limits checked at Metal startup, the texture-format policy
+(BC direct upload, float cube format, border colour), and target-specific
+`.metal` shader files (`targetShaders`: `FS_Mesh`/`FS_Quad` on `macos`/`ios`).
+It is distinct from `sceneProfile`: `--sceneProfile` selects a scene sandbox
+profile and never changes the pipeline target.
 
 - JSON: top-level optional `"target"` in `RuntimeConfigJson` (strict schema,
   so existing configs stay valid and unknown keys are still rejected; the
@@ -302,9 +305,10 @@ changes the pipeline target.
   (Windows/Linux `pc/x64`/`pc/arm64`, Android `android/*`, Web `pc/base`
   or `pc/arm64`). Selection is logged once, e.g.
   `[Profile] target='ios' requested='auto' platform=ios arch=arm64
-  gbuffer='gbuffer'(7 colors, 32 B/px) shaders=shared backend=metal
-  flows=auto,metal limits=...` (B1 uses the shared `.metal` files;
-  `shaders=target` arrives with target-specific files in B2).
+  gbuffer='gbuffer'(7 colors, 32 B/px) shaders=target backend=metal
+  flows=auto,metal limits=...`. The startup line reports `shaders=target`
+  when the target has target-specific `.metal` files (`macos`, `ios`) and
+  `shaders=shared` for targets that use only the shared top-level files.
 - Refusal rules (errors name target, backend and flow, checked against the
   effective backend after platform forcing and the normalised shader flow):
   `ios` requires the Metal backend and refuses `spirv` (flows `auto`/`metal`
@@ -321,9 +325,9 @@ changes the pipeline target.
   `limit=maxColorBytesPerPixel needed=36 available=32` for `--target macos`
   on the Simulator) and reports the device failure before creating targets.
   On success it logs the limits and the resolved texture policy once, e.g.
-  `... texture policy bcDirect=0 floatCube=RGBA16F border=edge; shaders=shared`
-  (B1 still uses the shared `.metal` files; `shaders=target` arrives with
-  target-specific files in B2).
+  `... texture policy bcDirect=0 floatCube=RGBA16F border=edge;
+  shaders=target` on the Simulator (`shaders=target` for `macos`/`ios`,
+  `shaders=shared` otherwise).
 
 ## API, Logging, and Culling Aliases
 

@@ -1,13 +1,14 @@
 # Native Metal Shaders (`Assets/Shaders/*.metal`)
 
 Status: verified 2026-12-29 on macOS arm64 (Apple M5, macOS 27.3.1, MSL 3.0);
-translator-free iOS/`T850_METAL_NATIVE_ONLY` wiring added 2026-12-30. Every
-engine shader in `T850/Assets/Shaders/` has a hand-written native Metal
-counterpart (`<Stem>.metal`). On macOS the Metal backend compiles those files
-directly with the Metal compiler — no glslang, no SPIRV-Cross. The existing
-HLSL → SPIR-V → MSL translator remains as the fallback and as the parity
-reference in the default macOS build; the iOS target compiles it out and bundles
-the `.metal` files in `DayScene.app`.
+translator-free iOS/`T850_METAL_NATIVE_ONLY` wiring added 2026-12-30; target
+shaders and the 32-byte `ios` GBuffer packing added 2026-12-30. Every engine
+shader in `T850/Assets/Shaders/` has a hand-written native Metal counterpart
+(`<Stem>.metal`, with `FS_Mesh`/`FS_Quad` under `targets/<target>/`). On macOS
+the Metal backend compiles those files directly with the Metal compiler — no
+glslang, no SPIRV-Cross. The existing HLSL → SPIR-V → MSL translator remains as
+the fallback and as the parity reference in the default macOS build; the iOS
+target compiles it out and bundles the `.metal` files in `DayScene.app`.
 
 Related documents: [shader management](shader-management.md),
 [Metal backend plan](metal-backend-plan.md),
@@ -27,7 +28,7 @@ values next to the WebGPU/D3D12 ones:
 
 | flow | Metal backend behaviour |
 |---|---|
-| `auto` (default) | Try the native `Shaders/<Stem>.metal` first. If it is missing, unreadable, fails preprocessing/parsing or fails the Metal compile, log `[Metal] Native shader '<path>' failed (<reason>); falling back to SPIR-V translation` and use the translator for that shader. |
+| `auto` (default) | Try the native shader for the active target first (see [Shared includes and target shaders](#shared-includes-and-target-shaders)). If it is missing, unreadable, fails preprocessing/parsing or fails the Metal compile, log `[Metal] Native shader '<path>' failed (<reason>); falling back to SPIR-V translation` and use the translator for that shader. |
 | `metal` | Strict native. A missing or failing native shader is an error (`Native shader '<path>' failed (...)`), no fallback. Anonymous/inline shaders (no `.hlsl`/`.metal` file name) still use the translator. |
 | `spirv` | Strict translator; never loads native shaders. |
 | `wgsl` / `legacyHLSL` | WebGPU/D3D12 flows; leave `metalShaderFlow` at `auto`. |
@@ -37,8 +38,11 @@ values next to the WebGPU/D3D12 ones:
 
 Resolution: `<Stem>` is the base name of the HLSL shader without its extension
 (`VS_Mesh.hlsl` → `VS_Mesh`, `Shaders/CS_Blur.hlsl` → `CS_Blur`). Graphics stages
-look up `Shaders/<vsStem>.metal` and `Shaders/<fsStem>.metal`, compute kernels
-look up `Shaders/<stem>.metal` from `ComputePipelineDesc::debugName`, all through
+look up `Shaders/targets/<target>/<Stem>.metal` when the stem is listed in the
+active target's `targetShaders` (`FS_Mesh`, `FS_Quad` on `macos` and `ios`;
+see [Shared includes and target shaders](#shared-includes-and-target-shaders)),
+otherwise `Shaders/<Stem>.metal`; compute kernels look up `Shaders/<stem>.metal`
+from `ComputePipelineDesc::debugName`, all through
 `ResourceLocator::Instance().ReadText`.
 
 The engine's permutation `#define` header (`ShaderBase::CreateShader`'s
@@ -73,10 +77,11 @@ the `ParseNative*` parsers and Metal. See
 
 ## Native MSL conventions
 
-Every `.metal` file is one stage and is self-contained: it begins with
-`#include <metal_stdlib>` and `using namespace metal;` (no other `#include`, no
-`#pragma`, no string literals). Entry points keep the HLSL names: `vertex … VS`,
-`fragment … FS`, `kernel void CS`.
+Every `.metal` file is one stage. Every stage begins with `#include <metal_stdlib>`
+and `using namespace metal;` and has no `#pragma` or string literals. Shared
+stage files have no other `#include`; target stage files include shared bodies
+from `include/` (see [Shared includes and target shaders](#shared-includes-and-target-shaders)).
+Entry points keep the HLSL names: `vertex … VS`, `fragment … FS`, `kernel void CS`.
 
 **Argument buffer.** One struct `T850Args`, declared unconditionally (a static
 superset of the resources the stage may use; the only exception is a kernel
@@ -100,13 +105,13 @@ Member names encode the engine binding: `<prefix><N>`.
 | `texturecube<float>`, `depth2d<float>`, `depthcube<float>`, `texture3d<float>`, `texture2d<float, access::write|read_write>`, `texture3d<…>` | texture | same | same (`storage_texture` when access is write/read-write) |
 | `sampler smp<N> [[id(i)]]` | sampler | HLSL sampler register `sN` | `N` (manifest binding index) |
 
-- **Graphics sampler convention (B1): `sampler smpN` is HLSL sampler
+- **Graphics sampler convention: `sampler smpN` is HLSL sampler
   register `sN`, not texture slot N.** A shared sampler is declared once and
   every texture sampled with that HLSL register uses the same `args.smpN`
   (e.g. `FS_Mesh` samples `tex16`–`tex23` with `args.smp0` for `MaterialSS`
   and `tex25` with `args.smp7` for `LightmapSS`). Compute `smpN` still
   means the `compute_kernels.json` manifest binding index. Native graphics
-  sampler counts after B1: `FS_Mesh` 14 (`smp0, smp2, smp3, smp5, smp6,
+  sampler counts: `FS_Mesh` 14 (`smp0, smp2, smp3, smp5, smp6,
   smp7, smp8, smp9, smp10`–`smp15`), `FS_Quad` 16 (`smp0`–`smp15`),
   `FS_WireMesh`/`FS_EditorLine` 1 (`smp0` shared by both textures); max is
   16/stage, inside the Apple2/Apple5 per-stage argument-buffer limit.
@@ -115,7 +120,7 @@ Member names encode the engine binding: `<prefix><N>`.
   the comparison sampler (`sample_compare`), like
   `SampleCmpLevelZero`. `textureDimension` (2D/Cube/3D) is carried on
   `ArgMember` for the compute encoder.
-- **Engine sampler registers (B1).** Native graphics samplers bind by HLSL
+- **Engine sampler registers.** Native graphics samplers bind by HLSL
   register, not by the paired texture: `MetalTexture::Set(slot)` stores the
   texture's own sampler in register `slot` (for `slot < 16`) and
   `SetSampler(slot)` overwrites register `slot`, mirroring D3D11
@@ -188,17 +193,20 @@ translated reference is the ground truth for any transpose/`mul` form.
 
 ## How the driver consumes a native shader
 
-Graphics (`MetalShader::CreateShaderAPI`): read `<stem>.metal`, preprocess with
-`PreprocessNativeMetal` (strips the `<metal_stdlib>` include, applies the
-define header via `ShaderPreprocessor`, re-emits the include), parse metadata
-with `ParseNativeGraphicsStages` (entry points, `[[buffer(n)]]`, `T850Args`
-members → `ArgMember` with binding/kind/flags, `VSIn` → `VertexInput` +
-`vertexStride`), compile the preprocessed MSL with
-`newLibraryWithSource` (MSL 3.0), look up the entry functions, build the
-per-stage `MTLArgumentEncoder` from the parsed args (index = id), and record
-the slot tables (`cbvBindings`/`srvBindings`/`samplerBindings`). The rest of
-the driver (PSO cache, per-draw encoding, dummy textures/compare sampler) is
-shared with the translated path.
+Graphics (`MetalShader::CreateShaderAPI`): resolve the target path
+(`Shaders/targets/<target>/<stem>.metal` for a stem in the active target's
+`targetShaders`, otherwise `Shaders/<stem>.metal`), read it, preprocess with
+`PreprocessNativeMetal` (expands quoted `"include/..."` includes, strips the
+`<metal_stdlib>` include, applies the define header via `ShaderPreprocessor`,
+re-emits the include), parse metadata with `ParseNativeGraphicsStages` (entry
+points, `[[buffer(n)]]`, `T850Args` members → `ArgMember` with
+binding/kind/flags, `VSIn` → `VertexInput` + `vertexStride`), compile the
+preprocessed MSL with `newLibraryWithSource` (MSL 3.0), look up the entry
+functions, build the per-stage `MTLArgumentEncoder` from the parsed args
+(index = id), and record the slot tables
+(`cbvBindings`/`srvBindings`/`samplerBindings`). The rest of the driver (PSO
+cache, per-draw encoding, dummy textures/compare sampler) is shared with the
+translated path.
 
 Compute (`MetalComputePipeline::Create`): read `<stem>.metal` (from
 `debugName`), build `#define <d>\n` lines from `ComputePipelineDesc::defines`,
@@ -212,26 +220,107 @@ buffer argument fills `ArgMember::uniformSize` so the declared constant count
 is validated against the real struct size (the arithmetic self-test's
 mismatched-count case fails as on the translator path).
 
-## Pipeline targets and texture policy (B1)
+## Shared includes and target shaders
+
+`Assets/Shaders/include/` contains the shared bodies of the two
+target-specific fragment shaders:
+
+- `FS_MeshCommon.inc` — `T850Args`, `MeshMaterialCB`, `MeshFrameCB`, varyings,
+  sampling/lighting/IBL helpers and the non-GBuffer FS bodies; the GBuffer
+  output calls the target-supplied `T850EncodeGbufferEmissive`.
+- `FS_QuadCommon.inc` — `T850Args`, helpers and all quad pass bodies; the
+  deferred passes call the target-supplied `T850ReadGbufferEmissive`.
+- `GBufferEmissive.inc` — the `ios` `RGBA8`/shared-exponent encode/decode
+  helpers (`T850EncodeEmissive`, `T850DecodeEmissive`).
+
+Each target directory has a thin stage file per target shader that defines the
+target-specific helper and includes the shared body:
+
+```text
+Assets/Shaders/targets/macos/FS_Mesh.metal
+Assets/Shaders/targets/macos/FS_Quad.metal
+Assets/Shaders/targets/ios/FS_Mesh.metal
+Assets/Shaders/targets/ios/FS_Quad.metal
+```
+
+`RuntimeProfile.cpp` lists these stems in the target's `targetShaders`
+(`{"FS_Mesh", "FS_Quad"}` for both `macos` and `ios`). Stage files include
+shared files with double-quoted paths relative to the `Shaders/` asset root:
+
+```metal
+#include "include/GBufferEmissive.inc"
+#include "include/FS_MeshCommon.inc"
+```
+
+The only angle include remains `#include <metal_stdlib>` in the stage file;
+`.inc` files have no `#include <metal_stdlib>` and rely on the stage's
+`using namespace metal;`. `PreprocessNativeMetal` expands quoted includes through
+`ResourceLocator` (`Shaders/<include path>`), de-duplicates them (include-once
+by canonical include path), inserts each at the include site, and reports
+missing files, invalid paths (must start with `include/`, no absolute or `..`
+path, `.inc` extension), cycles and nesting deeper than 16 with `file:line`
+diagnostics. Expansion runs before the simplecpp permutation preprocessing and
+is compiled in `T850_METAL_NATIVE_ONLY` builds too. There is no platform
+`#ifdef` in shared includes: the target file supplies the differing write/read
+code, and target lookup in the driver is the platform switch.
+
+## Pipeline targets and texture policy
 
 `--target` (JSON `"target"`) selects the pipeline target; the default is
 `macos` on macOS and `ios` on iOS (see
 [runtime configuration](../development/runtime-configuration.md#pipeline-target-target--target)).
-B1 target table:
+Target table:
 
 | target | backend / flows | GBuffer `gbuffer` | required limits (Metal) |
 |---|---|---|---|
 | `macos` | any backend, `auto`/`metal`/`spirv` | 7 attachments, 36 B/px | tier 1, 7 attachments, 16 samplers, 31 textures, 31 buffers/stage, 16384 threadgroup, 64 MiB buffers |
 | `ios` | Metal only, `auto`/`metal` (no `spirv`) | 7 attachments, 32 B/px (COLOR4 `RGBA8`) | same as `macos` except 32 B/px |
 
-Apple targets are refused on non-Apple platforms. In B1 both targets still
-use the top-level shared `Shaders/<Stem>.metal` files; target-specific
-`Shaders/targets/<target>/<Stem>.metal` files (`FS_Mesh`, `FS_Quad`) arrive
-in B2, when a missing target file becomes a hard error with no shared-file
-fallback. `--target ios` on the Mac therefore already selects the 32-byte
-layout in B1, but the shared `FS_Mesh` still writes `float4(emissive, 0)`
-to COLOR4, so emissive values above 1.0 are clipped until the B2 packing
-shaders land — no temporary packing is added in B1.
+Apple targets are refused on non-Apple platforms. The startup log reports
+`shaders=target` for a target with target-specific files (`macos`, `ios`) and
+`shaders=shared` otherwise. A missing target file is a hard error with the exact
+path and no fallback:
+
+```text
+[Metal] Native target shader missing: target='ios' shader='FS_Mesh' path='Shaders/targets/ios/FS_Mesh.metal'
+```
+
+The other 73 `.metal` files stay shared at `Assets/Shaders/`. On `macos`,
+`T850EncodeGbufferEmissive` returns `float4(rgb, 0.0)` and `FS_Quad` samples
+emissive as usual, so the `macos` target output is identical to the
+shared-shader Metal path. On `ios`, COLOR4 is `RGBA8` with packed HDR emissive:
+`FS_Mesh` writes `T850EncodeEmissive(...)`; `FS_Quad`'s `DEFERRED_PASS` and
+`DEFERRED_LDR_PASS` call `T850ReadGbufferEmissive`, which computes the pixel
+coordinate from `uv`, reads the texel with an unfiltered `texture.read()` and
+calls `T850DecodeEmissive` — the exponent is never filtered. Emissive values
+above 1.0 are preserved: the decoded range is `{0} ∪ [2^-63/255, 65536]`
+(about `4.2e-22` to `6.55e4`). A cleared `RGBA8` target is `(0,0,0,0)` and
+decodes to exactly `(0,0,0)`.
+
+### Emissive packing (`RGBA8` + shared exponent)
+
+`include/GBufferEmissive.inc` defines the encode/decode helpers:
+
+- Clamp each input channel to `[0, 65504]`, with NaN mapped to 0 (`+inf`
+  clamps to 65504, negative values and `-inf` to 0).
+- If `max(rgb) <= 0`, write `(0,0,0,0)`; alpha byte `E = 0` means zero.
+- Otherwise `e = clamp(ceil(log2(max(rgb))), -63, 16)`, `E = e + 64` (alpha
+  byte 1..80), and each channel `rgb8 = round(rgb / 2^e * 255)` is stored as
+  `rgb8/255` in R,G,B with `E/255` in alpha.
+- Decode: `E = min(floor(a * 255 + 0.5), 80)`; if `E <= 0` return `(0,0,0)`;
+  otherwise `rgb = floor(rgb * 255 + 0.5) / 255 * 2^(E - 64)`.
+
+The format is an 8-bit mantissa per channel with a shared exponent: brightest
+channel relative error is at most `1/255` (~0.392%), channels share the
+absolute error bound `0.5 * 2^e / 255`, a channel below `2^e / 510` quantizes
+to zero, and no sign bit is stored. Metal compiles with fast math, where
+`isnan()` may be optimized away, so NaN detection tests the bits:
+`(as_type<uint>(v) & 0x7fffffffu) > 0x7f800000u`. The packing test
+`scripts/validation/emissive_pack_test.mm` compiles the real
+`GBufferEmissive.inc` with the engine's Metal options (MSL 3.0, fast math
+enabled) and exercises 0/negative/±inf/NaN, the 65504 clamp, every writable
+exponent `E = 1..80`, a cleared RGBA8 target decoding to exactly zero, and a
+CPU reference cross-check.
 
 The texture-format policy is resolved once at Metal startup from the target
 plus device capabilities and logged once with the limits:
@@ -252,26 +341,21 @@ debug layer stays clean. Set `T850_METAL_FORCE_BORDER_EDGE=1` on the Mac
 to measure the white-border vs edge shadow delta; the startup log then
 reports `border=edge` instead of `border=white`.
 
-**Fast-math note for B2.** Metal compiles with fast math, where `isnan()`
-may be optimized away. The B2 emissive packing (`ios` COLOR4, `RGBA8` with
-a shared exponent) must therefore detect NaN by inspecting the bits
-(`(as_type<uint>(v) & 0x7fffffffu) > 0x7f800000u`) and clamp channels to
-65504. The packing test must be built with the engine's compile options so
-it exercises the same fast-math path; B2 implementation is not claimed by
-this B1 note.
-
 ## Coverage and validation
 
-`Assets/Shaders/` holds 75 `.metal` files next to the 75 `.hlsl` sources:
+`Assets/Shaders/` holds 73 shared top-level `.metal` files plus four
+target-specific files under `targets/{macos,ios}/` (`FS_Mesh`, `FS_Quad`),
+three shared `.inc` files and the 75 `.hlsl` sources:
 
-- Graphics (16): `VS/FS`, `VS_W/FS_W`, `VS_Text/FS_Text`, `VS_tri/FS_tri`,
-  `VS_EditorLine/FS_EditorLine`, `FS_LineFlat`, `VS_WireMesh` pairs:
-  `VS_Mesh` + `FS_Mesh` + `FS_WireMesh`, `VS_Quad` + `FS_Quad`.
+- Graphics (14 shared top-level `.metal` files): `VS/FS`, `VS_W/FS_W`,
+  `VS_Text/FS_Text`, `VS_tri/FS_tri`, `VS_EditorLine/FS_EditorLine`,
+  `FS_LineFlat`, `FS_WireMesh`, `VS_Mesh`, `VS_Quad`, plus the per-target
+  `FS_Mesh`/`FS_Quad` files (16 graphics shader families).
 - Compute (59): the 54 `compute_kernels.json` kernels (PBF, fluid 3D/2D,
   particles, post-process, pattern/self-test kernels) plus the
   `CS_SeparableBlur`/`CS_Volume*` self-test kernels.
 
-The 75 native shaders were audited against the translated references and the
+The native shaders were audited against the translated references and the
 compute manifest across all 286 recorded graphics permutations + base/extra
 mesh/quad families (skinning, fluid surface, pass variants) and every compute
 kernel/permutation: entry point, `[[buffer(n)]]`, argument kinds/bindings/flags
@@ -283,9 +367,32 @@ member names/types against `compute_kernels.json` and the HLSL declarations
 (catches same-size binding swaps); it caught e.g. a `CS_PbfSolve` `ro3`/`ro4`
 swap during authoring.
 
+Validation scripts:
+
+- `python3 scripts/validation/check_shader_limits.py` reads the target limits,
+  GBuffer layouts and `targetShaders` from
+  `Framework/src/utils/RuntimeProfile.cpp` at run time, expands
+  `#include "include/..."` includes, resolves target files, and checks
+  samplers/textures/buffers per stage for graphics and compute plus GBuffer
+  bytes/attachments. Without `--batch` it uses the tracked
+  `Assets/Shaders/shader_permutations.json` so a clean checkout works.
+- `python3 scripts/validation/check_sampler_registers.py` audits native `smpN`
+  against the HLSL `register(sN)` assignment over shared and target files,
+  include-expanded.
+- `scripts/validation/emissive_pack_test.mm` tests the `RGBA8`/shared-exponent
+  encode/decode helpers with the engine's MSL options, as described under
+  [Emissive packing](#emissive-packing-rgba8--shared-exponent). Build and run
+  from the `T850/` source root:
+  `xcrun clang++ -std=c++17 -fobjc-arc -framework Metal -framework Foundation scripts/validation/emissive_pack_test.mm -o build/emissive_pack_test`
+  then `./build/emissive_pack_test`.
+- `scripts/compare_dumps.py --decode-ios-emissive` decodes the raw
+  `RT_Dump_GBuffer_Emissive.rgba` sidecar written on the `ios` target before
+  comparing it with a `macos` dump; final frame and deferred result compare
+  directly.
+
 Verified on the final tree (Release, Apple M5, 2026-12-29):
 
-- Native-shader audit: PASS (363 checks, 0 failed, 0 missing across all 75
+- Native-shader audit: PASS (363 checks, 0 failed, 0 missing across the native
   `.metal` files).
 - `--shaderFlow metal` (strict native, no translator): scenes 0–8, `--game-selftest`
   78 PASS, `--compute-selftest` PASS, `--fluid-selftest` PASS, scene 7
@@ -306,11 +413,18 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
 - `--shaderFlow auto` resolves every named shader/kernel to native; inline
   shaders and `--shaderFlow spirv` exercise the translator fallback.
 - `MTL_DEBUG_LAYER=1` runs are clean.
+- Target shaders: `macos` target output matches the shared-shader Metal path;
+  `--target ios` on the Mac selects the 32 B/px layout with packed emissive
+  COLOR4 (`targets/ios` shaders, `shaders=target`). On the iPhone 17e Simulator
+  scenes 0, 1 and 4 draw undistorted (scenes 1 and 4 under
+  `MTL_DEBUG_LAYER=1`).
 
 ## Adding or changing a shader
 
 1. Change the HLSL source (source of truth) and the `.metal` twin with the same
-   branch structure/defines.
+   branch structure/defines. A `targetShaders` stem (`FS_Mesh`, `FS_Quad`)
+   lives under `targets/<target>/` and includes the shared body from
+   `include/`.
 2. Compile-check the twin by running a scene that uses the affected shader
    with `--api metal --shaderFlow metal` (see the commands in
    [macOS build and run](../platform/macos.md)); a missing or invalid `.metal`
@@ -336,6 +450,7 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
 - Shaders created from inline source strings (unnamed shaders, e.g. some test
   fixtures) keep using the translator; they have no `.metal` file.
 - The iOS app bundle (`T850/bin/iOS/<Config>/DayScene.app`) copies
-  `Assets/Shaders/` (the 75 `.metal` files plus the HLSL/GLSL/WGSL twins) and
-  the other asset folders into the bundle; `T850_METAL_NATIVE_ONLY` is forced
-  on for iOS. See [iOS build and run](../platform/ios.md).
+  `Assets/Shaders/` (the 73 shared `.metal` files, the four target files under
+  `targets/`, `include/`, and the HLSL/GLSL/WGSL twins) and the other asset
+  folders into the bundle; `T850_METAL_NATIVE_ONLY` is forced on for iOS. See
+  [iOS build and run](../platform/ios.md).

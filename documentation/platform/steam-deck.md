@@ -154,6 +154,14 @@ The `<scene>` profile log names the applied profile and whether it came
 through the fallback, and warns when a scene file has profiles but none
 applies.
 
+### Current Linux / Steam Deck verification
+
+The cross-platform Metal work (pipeline targets, named GBuffer layouts,
+target shaders, sampler-register binding) leaves the Linux/Steam Deck Vulkan
+path unchanged. The same source built and run on Linux (Steam Deck, Vulkan)
+produces scene 0–7 dumps that are bit-identical to earlier Deck runs, fixes
+the Quake start position, and passes `--game-selftest` (78 PASS).
+
 ## Windows-to-Deck Orchestrator
 
 `LaunchSteamDeckSolution.bat` prepares a Windows host and a remote Deck over SSH.

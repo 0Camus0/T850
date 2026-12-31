@@ -218,8 +218,8 @@ Supported depth format strings:
 
 ### Named colour layouts
 
-B1 adds the optional `layout` field to `RTDesc`. A layout is a target-defined
-named set of colour formats, defined alongside the pipeline target table
+The optional `layout` field on `RTDesc` names a target-defined colour layout:
+a named set of colour formats defined alongside the pipeline target table
 (`macos`, `ios`, and the existing `pc/*`/`android/*` targets) rather than as
 separate user-editable JSON. The only named layout used today is `"gbuffer"`,
 and the nine scene render graphs use it for their GBuffer target:
@@ -235,12 +235,24 @@ and the nine scene render graphs use it for their GBuffer target:
   (`RGBA8, RGBA16F, RGBA8, RGBA8, RGBA16F, RGBA8, RGBA8`); `ios` resolves it
   to 7 attachments / 32 bytes per pixel (only COLOR4 differs, `RGBA8` packed
   emissive instead of `RGBA16F`).
+- A render target with `layout` may omit `color_count` (it is resolved from
+  the layout). If it specifies `color_count` explicitly — including
+  `color_count: 1` — the value must equal the layout's colour-attachment
+  count; a non-empty authored `color_formats` must also match the resolved
+  formats. Either mismatch fails loading with a layout-mismatch diagnostic:
+  `[InvalidRenderTarget] target='<name>' feature='layout=<value>' layout
+  mismatch: authored color_count=<n> differs from resolved <m>` (or
+  `authored color_formats differ from resolved layout`).
 - `depth_format`, `size`, `linear_filter`, `generate_mips`, `storage`,
   `initialized` and `size_ref` stay explicit per target — all nine GBuffer
   entries keep `"depth_format": "F32"` and `"size": [0,0]`.
 - Explicit `color_format` / `color_formats` / `color_count` remain valid for
   any target and any scene without `layout`; `ForwardScene_RenderGraph.json`
   uses no layout and is unchanged.
+- Diagnostics for an unknown layout remain
+  `[InvalidRenderTarget] target='<name>' feature='layout=<value>'`; the
+  layout-mismatch cases above are reported the same way with `layout
+  mismatch: ...`.
 - The source descriptor stays exactly as parsed (it keeps
   `"layout": "gbuffer"` and no derived fields are written into it). Layout
   resolution works on a resolved copy, so `GetSourceDescriptor()` exposes the
@@ -248,11 +260,7 @@ and the nine scene render graphs use it for their GBuffer target:
   `color_count`/`color_formats`; validation, resource-lifetime checks,
   `CreateRenderTargets` and compute storage-format checks all see the
   resolved copy.
-- Diagnostics: an unknown layout fails with
-  `[InvalidRenderTarget] target='<name>' feature='layout=<value>'`; a
-  non-empty authored `color_formats` (or non-default `color_count`) that
-  differs from the resolved layout is a layout mismatch error. A Metal
-  render-target creation whose summed colour bytes exceed the active
+- A Metal render-target creation whose summed colour bytes exceed the active
   target's budget also fails with
   `limit=maxColorBytesPerPixel needed=<sum> available=<target limit>`.
 
@@ -423,7 +431,7 @@ Graphs without a `compute_buffers` key load exactly as before, so this is additi
 |---|---|---|
 | Vulkan | Verified | Graph logged `Compute buffer '<name>': N elements x M bytes`; compute pass resolved the `buffer_read`/`buffer_write` bindings on the live driver. |
 | D3D11 | Verified through DXVK-D3D11 (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, `FluidParticles` non-empty and identical to D3D12/Vulkan. PBF buffers are now `float4`/`SolidBox`, matching the D3D11 view strides. Native Windows driver run still pending. |
-| D3D12 | Verified through vkd3d-proton (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, non-empty `FluidParticles` RT, root cost 10/64 after the B2 root-CBV fallback. Native Windows driver run still pending. |
+| D3D12 | Verified through vkd3d-proton (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, non-empty `FluidParticles` RT, root cost 10/64 after the root-CBV fallback. Native Windows driver run still pending. |
 | OpenGL | **Not validated on-device** | As D3D11 (`GLCompute.cpp`). GL also needs the `.glsl` twin of any new kernel. |
 | WebGPU | **Not validated on-device** | Graph path is backend-agnostic; WebGPU buffer limits (size, binding count) are unexercised. |
 

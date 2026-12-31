@@ -1,11 +1,12 @@
 # Native Metal Backend (macOS) — Plan
 
 Status: implemented 2026-12-29 (phases 0–4 and the parity/benchmark/doc part of
-phase 5); B1 targets/samplers/border landed next (see B1 targets, samplers
-and border below), with B2 `ios` packing and B3 Simulator scenes still to
-follow. Native Metal is the macOS default (`--api metal`); `--api vulkan`
-keeps the MoltenVK fallback. See "Implementation status" below and the
-verification record in [macOS build and run](../platform/macos.md).
+phase 5); pipeline targets, target shaders, the 32-byte `ios` GBuffer packing
+and Simulator scenes are in place (see pipeline targets below), with physical
+device and full scene coverage still to follow. Native Metal is the macOS
+default (`--api metal`); `--api vulkan` keeps the MoltenVK fallback. See
+"Implementation status" below and the verification record in
+[macOS build and run](../platform/macos.md).
 
 ## Implementation status (2026-12-29)
 
@@ -71,12 +72,15 @@ Remaining phase 5–6 work: overlapping 2–3 frames in flight (the MoltenVK
 fallback overlaps 3 and measures 5.9–8.2 ms in the same benchmark),
 precompiled MSL / `MTLBinaryArchive` persistence, Metal GPU timestamps for
 `--profileGpu`, `--benchmarkMatrix` Metal runs, interactive T8ditor hosted
-viewports, and running the iOS bundle on a physical device (Simulator
-build/launch verification has landed: [iOS build and run](../platform/ios.md)).
+viewports, full scene 0–8 Simulator coverage, running the iOS bundle on a
+physical device (Simulator scenes 0, 1 and 4 are verified:
+[iOS build and run](../platform/ios.md)), and re-verifying native WebGPU
+(it was not rebuilt/run for this work; its framework path is untouched).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
-hand-written native MSL twin under `Assets/Shaders/*.metal` (75 files: 16
-graphics + 59 compute). `--shaderFlow auto` (default) compiles the native MSL
+hand-written native MSL twin under `Assets/Shaders/*.metal` (73 shared
+top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files under
+`targets/{macos,ios}/`: 16 graphics families + 59 compute). `--shaderFlow auto` (default) compiles the native MSL
 directly and falls back per shader to the HLSL → SPIR-V → MSL translator;
 `--shaderFlow metal` is strict native and `--shaderFlow spirv` is strict
 translation. Strict-metal gates: scenes 0–8, all self-tests, scene 7 backyard
@@ -101,54 +105,77 @@ base path to the bundle (`SDL_GetBasePath`) and cache path to
 cross-compile, link, stage and ad-hoc sign on 2026-12-30 (no Vulkan/glslang/
 SPIRV-Cross symbols; `vtool` platform IOS / IOSSIMULATOR, minos 17.0); the
 macOS native-only build passes `--game-selftest` (78), compute/fluid self-tests
-and strict-metal scenes 1/7/8. Launch on a device/simulator was not possible on
-this host (no CoreSimulator runtime). Details: [iOS build and run](../platform/ios.md).
+and strict-metal scenes 1/7/8. A physical device has not been run; the
+iPhone 17e Simulator draws scenes 0, 1 and 4 undistorted (scenes 1 and 4 under
+`MTL_DEBUG_LAYER=1`). Details: [iOS build and run](../platform/ios.md).
 
-## B1 targets, samplers and border (2026-12-30 design)
+## Pipeline targets, target shaders and samplers (2026-12-30)
 
-B1 turns the single Apple layout into explicit pipeline targets (`macos`
+Pipeline targets turn the single Apple layout into explicit targets (`macos`
 default on Mac, `ios` default on iOS, selected with `--target` / JSON
 `"target"`), with named render-graph layouts resolving through the active
-target: `gbuffer` is 7 attachments / 36 B/px on `macos` and every
-non-Apple target, and 7 / 32 B/px on `ios` (COLOR4 `RGBA8` packed
-emissive). `macos` accepts any backend and all flows; `ios` is Metal-only
-with `auto`/`metal` (no `spirv`). Metal checks the target limits once at
-startup (tier 1, 7 attachments, 16 samplers / 31 textures / 31 buffers
-per stage, 16384 threadgroup, 64 MiB buffers, 36/32 B/px) and resolves
-the BC / float-cube / border policy once, logging it with the limits.
+target: `gbuffer` is 7 attachments / 36 B/px on `macos` and every non-Apple
+target, and 7 / 32 B/px on `ios` (COLOR4 `RGBA8` packed emissive). `macos`
+accepts any backend and all flows; `ios` is Metal-only with `auto`/`metal`
+(no `spirv`). Metal checks the target limits once at startup (tier 1, 7
+attachments, 16 samplers / 31 textures / 31 buffers per stage, 16384
+threadgroup, 64 MiB buffers, 36/32 B/px) and resolves the BC / float-cube /
+border policy once, logging it with the limits.
 
 Samplers follow HLSL's own assignment: native `smpN` is sampler register
-`sN`. `FS_Mesh` drops from 24 to 14 samplers (shared `smp0` for
-`tex16`–`tex23`, `smp7` for the lightmap), `FS_Quad` from 18 to 16,
-`FS_WireMesh`/`FS_EditorLine` from 2 to 1 — max 16/stage, inside the
-Apple2/Apple5 argument-buffer limit. Engine binding mirrors Windows:
-`Set(slot)` and `SetSampler(slot)` write HLSL sampler registers (text and
-lines keep their own sampler via `Set(0)`, no previous-draw inheritance);
-the translated path keeps paired-texture binding. Border colour uses
-opaque white only on Apple7+; Apple5/6 and the Simulator clamp depth
-borders to the edge (filtering unchanged), so `MTL_DEBUG_LAYER=1` is
-clean, with `T850_METAL_FORCE_BORDER_EDGE=1` forcing edge mode on the
-Mac. In B1 the `ios` layout is present but shared `FS_Mesh` still clips
-emissive above 1.0 — HDR packing is B2.
+`sN`. `FS_Mesh` has 14 samplers (shared `smp0` for `tex16`–`tex23`, `smp7`
+for the lightmap), `FS_Quad` 16, `FS_WireMesh`/`FS_EditorLine` 1 — max
+16/stage, inside the Apple2/Apple5 argument-buffer limit. Engine binding
+mirrors Windows: `Set(slot)` and `SetSampler(slot)` write HLSL sampler
+registers (text and lines keep their own sampler via `Set(0)`, no
+previous-draw inheritance); the translated path keeps paired-texture binding.
+Border colour uses opaque white only on Apple7+; Apple5/6 and the Simulator
+clamp depth borders to the edge (filtering unchanged), so `MTL_DEBUG_LAYER=1`
+is clean, with `T850_METAL_FORCE_BORDER_EDGE=1` forcing edge mode on the Mac.
 
-Rollout: **B1** targets/samplers/border/layout (shared `.metal` files);
-**B2** `ios` GBuffer packing with target-specific
-`Shaders/targets/{macos,ios}/FS_Mesh.metal` and `FS_Quad.metal` plus the
-shared includes and fast-math NaN handling; **B3** every scene 0–8 in the
-Simulator under `MTL_DEBUG_LAYER=1`. `ShaderProgramKey` carries the
-target id (0 for non-Metal backends) so `macos`/`ios` programs never
-collide, and permutation dumps gain an optional `"target"` field with no
-manifest version bump. Verified on the B1 build (Release, 2026-12-30):
-tools/native audit PASS, self-tests 78 PASS, scenes 0–8 clean under
-`MTL_DEBUG_LAYER=1`, GBuffer/ShadowMap dumps byte-identical to pre-B1
-(scene 7's random AO noise excepted) with other RTs within run-to-run
-`rand()` variation, `--shaderFlow spirv` scenes 1/6/7 translated counts
-unchanged, border override measured, and both iOS builds + Simulator
-scene 4 with `MTL_DEBUG_LAYER=1` verified; full scene 0–8 Simulator
-coverage is B3. Linux is covered by the Mac self-test and was not run
-on a Linux machine; WebGPU was not rebuilt/run for B1 (its framework
-path is untouched).
-until those dumps are compared.
+Target shaders: `FS_Mesh` and `FS_Quad` load from
+`Shaders/targets/<target>/{FS_Mesh,FS_Quad}.metal` (the target's
+`targetShaders`) and share bodies through `Shaders/include/*.inc`; a missing
+target shader is a hard error naming target, shader and exact path, and the
+startup log shows `shaders=target`. The `ios` target packs HDR emissive into
+`RGBA8` COLOR4 with a shared exponent (the `macos` target keeps `RGBA16F`
+unchanged); `FS_Quad` fetches the texel unfiltered and decodes it in the
+deferred passes, so emissive values above 1.0 are preserved and a cleared
+target decodes to zero. `ShaderProgramKey` carries the target id (0 for
+non-Metal backends) so `macos`/`ios` programs never collide, and permutation
+dumps gain an optional `"target"` field with no manifest version bump; the
+checked-in `Assets/Shaders/shader_permutations.json` is not regenerated.
+
+Verified (Release, 2026-12-30):
+
+- `check_shader_limits.py` (tracked manifest and batch/meta) and
+  `check_sampler_registers.py` PASS; native audit 363/0/0; the packing
+  helpers are covered by `scripts/validation/emissive_pack_test.mm`.
+- `--game-selftest --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7
+  self-tests PASS.
+- Scenes 0–8 with `--shaderFlow metal` under `MTL_DEBUG_LAYER=1` exit 0 with
+  0 `[ERROR]`. Scenes 0–6 and seeded scene 7 dumps are byte-identical to the
+  earlier native-Metal build (scene 7's random AO noise excepted), scene 8 is
+  within normal run-to-run variation, and other RTs stay within the run-to-run
+  `rand()` noise variation. Scenes 2 (Quake3Mock) and 4 (SceneTemplate) with
+  real scene files without `--sceneProfile` dump byte-identical to the forced
+  Windows-profile dumps (frame 30 and 300); scenes 1/6/7 with
+  `--shaderFlow spirv` keep their `source=translated` counts.
+- `T850_METAL_FORCE_BORDER_EDGE=1` logs `border=edge`; with the same AO noise
+  position its shadow delta is 13.10% of `ShadowAccum` pixels (max 41) and
+  4.00% of the backbuffer (max 6), with GBuffer and ShadowMap identical.
+- `--target ios` on the Mac renders the 32 B/px layout with packed emissive
+  COLOR4 (`targets/ios` shaders, `shaders=target`); `--api vulkan` with the
+  default `macos` target is unchanged.
+- Both iOS targets build from empty directories; on the iPhone 17e Simulator
+  scenes 0, 1 and 4 draw undistorted (scene 1 also under `MTL_DEBUG_LAYER=1`;
+  scene 4 with `HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`), and
+  `--target macos` fails the startup check with
+  `limit=maxColorBytesPerPixel needed=36 available=32`.
+- Same source built and run on Linux (Steam Deck, Vulkan): scenes 0–7 dumps
+  are bit-identical to earlier Deck runs, the Quake start position is fixed,
+  and `--game-selftest` reports 78 PASS. WebGPU was not rebuilt/run for this
+  work (its framework path is untouched).
 
 ## Purpose
 
@@ -205,7 +232,7 @@ now wired as a translator-free Metal target, see [iOS build and run](../platform
 |---|---|---|---|
 | Stay on MoltenVK only | everything | zero | Fallback; scene 8 stays broken until the shader naming is fixed |
 | **Native Metal backend, MSL generated from HLSL→SPIR-V at precompile time** | HLSL shaders, reflection, ComputeKernelRegistry, render graph | one backend (~`Framework/src/video/metal/`) + MSL translator step | **Recommended** |
-| Native Metal with hand-written MSL shaders | nothing | rewrite 75 shaders and every future shader twice | Later, per-shader only if profiling demands it |
+| Native Metal with hand-written MSL shaders | nothing | rewrite 77 shaders and every future shader twice | Later, per-shader only if profiling demands it |
 | Dawn/WebGPU on Metal (reuse WebGPU backend) | WebGPU backend | Dawn macOS package, T8ditor excluded (no WebGPU), WGSL path limits | Fallback option only |
 
 ## Architecture

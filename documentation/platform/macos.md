@@ -37,7 +37,7 @@ layout that also compiles the Metal backend), the SDL window manager and
 | `Framework/include/video/metal/MetalShaderTranslator.h`, `Framework/src/video/metal/MetalShaderTranslator.mm` | HLSL → SPIR-V (glslang HLSL frontend, same configuration as `VulkanShader.cpp`/`VulkanCompute.cpp`) → MSL (`spirv_cross::CompilerMSL`, MSL 3.0, `argument_buffers`, Tier2); type-name rename pass (`OpType*` `OpName` gets `_t`) so SPIRV-Cross's struct/member name reuse no longer produces invalid MSL; parses the emitted `spvDescriptorSetBuffer0` into `ArgMember` tables |
 | `Framework/include/video/metal/MetalCompute.h`, `Framework/src/video/metal/MetalCompute.mm` | compute pipelines, structured buffers, 2D/3D storage textures, dispatch, synchronous readback and async readback tickets |
 | `FrameworkImGui/src/ImGuiMetalBackend.mm` | `ImGuiRendererBackend` for Metal (SDL3 + `imgui_impl_metal`; `MTLTexture` as `ImTextureID`) |
-| `Assets/Shaders/*.metal` (75 files) | Hand-written native MSL twins of every engine shader (graphics + compute), compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
+| `Assets/Shaders/*.metal` and `targets/` (73 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
 
 Key conventions:
 
@@ -76,7 +76,7 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - T8ditor `--api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30`:
   exit 0, full editor UI over the Metal scene.
 - Native shader flow (`--shaderFlow`, 2026-12-29): native-shader audit
-  363 passed / 0 failed / 0 missing (all 75 `.metal` files vs the translator and
+  363 passed / 0 failed / 0 missing (all native `.metal` files vs the translator and
   `compute_kernels.json` across 286 recorded graphics permutations, base/extra
   mesh/quad families and every compute kernel). Strict `--shaderFlow metal`
   (100% native, 0 `source=translated`): scenes 0–8 rc 0 with 0 `[ERROR]`,
@@ -135,7 +135,7 @@ compiled into this native-only (T850_METAL_NATIVE_ONLY) build; use auto or
 metal` (for any `api`, including `--config config.json`, which requests
 `vulkan`).
 
-## Pipeline target (B1)
+## Pipeline targets
 
 The default target on macOS is **`macos`**, selected when no `--target` /
 JSON `"target"` is given. It keeps today's layout and behaviour:
@@ -148,9 +148,19 @@ JSON `"target"` is given. It keeps today's layout and behaviour:
   31 buffers/stage, 16384-byte threadgroup, 64 MiB buffer length) and logs
   the active target and resolved texture policy once, e.g.
   `texture policy bcDirect=1 floatCube=RGBA32F border=white` on an
-  Apple7+ Mac. `--target ios` on the Mac is also accepted and selects the
-  32-byte `ios` layout; in B1 the shared `FS_Mesh` still clips emissive
-  above 1.0 in COLOR4 until the B2 packing shaders land.
+  Apple7+ Mac.
+- Target shaders: `macos` and `ios` use
+  `Assets/Shaders/targets/<target>/{FS_Mesh,FS_Quad}.metal` (the target's
+  `targetShaders`), sharing bodies in `Assets/Shaders/include/*.inc`; the
+  startup log shows `shaders=target`, and a missing target shader is a hard
+  error naming target, shader and path. The `macos` target keeps COLOR4
+  `RGBA16F` and samples it as before, so its output is identical to the
+  shared-shader Metal path. `--target ios` on the Mac is also accepted and
+  selects the 32-byte `ios` layout with `targets/ios` shaders; its COLOR4
+  is `RGBA8` with packed HDR emissive (shared exponent), written by
+  `FS_Mesh` and decoded by `FS_Quad`'s deferred passes via unfiltered texel
+  fetch, so values above 1.0 are preserved and a cleared target decodes to
+  zero.
 - `--api vulkan` is unchanged with the default `macos` target: the target
   has no required backend, so the MoltenVK path uses the default layout
   exactly as before. `--target ios --api vulkan` / `--target ios
@@ -159,6 +169,11 @@ JSON `"target"` is given. It keeps today's layout and behaviour:
   families and the Simulator clamp depth borders to the edge (filtering
   unchanged). `T850_METAL_FORCE_BORDER_EDGE=1` forces edge mode on the
   Mac and the startup log reports `border=edge`.
+- On macOS, `g_config.width`/`height` keep their launch dimensions (a
+  resized non-16:9 window does not re-sync `g_config` from the drawable); only
+  iOS takes the viewport from the rotating drawable and exercises the
+  upright-phone (aspect < 1) horizontal-FOV camera path (see
+  [iOS build and run](ios.md#camera-rotation-and-viewport)).
 
 ### Scene-profile fallback on macOS
 
@@ -172,26 +187,31 @@ it came through the fallback; if a scene file has profiles but none
 applies, a warning is logged. `--sceneProfile` still forces a profile by
 name and bypasses the fallback.
 
-### B1 verification notes
+### Verification notes
 
-Verified on the B1 build (Release, 2026-12-30): `--game-selftest
+Verified on the Release build (2026-12-30): `--game-selftest
 --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7 self-tests
 PASS; `check_shader_limits.py` (tracked manifest and batch/meta) and
 `check_sampler_registers.py` PASS; native audit 363/0/0. Scenes 0–8 with
 `--shaderFlow metal` under `MTL_DEBUG_LAYER=1` (`--regressionFixedDt`)
-exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; GBuffer and
-ShadowMap dumps are byte-identical to the pre-B1 build (except scene 7's
-random AO noise), and other RTs stay within the run-to-run `rand()`
+exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; scenes 0–6
+and seeded scene 7 dumps are byte-identical to the earlier native-Metal
+build (except scene 7's random AO noise), scene 8 is within normal
+run-to-run variation, and other RTs stay within the run-to-run `rand()`
 noise variation (the same build produces two noise sequence positions on
-Mac). Scene 2 (Q3) and scene 4 Q3-jolt/Nexus without `--sceneProfile`
-match the pre-B1 `--sceneProfile` dumps (frame 30 and 300). Scene 1/6/7
-with `--shaderFlow spirv` exit 0 with `source=translated` counts
-unchanged. `T850_METAL_FORCE_BORDER_EDGE=1` logs `border=edge`; with the
-same AO noise position its shadow delta is 13.10% of `ShadowAccum`
-pixels (max 41) and 4.00% of the backbuffer (max 6), with GBuffer and
-ShadowMap identical. `--target ios` on the Mac renders with the 32 B/px
-layout (emissive clipped until B2); `--api vulkan` with the default
-`macos` target is unchanged.
+Mac). Scenes 2 (Quake3Mock) and 4 (SceneTemplate) with real scene files
+(`Scenes/Q3/q3dm6_mod_3.t8scene`, `Scenes/HeightmapExample.t8scene`)
+without `--sceneProfile` dump byte-identical to the forced Windows-profile
+dumps (frame 30 and 300). Scene 1/6/7 with `--shaderFlow spirv` exit 0 with
+`source=translated` counts unchanged. `T850_METAL_FORCE_BORDER_EDGE=1`
+logs `border=edge`; with the same AO noise position its shadow delta is
+13.10% of `ShadowAccum` pixels (max 41) and 4.00% of the backbuffer (max
+6), with GBuffer and ShadowMap identical. `--target ios` on the Mac renders
+with the 32 B/px layout and packed emissive COLOR4 (`targets/ios` shaders,
+`shaders=target`); `--api vulkan` with the default `macos` target is
+unchanged. The same source built and run on Linux (Steam Deck, Vulkan):
+scenes 0–7 dumps are bit-identical to earlier Deck runs, the Quake start
+position is fixed, and `--game-selftest` reports 78 PASS.
 
 ## Roots and prerequisites
 
@@ -343,7 +363,7 @@ macOS-specific environment variables and switches:
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
-| `--target NAME` | Pipeline target (`macos` default on Mac, `ios` also accepted). See Pipeline target (B1) above. |
+| `--target NAME` | Pipeline target (`macos` default on Mac, `ios` also accepted). See Pipeline targets above. |
 | `T850_METAL_FORCE_BORDER_EDGE=1` | Force clamp-to-edge depth borders on Apple7+ Macs (startup log reports `border=edge`). |
 | `T850_METAL_DISABLE_BC=1` | Test only: force DXT textures through CPU decompression to RGBA8 instead of direct BC1/BC2/BC3 upload. |
 | `T850_METAL_FORCE_HALF_CUBE=1` | Test only: force float cube maps to RGBA16F even on devices with 32-bit float filtering. |
@@ -380,6 +400,68 @@ macOS-specific environment variables and switches:
   7.06 ms before the change (see Known limitations).
 - T8ditor: loads `Scenes/DayScene.t8scene` on Metal (default) or Vulkan,
   renders the full editor UI, dumps 10 RTs at `--dump-frame 30`, and exits 0.
+
+## CI, packaged releases and local build scripts
+
+The GitHub Actions job `macos` (`.github/workflows/build.yml`, runner
+`xcode-27`, Xcode 27.3 pinned via
+`/Applications/Xcode_27.3.app/Contents/Developer` to match the verified iOS
+27.3 SDK and avoid runner default drift) builds DayScene and T8ditor in Release
+from the pinned vcpkg checkout with `T850/scripts/macos/BuildMacRelease.sh`,
+runs the gate `T850/scripts/macos/TestMacRelease.sh` (exit 0, exactly 78 `PASS`
+and 0 `FAIL`, plus `check_shader_limits.py` and `check_sampler_registers.py`),
+packages `T850-macOS-arm64-Release.zip` with
+`T850/scripts/macos/PackageMacRelease.sh`, verifies it with
+`T850/scripts/macos/VerifyMacRelease.sh`, and uploads artifact
+`T850-macOS-arm64-Release`. The same scripts run locally from a fresh clone
+with an empty `T850/Librerias/vcpkg` folder (the pinned gitlink revision is
+cloned and bootstrapped; default 3 parallel jobs, and `--jobs` above 3 is
+capped to 3 only when `GITHUB_ACTIONS` is set):
+
+```bash
+bash T850/scripts/macos/PrepareVcpkg.sh
+bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
+bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
+bash T850/scripts/macos/PackageMacRelease.sh --configuration Release \
+  --output T850/artifacts/macos/T850-macOS-arm64-Release.zip
+bash T850/scripts/macos/VerifyMacRelease.sh \
+  --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
+```
+
+The package targets **macOS 14.0** (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`,
+overlay triplet `VCPKG_OSX_DEPLOYMENT_TARGET=14.0`, verified with `vtool`:
+DayScene/T8ditor and bundled `libvulkan.1.4.341.dylib` have `minos 14.0`;
+bundled MoltenVK 1.4.2 has `minos 12.0`; MoltenVK always comes from the pinned
+release archive and both the archive and `libMoltenVK.dylib` are verified by
+SHA-256, so local and CI packages ship the same dylib).
+`T850-macOS-arm64-Release.zip` extracts to `T850-macOS-arm64-Release/`
+containing `DayScene`, `T8ditor`, `lib/libvulkan.1.4.341.dylib`,
+`lib/libMoltenVK.dylib`, `lib/MoltenVK_icd.json`, `T850.sh`, `T850.command`,
+`config.json`, `DownloadCloudAssets.py`, `.assets-version`, `LICENSE`,
+`licenses/vulkan-loader.txt`, `licenses/moltenvk.txt`, tracked
+`Assets/{Shaders,Models,Fonts,Textures,Scenes,Layouts}` and
+`Assets/model-cloud-manifest.json`. All binaries and dylibs are ad-hoc signed
+(`codesign --force --deep --sign -`); non-system dependencies use
+`@rpath`/`@loader_path`, DayScene/T8ditor carry `LC_RPATH=@executable_path/lib`,
+and no `/Users`, `/opt/homebrew` or build/vcpkg paths remain in Mach-O strings.
+Heavy models/textures are not in the zip. `T850.sh` copies tracked assets and
+`config.json` into the writable data directory
+(`~/Library/Application Support/T850/DayScene`, or `--data-dir` /
+`T850_MACOS_DATA_DIR`), runs `DownloadCloudAssets.py --root <data-dir>` and
+starts DayScene/T8ditor with that directory as cwd, so logs, dumps,
+`config.json`, shader/mesh caches and the cloud stamp never touch the package
+folder (the package was verified from a read-only extraction). Launcher
+options: `--editor`, `--data-dir DIR`, `--no-download` (offline),
+`--reset-config`; other arguments pass through (`--game-selftest`, `--scene`,
+`--sceneFile`, ...).
+
+The package is ad-hoc signed and not notarized, so macOS blocks its first
+start after a download from the internet. Allow it in **System Settings →
+Privacy & Security** with **Open Anyway**. A Developer ID Application
+certificate and notarization would remove this step. Do not disable
+Gatekeeper. Tagged releases publish `T850-macOS-arm64-Release.zip`; see
+[CI and release packaging](../development/ci.md) for runner pins, resource
+measurements, skip semantics and release validation.
 
 ## Stop conditions and failure classification
 
@@ -438,7 +520,8 @@ macOS-specific environment variables and switches:
   `--dump-frame`; interactive editing (mouse/gizmo/docking) has not been
   exercised unattended.
 - arm64 Apple Silicon only; x86_64 macOS is not configured. iOS is configured
-  as a translator-free Metal target (cross-compiled and bundle-verified; see
+  as a translator-free Metal target (cross-compiled, bundle-verified, and
+  Simulator scenes 0, 1 and 4 draw undistorted; see
   [iOS build and run](ios.md)).
 - MoltenVK fallback (`--api vulkan`): scene 8's PBF solver does not initialise
   (MoltenVK's Metal3 argument-buffer MSL names the block struct after its first

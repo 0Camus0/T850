@@ -435,6 +435,11 @@ namespace t850 {
     // name can take a wider dispatch.
     virtual uint32_t MaxComputeUAVs() const { return 8; }
     virtual uint32_t MaxComputeStorageBuffersPerStage() const { return 8; }
+    // WebGPU binds read-only storage buffers with dynamic offsets and limits how many
+    // can share one pipeline layout (webgpu::Limits::maxDynamicStorageBuffersPerPipelineLayout);
+    // WebGPU overrides this from the device. Other backends have no separate limit, so
+    // their per-stage storage-buffer limit above is the only restriction.
+    virtual uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const { return 0xFFFFFFFFu; }
     virtual const char* ApiTag() const { return "unknown"; }
     virtual const char* ProviderTag() const { return "native"; }
     virtual const char* UnderlyingBackendTag() const { return ApiTag(); }

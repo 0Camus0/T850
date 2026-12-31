@@ -313,6 +313,11 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
   // instead of the spec floor of 8. Never above the adapter's value:
   // Dawn errors when a required limit exceeds the adapter's.
   requiredLimits.maxStorageBuffersPerShaderStage = adapterLimits.maxStorageBuffersPerShaderStage;
+  // Read-only compute storage buffers get hasDynamicOffset, so a kernel with more
+  // than four of them (the sorted PBF solve/velocity kernels have five) also needs
+  // the adapter's dynamic-storage-buffer ceiling. Never above the adapter's value:
+  // Dawn errors when a required limit exceeds the adapter's.
+  requiredLimits.maxDynamicStorageBuffersPerPipelineLayout = adapterLimits.maxDynamicStorageBuffersPerPipelineLayout;
   deviceDesc.requiredLimits = &requiredLimits;
 #if T850_ENABLE_GPU_PROFILING && !defined(__EMSCRIPTEN__)
   const char* gpuProfilingToggles[] = {"allow_unsafe_apis"};
@@ -337,9 +342,12 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
 #endif
   T8_LOG_INFO("[WebGPU] color attachment limits: count=%u bytesPerSample=%u",
     requiredLimits.maxColorAttachments, requiredLimits.maxColorAttachmentBytesPerSample);
-  T8_LOG_INFO("[WebGPU] storage limits: maxStorageBufferBindingSize=%llu maxBufferSize=%llu",
+  T8_LOG_INFO("[WebGPU] storage limits: maxStorageBufferBindingSize=%llu maxBufferSize=%llu "
+    "maxStorageBuffersPerShaderStage=%u maxDynamicStorageBuffersPerPipelineLayout=%u",
     static_cast<unsigned long long>(requiredLimits.maxStorageBufferBindingSize),
-    static_cast<unsigned long long>(requiredLimits.maxBufferSize));
+    static_cast<unsigned long long>(requiredLimits.maxBufferSize),
+    requiredLimits.maxStorageBuffersPerShaderStage,
+    requiredLimits.maxDynamicStorageBuffersPerPipelineLayout);
   std::vector<wgpu::FeatureName> features;
   for (const auto optional : {wgpu::FeatureName::Float32Filterable, wgpu::FeatureName::TextureCompressionBC}) {
     if (adapter.HasFeature(optional)) features.push_back(optional);

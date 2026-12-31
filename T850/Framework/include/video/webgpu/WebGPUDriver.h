@@ -37,6 +37,7 @@ public:
   bool SupportsComputeTextures3D() const override;
   unsigned MaxRenderTargetColorAttachments() const override;
   uint32_t MaxComputeStorageBuffersPerStage() const override;
+  uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const override;
   int SurfaceColorFormat() const override;
   void InitDriver() override;
   std::unique_ptr<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override;

@@ -149,6 +149,40 @@ namespace {
 
   uint32_t DivUp(uint32_t a, uint32_t b) { return (a + b - 1) / b; }
 
+  struct KernelBindingCounts {
+    uint32_t uavs = 0;
+    uint32_t storageBuffers = 0;
+    // Read-only storage buffers; WebGPU binds them with dynamic offsets and counts them
+    // against maxDynamicStorageBuffersPerPipelineLayout.
+    uint32_t dynamicStorageBuffers = 0;
+  };
+
+  KernelBindingCounts CountKernelBindings(const ComputeKernelDefinition& kernel) {
+    KernelBindingCounts counts;
+    for (const ComputeBindingLayoutDesc& binding : kernel.bindings) {
+      if (binding.type == ComputeBindingType::ReadWriteBuffer) {
+        ++counts.uavs;
+        ++counts.storageBuffers;
+      } else if (binding.type == ComputeBindingType::ReadOnlyBuffer) {
+        ++counts.storageBuffers;
+        ++counts.dynamicStorageBuffers;
+      }
+    }
+    return counts;
+  }
+
+  bool KernelFitsLimits(const KernelBindingCounts& counts, const char* source,
+                        uint32_t maxUAVs, uint32_t maxStorage, uint32_t maxDynamicStorage) {
+    if (counts.uavs <= maxUAVs && counts.storageBuffers <= maxStorage &&
+        counts.dynamicStorageBuffers <= maxDynamicStorage)
+      return true;
+    T8_LOG_INFO("[PBF] Kernel '%s' exceeds driver compute limits: needs %u UAVs / "
+                "%u storage buffers / %u dynamic storage buffers (driver: %u / %u / %u)",
+                source, counts.uavs, counts.storageBuffers, counts.dynamicStorageBuffers,
+                maxUAVs, maxStorage, maxDynamicStorage);
+    return false;
+  }
+
 }  // namespace
 
 PbfFluid::PbfFluid() = default;
@@ -195,6 +229,13 @@ std::unique_ptr<ComputePipeline> PbfFluid::CreatePipeline(BaseDriver* driver, co
     T8_LOG_ERROR("[PBF] Kernel '%s' is not registered in compute_kernels.json", source);
     return {};
   }
+  // Gate on the manifest bindings before creating the pipeline: a device below the
+  // kernel's UAV / storage-buffer / dynamic-storage-buffer limits can then skip it
+  // without a pipeline-creation error.
+  if (!KernelFitsLimits(CountKernelBindings(*kernel), source, driver->MaxComputeUAVs(),
+                        driver->MaxComputeStorageBuffersPerStage(),
+                        driver->MaxComputeDynamicStorageBuffersPerPipelineLayout()))
+    return {};
   ComputePipelineDesc desc;
   desc.debugName = kernel->sourceName;
   desc.entryPoint = kernel->entryPoint;
@@ -264,47 +305,73 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
   // Sorted-by-cell path: all ten kernels, or the grid path stays. A missing
   // kernel is not fatal (the grid path is the same solver), but a partial
   // sorted set must not be used, so enable only when every pipeline exists
-  // and the driver's limits cover the widest sorted kernel.
+  // and the driver's limits cover the widest sorted kernel. Check the manifest
+  // bindings before creating any sorted pipeline: on a device whose dynamic
+  // storage-buffer limit is 4 (WebGPU default) the sorted solve/velocity
+  // kernels (five read-only buffers each) must not be attempted at all.
   {
     static const char* const kSortedSources[kSortedKernelCount] = {
       "CS_PbfSortClear.hlsl", "CS_PbfSortCount.hlsl", "CS_PbfSortSums.hlsl",
       "CS_PbfSortBlocks.hlsl", "CS_PbfSortCells.hlsl", "CS_PbfSortScatter.hlsl",
       "CS_PbfSortedDensity.hlsl", "CS_PbfSortedSolve.hlsl", "CS_PbfUnsort.hlsl",
       "CS_PbfSortedVelocity.hlsl"};
-    m_useSortedPipelines = true;
+    const uint32_t maxUAVs = driver->MaxComputeUAVs();
+    const uint32_t maxStorage = driver->MaxComputeStorageBuffersPerStage();
+    const uint32_t maxDynamicStorage = driver->MaxComputeDynamicStorageBuffersPerPipelineLayout();
+    bool limitsCover = true;
     for (uint32_t i = 0; i < kSortedKernelCount; ++i) {
-      m_sortedPipelines[i] = CreatePipeline(driver, kSortedSources[i]);
-      if (!m_sortedPipelines[i]) m_useSortedPipelines = false;
+      const ComputeKernelDefinition* kernel = FindComputeKernel(kSortedSources[i]);
+      if (!kernel) {
+        T8_LOG_INFO("[PBF] Sorted path disabled: %s is not registered in compute_kernels.json",
+                    kSortedSources[i]);
+        limitsCover = false;
+        break;
+      }
+      const KernelBindingCounts counts = CountKernelBindings(*kernel);
+      if (counts.uavs > maxUAVs || counts.storageBuffers > maxStorage ||
+          counts.dynamicStorageBuffers > maxDynamicStorage) {
+        T8_LOG_INFO("[PBF] Sorted path disabled: %s needs %u UAVs / %u storage buffers / "
+                    "%u dynamic storage buffers (driver: %u / %u / %u)",
+                    kSortedSources[i], counts.uavs, counts.storageBuffers,
+                    counts.dynamicStorageBuffers, maxUAVs, maxStorage, maxDynamicStorage);
+        limitsCover = false;
+      }
+    }
+    m_useSortedPipelines = limitsCover;
+    if (limitsCover) {
+      for (uint32_t i = 0; i < kSortedKernelCount; ++i) {
+        m_sortedPipelines[i] = CreatePipeline(driver, kSortedSources[i]);
+        if (!m_sortedPipelines[i]) m_useSortedPipelines = false;
+      }
     }
     if (m_useSortedPipelines) {
-      const uint32_t maxUAVs = driver->MaxComputeUAVs();
-      const uint32_t maxStorage = driver->MaxComputeStorageBuffersPerStage();
       for (uint32_t i = 0; i < kSortedKernelCount; ++i) {
         const ComputePipeline& pipeline = *m_sortedPipelines[i];
-        uint32_t uavs = 0, storage = 0;
+        uint32_t uavs = 0, storage = 0, dynamicStorage = 0;
         for (const ComputeBindingLayoutDesc& layout : pipeline.bindingLayout) {
-          if (layout.type == ComputeBindingType::ReadWriteBuffer) ++uavs;
-          if (layout.type == ComputeBindingType::ReadOnlyBuffer ||
-              layout.type == ComputeBindingType::ReadWriteBuffer) ++storage;
+          if (layout.type == ComputeBindingType::ReadWriteBuffer) { ++uavs; ++storage; }
+          if (layout.type == ComputeBindingType::ReadOnlyBuffer) { ++storage; ++dynamicStorage; }
         }
         const bool scanKernel = (i == kSortedSortSums || i == kSortedSortBlocks ||
                                  i == kSortedSortCells);
         const uint32_t expectedThreads = scanKernel ? 256u : 64u;
-        if (uavs > maxUAVs || storage > maxStorage ||
+        if (uavs > maxUAVs || storage > maxStorage || dynamicStorage > maxDynamicStorage ||
             pipeline.threadGroupSize[0] != expectedThreads ||
             pipeline.threadGroupSize[1] != 1u || pipeline.threadGroupSize[2] != 1u) {
-          T8_LOG_INFO("[PBF] Sorted path disabled: %s needs %u UAVs / %u storage buffers "
-                      "(driver: %u / %u) or threadgroup %ux%ux%u (expected %u)",
-                      kSortedSources[i], uavs, storage, maxUAVs, maxStorage,
-                      pipeline.threadGroupSize[0], pipeline.threadGroupSize[1],
+          T8_LOG_INFO("[PBF] Sorted path disabled: %s needs %u UAVs / %u storage buffers / "
+                      "%u dynamic storage buffers (driver: %u / %u / %u) or threadgroup "
+                      "%ux%ux%u (expected %u)",
+                      kSortedSources[i], uavs, storage, dynamicStorage, maxUAVs, maxStorage,
+                      maxDynamicStorage, pipeline.threadGroupSize[0], pipeline.threadGroupSize[1],
                       pipeline.threadGroupSize[2], expectedThreads);
           m_useSortedPipelines = false;
         }
       }
     }
     if (m_useSortedPipelines)
-      T8_LOG_INFO("[PBF] Sorted-by-cell path enabled (UAV limit %u, storage-buffer limit %u)",
-                  driver->MaxComputeUAVs(), driver->MaxComputeStorageBuffersPerStage());
+      T8_LOG_INFO("[PBF] Sorted-by-cell path enabled (UAV limit %u, storage-buffer limit %u, "
+                  "dynamic-storage-buffer limit %u)",
+                  maxUAVs, maxStorage, maxDynamicStorage);
     else
       T8_LOG_INFO("[PBF] Sorted-by-cell path unavailable; using the fixed-capacity grid path");
   }

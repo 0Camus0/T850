@@ -205,22 +205,37 @@ the manifest, not the HLSL `tN`/`uN` register). The sorted kernels keep
 dense `t0..` / `u0..` registers in HLSL.
 
 Binding limits are a capability check, not a platform name: the widest
-sorted kernel uses 3 UAVs and 7 storage buffers. `PbfFluid` counts
-`ReadWriteBuffer` / storage bindings from each pipeline's `bindingLayout`
-and enables the sorted path only when `driver->MaxComputeUAVs()` (D3D11:
-8, the feature-level 11.0 guarantee) and
-`MaxComputeStorageBuffersPerStage()` cover them, and the reflected
-threadgroup sizes match. Overrides: GL reports
-`GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, Vulkan reports the physical
-device's `maxPerStageDescriptorStorageBuffers`, WebGPU reports the
-device's `maxStorageBuffersPerShaderStage` (requested from the adapter at
-device creation, falling back to 8 only if the device does not answer);
-D3D12/Metal keep the self-imposed floor of 8 in `BaseDriver`. If a
-sorted dispatch fails before `CS_PbfUnsort`, that substep falls back to
-the grid path (`Predicted` untouched) and the sorted path is retried on
-the next substep; only a scratch-allocation failure also disables it,
-until the next `CreatePipelines` (a re-seed alone does not re-enable
-it). After the unsort there is no fallback.
+sorted kernel uses 3 UAVs, 7 storage buffers and 5 read-only (dynamic)
+storage buffers. `PbfFluid` counts `ReadWriteBuffer` / `ReadOnlyBuffer`
+bindings from the manifest before creating any sorted pipeline, and
+enables the sorted path only when `driver->MaxComputeUAVs()` (D3D11: 8,
+the feature-level 11.0 guarantee), `MaxComputeStorageBuffersPerStage()`
+and `MaxComputeDynamicStorageBuffersPerPipelineLayout()` cover every
+sorted kernel, and the reflected binding layout and threadgroup sizes
+match. Overrides: GL reports `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`,
+Vulkan reports the physical device's
+`maxPerStageDescriptorStorageBuffers`, WebGPU reports the device's
+`maxStorageBuffersPerShaderStage` and
+`maxDynamicStorageBuffersPerPipelineLayout` (both requested from the
+adapter at device creation, falling back to 8 and 4 only if the device
+does not answer; WebGPU binds read-only storage buffers with dynamic
+offsets, so `maxStorageBuffersPerShaderStage` alone is not enough for
+`CS_PbfSortedSolve`/`CS_PbfSortedVelocity`); D3D12/Metal keep the
+self-imposed floor of 8 in `BaseDriver` and the default unlimited
+dynamic-storage-buffer limit. On a device with only 4 dynamic storage
+buffers the sorted path is off before a pipeline is created. If a sorted
+dispatch fails before `CS_PbfUnsort`, that substep falls back to the grid path
+(`Predicted` untouched) and the sorted path is retried on the next
+substep; only a scratch-allocation failure also disables it, until the
+next `CreatePipelines` (a re-seed alone does not re-enable it). After the
+unsort there is no fallback.
+
+**HLSL rule: no buffer or texture as a function parameter.** Pass
+indices/values, not `StructuredBuffer<...>`, `RWStructuredBuffer<...>`,
+`Buffer<...>` or `Texture*` parameters: read the global binding instead.
+glslang without optimisation produces invalid SPIR-V for a buffer
+parameter (VUID-VkShaderModuleCreateInfo-pCode-08737); `CS_PbfSortedSolve`
+`Collide` was the only kernel that did this.
 
 Package 02's GL twins were hand-written next to the HLSL (no
 `glslangValidator` binary in the tree) with the `hlsl-sha256` stamped in

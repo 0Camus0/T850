@@ -1450,6 +1450,17 @@ uint32_t WebGPUDriver::MaxComputeStorageBuffersPerStage() const {
     return limits.maxStorageBuffersPerShaderStage;
   return 8;
 }
+uint32_t WebGPUDriver::MaxComputeDynamicStorageBuffersPerPipelineLayout() const {
+  // Read-only storage buffers are bound with dynamic offsets (see the compute layout
+  // below), so the sorted kernels' five read-only buffers need five dynamic storage
+  // slots in one pipeline layout. The adapter's value is requested at device creation;
+  // only a missing/unanswered device falls back to the WebGPU default of 4.
+  wgpu::Limits limits{};
+  if (m_state->context.device && m_state->context.device.GetLimits(&limits) == wgpu::Status::Success &&
+      limits.maxDynamicStorageBuffersPerPipelineLayout > 0u)
+    return limits.maxDynamicStorageBuffersPerPipelineLayout;
+  return 4;
+}
 WGPUTextureFormat WebGPUDriver::SurfaceFormat() const { return static_cast<WGPUTextureFormat>(m_state->context.configuration.format); }
 int WebGPUDriver::SurfaceColorFormat() const {
   switch (m_state->context.configuration.format) {

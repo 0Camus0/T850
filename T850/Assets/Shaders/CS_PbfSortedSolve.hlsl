@@ -134,7 +134,7 @@ float3 BoundaryGradientBox(float3 p, float3 lo, float3 hi)
     if (d <= 1e-5f || d >= SmoothingRadius) return float3(0.0f, 0.0f, 0.0f);
     return BoundaryGradient(d, dv / d);
 }
-float3 Collide(float3 p, float3 prev, StructuredBuffer<SolidBox> boxes)
+float3 Collide(float3 p, float3 prev)
 {
     const float m = ParticleRadius * 0.5f;
     const bool insideFootprint = p.x > BasinMinX - m && p.x < BasinMaxX + m &&
@@ -150,7 +150,7 @@ float3 Collide(float3 p, float3 prev, StructuredBuffer<SolidBox> boxes)
     }
     [loop]
     for (uint b = 0u; b < BoxCount; ++b) {
-        const float3 lo = boxes[b].lo.xyz, hi = boxes[b].hi.xyz;
+        const float3 lo = SolidBoxes[b].lo.xyz, hi = SolidBoxes[b].hi.xyz;
         if (p.x <= lo.x || p.x >= hi.x || p.y <= lo.y || p.y >= hi.y || p.z <= lo.z || p.z >= hi.z) continue;
         int axis = -1; float push = 0.0f, sign = 0.0f;
         if (prev.x <= lo.x)      { axis = 0; sign = -1.0f; push = p.x - lo.x; }
@@ -215,5 +215,5 @@ void CS(uint3 id : SV_DispatchThreadID)
     dp *= (1.0f / RestDensity);
     const float maxStep = ParticleRadius * 0.1f, l = length(dp);
     if (l > maxStep) dp *= maxStep / l;
-    SortedPositionsOut[i] = float4(Collide(pi + dp, pi, SolidBoxes), 1.0f);
+    SortedPositionsOut[i] = float4(Collide(pi + dp, pi), 1.0f);
 }

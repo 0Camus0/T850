@@ -56,11 +56,16 @@ flowchart LR
   device's `maxPerStageDescriptorStorageBuffers` (spec minimum 4), and
   WebGPU reports the device's `maxStorageBuffersPerShaderStage` (the
   adapter value is requested at device creation, falling back to 8 only
-  if the device does not answer). Kernel sets with a wide binding set (the
-  sorted PBF path: at most 3 UAVs and 7 storage buffers) are enabled only
-  when these limits cover the binding counts, so a device that cannot
-  take the wide dispatch keeps the fixed-capacity grid path instead of a
-  partially bound dispatch.
+  if the device does not answer). `MaxComputeDynamicStorageBuffersPerPipelineLayout()`
+  defaults to unlimited (`0xFFFFFFFF`) in `BaseDriver`; WebGPU reports the
+  device's `maxDynamicStorageBuffersPerPipelineLayout` (the adapter value
+  is requested at device creation, falling back to 4 only if the device
+  does not answer) because WebGPU binds read-only storage buffers with
+  dynamic offsets. Kernel sets with a wide binding set (the sorted PBF
+  path: at most 3 UAVs, 7 storage buffers and 5 read-only dynamic storage
+  buffers) are enabled only when these limits cover the binding counts, so
+  a device that cannot take the wide dispatch keeps the fixed-capacity
+  grid path instead of a partially bound dispatch.
 
 The base implementations fail explicitly. This keeps unsupported backends safe and makes
 capability selection a render-graph concern instead of a scene-side API switch.
@@ -423,11 +428,16 @@ dispatch, and readback so validation or device-loss failures surface through the
 WebGPU diagnostics.
 
 **Device limits follow the adapter (`a9a8d6d`).** The device requests the adapter's
-`maxStorageBufferBindingSize` and `maxBufferSize`, logged as
-`[WebGPU] storage limits: ...`. The WebGPU defaults (128 MiB and 256 MiB) are too small for
-full-screen per-pixel buffers at 4K: the particle solver's window buffer is 20 B per pixel,
-165,888,000 B at 3840x2160, and every bind group that carried it was rejected at 4K while
-the 1080p cells passed. Never request more than the adapter reports; Dawn errors otherwise.
+`maxStorageBufferBindingSize`, `maxBufferSize`, `maxStorageBuffersPerShaderStage` and
+`maxDynamicStorageBuffersPerPipelineLayout`, logged as `[WebGPU] storage limits: ...`.
+The WebGPU defaults (128 MiB and 256 MiB) are too small for full-screen per-pixel buffers
+at 4K: the particle solver's window buffer is 20 B per pixel, 165,888,000 B at 3840x2160,
+and every bind group that carried it was rejected at 4K while the 1080p cells passed.
+Read-only compute storage buffers are bound with dynamic offsets (`hasDynamicOffset`), so a
+kernel with more than four of them (the sorted PBF solve and velocity kernels use five)
+needs the adapter's `maxDynamicStorageBuffersPerPipelineLayout`; the default of 4 would
+reject the pipeline layout. Never request more than the adapter reports; Dawn errors
+otherwise.
 
 ## OpenGL behavior
 
@@ -586,10 +596,14 @@ and neighbour scans walk cells in fixed `z/y` order, so per-particle sums
 do not depend on thread finish order (only the in-cell slot order from the
 atomic, exactly as in `BuildGrid`). The sorted path is enabled in
 `PbfFluid::CreatePipelines` only when all ten pipelines exist and the
-driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` limits
-cover the widest kernel; if a sorted dispatch (or the scratch allocation)
-fails before the unsort, the grid path runs that substep from the
-untouched `Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
+driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
+`MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits cover every
+sorted kernel; the limits are checked against the manifest bindings
+before any sorted pipeline is created, so a device with only 4 dynamic
+storage buffers (WebGPU's default) skips the sorted path without a failed
+pipeline layout. If a sorted dispatch (or the scratch allocation) fails
+before the unsort, the grid path runs that substep from the untouched
+`Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
 declare their `threadgroup` storage inside the kernel body: the Metal
 encoder binds only argument buffers and never calls `setThreadgroupMemory`,
 so a `[[threadgroup(0)]]` parameter fails the debug layer. HLSL/GL scan

@@ -1,5 +1,6 @@
 #include <pch.h>
 #include <debug/GpuTimestampProfiler.h>
+#include <utils/Log.h>
 #include <video/BaseDriver.h>
 
 #include <algorithm>
@@ -189,47 +190,6 @@ std::size_t GpuTimestampBatchRing::PendingCount() const {
 }
 
 namespace {
-
-struct GpuTimestampRegionRange {
-  std::string name;
-  uint32_t beginQuery = 0;
-  uint32_t endQuery = 0;
-};
-
-struct GpuTimestampQueryLayout {
-  void BeginFrame() {
-    regions.clear();
-    activeRegion.reset();
-    frameEndQuery = 0;
-    queryCount = 1;
-  }
-
-  std::optional<uint32_t> BeginRegion(std::string_view name) {
-    if (activeRegion || queryCount + 2 > kGpuTimestampQueriesPerBatch) return std::nullopt;
-    regions.push_back({std::string(name), queryCount++, 0});
-    activeRegion = regions.size() - 1;
-    return regions.back().beginQuery;
-  }
-
-  std::optional<uint32_t> EndRegion() {
-    if (!activeRegion || queryCount >= kGpuTimestampQueriesPerBatch) return std::nullopt;
-    GpuTimestampRegionRange& region = regions[*activeRegion];
-    region.endQuery = queryCount++;
-    activeRegion.reset();
-    return region.endQuery;
-  }
-
-  std::optional<uint32_t> EndFrame() {
-    if (activeRegion || queryCount >= kGpuTimestampQueriesPerBatch) return std::nullopt;
-    frameEndQuery = queryCount++;
-    return frameEndQuery;
-  }
-
-  uint32_t queryCount = 0;
-  uint32_t frameEndQuery = 0;
-  std::optional<std::size_t> activeRegion;
-  std::vector<GpuTimestampRegionRange> regions;
-};
 
 template <typename ConvertDelta>
 bool AppendTimestampSamples(const GpuTimestampBatch& batch,
@@ -713,6 +673,10 @@ std::unique_ptr<GpuTimestampBackend> CreateGpuTimestampBackend(BaseDriver* drive
   if (driver && driver->m_currentAPI == GraphicsApi::WEBGPU)
     return std::make_unique<WebGpuTimestampBackend>();
 #endif
+#if T850_ENABLE_GPU_PROFILING && (defined(OS_MAC) || defined(OS_IOS) || defined(__APPLE__))
+  if (driver && driver->m_currentAPI == GraphicsApi::METAL)
+    return CreateMetalGpuTimestampBackend(driver);
+#endif
   (void)driver;
   return {};
 }
@@ -738,9 +702,19 @@ bool GpuTimestampProfiler::Init(BaseDriver* driver, uint64_t targetFrames,
   m_nextFrame = 0;
   m_submittedFrames = 0;
   m_frameActive = false;
-  m_regionActive = false;
+  m_regionDepth = 0;
   m_captureRegions = captureRegions;
   m_finished = false;
+  if (const char* source = m_backend->TimestampSource(); source && *source)
+    T8_LOG_INFO("[GpuTimestamp] armed api=%s backend=%s timestampSource=%s frames=%llu granularity=%s",
+                driver->ApiTag(), m_backend->Name(), source,
+                static_cast<unsigned long long>(targetFrames),
+                captureRegions ? "render-graph" : "whole-frame");
+  else
+    T8_LOG_INFO("[GpuTimestamp] armed api=%s backend=%s frames=%llu granularity=%s",
+                driver->ApiTag(), m_backend->Name(),
+                static_cast<unsigned long long>(targetFrames),
+                captureRegions ? "render-graph" : "whole-frame");
   return true;
 #endif
 }
@@ -751,21 +725,29 @@ void GpuTimestampProfiler::BeginFrame() {
 }
 
 bool GpuTimestampProfiler::BeginRegion(std::string_view name) {
-  if (!m_backend || !m_captureRegions || !m_frameActive || m_regionActive || name.empty())
+  if (!m_backend || !m_captureRegions || !m_frameActive || name.empty())
     return false;
-  m_regionActive = m_backend->BeginRegion(name);
-  return m_regionActive;
+  if (!m_backend->BeginRegion(name)) return false;
+  ++m_regionDepth;
+  return true;
+}
+
+bool GpuTimestampProfiler::BeginKernelRegion(std::string_view name) {
+  if (!m_backend || !m_frameActive || name.empty()) return false;
+  if (!m_backend->BeginRegion(name)) return false;
+  ++m_regionDepth;
+  return true;
 }
 
 void GpuTimestampProfiler::EndRegion() {
-  if (!m_backend || !m_regionActive) return;
+  if (!m_backend || m_regionDepth == 0) return;
   m_backend->EndRegion();
-  m_regionActive = false;
+  --m_regionDepth;
 }
 
 void GpuTimestampProfiler::EndFrame() {
   if (!m_backend || !m_frameActive) return;
-  EndRegion();
+  while (m_regionDepth > 0) EndRegion();
   m_backend->EndFrame();
 }
 
@@ -774,7 +756,7 @@ void GpuTimestampProfiler::OnSubmitted(uint64_t submissionToken) {
   m_backend->OnSubmitted(submissionToken);
   ++m_submittedFrames;
   m_frameActive = false;
-  m_regionActive = false;
+  m_regionDepth = 0;
 }
 
 void GpuTimestampProfiler::Poll() {
@@ -791,6 +773,15 @@ bool GpuTimestampProfiler::Finish() {
   m_driver->WaitForGPU();
   m_backend->Poll(m_nextFrame, m_samples);
   m_finished = WriteReport();
+  const auto& stats = m_backend->Stats();
+  const char* source = m_backend->TimestampSource();
+  T8_LOG_INFO("[GpuTimestamp] finished api=%s backend=%s timestampSource=%s framesValid=%llu framesFailed=%llu dropped=%llu samples=%zu",
+              m_driver->ApiTag(), m_backend->Name(),
+              source && *source ? source : "query",
+              static_cast<unsigned long long>(stats.completed),
+              static_cast<unsigned long long>(stats.failed),
+              static_cast<unsigned long long>(stats.dropped),
+              m_samples.size());
   return m_finished;
 }
 
@@ -806,8 +797,10 @@ bool GpuTimestampProfiler::WriteReport() const {
       << "{\n  \"schema\":1,\n  \"mode\":\"gpu-timestamps\",\n"
       << "  \"api\":\"" << EscapeGpuTimestampJson(m_driver->ApiTag()) << "\",\n"
       << "  \"provider\":\"" << EscapeGpuTimestampJson(m_driver->ProviderTag()) << "\",\n"
-      << "  \"backend\":\"" << EscapeGpuTimestampJson(m_driver->UnderlyingBackendTag()) << "\",\n"
-      << "  \"granularity\":\"" << (m_captureRegions ? "render-graph" : "whole-frame") << "\",\n"
+      << "  \"backend\":\"" << EscapeGpuTimestampJson(m_driver->UnderlyingBackendTag()) << "\",\n";
+  if (const char* source = m_backend->TimestampSource(); source && *source)
+    out << "  \"timestampSource\":\"" << EscapeGpuTimestampJson(source) << "\",\n";
+  out << "  \"granularity\":\"" << (m_captureRegions ? "render-graph" : "whole-frame") << "\",\n"
       << "  \"framesRequested\":" << m_targetFrames << ",\n"
       << "  \"framesSubmitted\":" << m_submittedFrames << ",\n"
       << "  \"framesValid\":" << stats.completed << ",\n"

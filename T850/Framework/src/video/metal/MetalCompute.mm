@@ -9,6 +9,9 @@
 #include <pch.h>
 #include <core/Config.h>
 #include <debug/RuntimeTelemetry.h>
+#if T850_ENABLE_GPU_PROFILING
+#include <debug/GpuTimestampProfiler.h>
+#endif
 #include <utils/Log.h>
 #include <utils/ResourceLocator.h>
 #include <utils/ShaderPermutationDump.h>
@@ -211,6 +214,23 @@ bool MetalComputePipeline::Create(MetalDriver* driver, const ComputePipelineDesc
   if (!driver || !driver->GetMTLDevice() || desc.source.empty() || desc.bindings.empty()) return false;
   owner = driver;
   m_debugName = desc.debugName;
+  {
+    std::string base = desc.debugName;
+    const size_t slash = base.find_last_of("/\\");
+    if (slash != std::string::npos) base = base.substr(slash + 1);
+    std::string suffix;
+    const size_t hash = base.find('#');
+    if (hash != std::string::npos) {
+      suffix = base.substr(hash);
+      base.resize(hash);
+    }
+    const size_t dot = base.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) base.resize(dot);
+    if (base.empty()) base = "compute";
+    if (suffix.empty() && !desc.permutationName.empty() && desc.permutationName != "base")
+      suffix = "#" + desc.permutationName;
+    m_profileName = "kernel:" + base + suffix;
+  }
 
   std::unordered_set<uint32_t> descriptorBindings;
   std::unordered_set<uint64_t> logicalBindings;
@@ -990,8 +1010,25 @@ bool MetalDriver::DispatchCompute(ComputePipeline& pipelineBase,
   }
 
   EndCurrentEncoder();
-  id<MTLComputeCommandEncoder> encoder = [cb computeCommandEncoder];
+#if T850_ENABLE_GPU_PROFILING
+  const bool profileKernel = g_gpuTimestampProfiler &&
+      g_gpuTimestampProfiler->BeginKernelRegion(pipeline->m_profileName);
+#endif
+  id<MTLComputeCommandEncoder> encoder = nil;
+#if T850_ENABLE_GPU_PROFILING
+  if (g_gpuTimestampProfiler) {
+    MTLComputePassDescriptor* computePass = [MTLComputePassDescriptor computePassDescriptor];
+    ConfigureMetalComputePassForTimestamps((__bridge void*)computePass);
+    encoder = [cb computeCommandEncoderWithDescriptor:computePass];
+  } else
+#endif
+  {
+    encoder = [cb computeCommandEncoder];
+  }
   if (!encoder) {
+#if T850_ENABLE_GPU_PROFILING
+    if (profileKernel) g_gpuTimestampProfiler->EndRegion();
+#endif
     T8_LOG_ERROR("[Metal][Compute] Could not create compute encoder for '%s'",
                  pipeline->m_debugName.c_str());
     return false;
@@ -1005,6 +1042,9 @@ bool MetalDriver::DispatchCompute(ComputePipeline& pipelineBase,
   [encoder dispatchThreadgroups:MTLSizeMake(groupCountX, groupCountY, groupCountZ)
           threadsPerThreadgroup:MTLSizeMake(threads[0], threads[1], threads[2])];
   [encoder endEncoding];
+#if T850_ENABLE_GPU_PROFILING
+  if (profileKernel) g_gpuTimestampProfiler->EndRegion();
+#endif
 
   state.frame.dispatches++;
 

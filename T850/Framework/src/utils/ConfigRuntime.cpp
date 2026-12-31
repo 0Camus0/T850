@@ -413,8 +413,8 @@ bool ValidateConfig(Config& cfg) {
 #else
     if (cfg.profileCpuOnly)
       throw std::invalid_argument("Choose GPU timestamp profiling or CPU-only profiling, not both");
-    if (cfg.api != "d3d12" && cfg.api != "vulkan" && cfg.api != "webgpu")
-      throw std::invalid_argument("GPU timestamp profiling supports only D3D12, Vulkan, and WebGPU");
+    if (cfg.api != "d3d12" && cfg.api != "vulkan" && cfg.api != "webgpu" && cfg.api != "metal")
+      throw std::invalid_argument("GPU timestamp profiling supports only D3D12, Vulkan, WebGPU, and Metal");
 #endif
   }
 

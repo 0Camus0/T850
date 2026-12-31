@@ -46,6 +46,7 @@ public:
   uint32_t m_encodedLength = 0;
   uint32_t m_setBufferIndex = 0; // [[buffer(n)]] of spvDescriptorSet0
   std::string m_debugName;
+  std::string m_profileName;     // stable GPU-timeline kernel region name
   // Parallel to bindingLayout: index i describes how bindingLayout[i] is encoded.
   std::vector<MetalArgBinding> m_argBindings;
 };

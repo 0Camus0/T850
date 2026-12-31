@@ -85,12 +85,62 @@ std::optional<uint64_t> ComputeGpuTimestampDelta(uint64_t begin, uint64_t end,
                                                   uint32_t validBits);
 std::string EscapeGpuTimestampJson(std::string_view value);
 
+struct GpuTimestampRegionRange {
+  std::string name;
+  uint32_t beginQuery = 0;
+  uint32_t endQuery = 0;
+};
+
+// Query index assignment shared by every backend. Query 0 is the frame start,
+// query 1 is the frame end; each region takes a pair of queries. Regions may
+// nest (a compute kernel dispatch inside a render-graph pass), so active
+// regions are tracked as a stack and ended in LIFO order.
+struct GpuTimestampQueryLayout {
+  void BeginFrame() {
+    regions.clear();
+    activeRegions.clear();
+    frameEndQuery = 1;
+    queryCount = 2;
+  }
+
+  std::optional<uint32_t> BeginRegion(std::string_view name) {
+    if (queryCount + 2 > maxQueries || regions.size() >= maxRegions)
+      return std::nullopt;
+    const uint32_t begin = queryCount++;
+    const uint32_t end = queryCount++;
+    regions.push_back({std::string(name), begin, end});
+    activeRegions.push_back(regions.size() - 1);
+    return begin;
+  }
+
+  std::optional<uint32_t> EndRegion() {
+    if (activeRegions.empty()) return std::nullopt;
+    const std::size_t region = activeRegions.back();
+    activeRegions.pop_back();
+    return regions[region].endQuery;
+  }
+
+  std::optional<uint32_t> EndFrame() {
+    if (!activeRegions.empty()) return std::nullopt;
+    return frameEndQuery;
+  }
+
+  uint32_t maxRegions = kGpuTimestampMaxRegions;
+  uint32_t maxQueries = kGpuTimestampQueriesPerBatch;
+  uint32_t queryCount = 0;
+  uint32_t frameEndQuery = 0;
+  std::vector<std::size_t> activeRegions;
+  std::vector<GpuTimestampRegionRange> regions;
+};
+
 class BaseDriver;
 
 class GpuTimestampBackend {
 public:
   virtual ~GpuTimestampBackend() = default;
   virtual const char* Name() const = 0;
+  // Optional backend-specific capture method reported in the JSON report.
+  virtual const char* TimestampSource() const { return nullptr; }
   virtual bool Init(BaseDriver* driver, std::size_t capacity) = 0;
   virtual bool BeginFrame(uint64_t frame) = 0;
   virtual bool BeginRegion(std::string_view name) = 0;
@@ -102,6 +152,9 @@ public:
 };
 
 std::unique_ptr<GpuTimestampBackend> CreateGpuTimestampBackend(BaseDriver* driver);
+#if T850_ENABLE_GPU_PROFILING && (defined(OS_MAC) || defined(OS_IOS) || defined(__APPLE__))
+std::unique_ptr<GpuTimestampBackend> CreateMetalGpuTimestampBackend(BaseDriver* driver);
+#endif
 
 class GpuTimestampProfiler {
 public:
@@ -109,6 +162,8 @@ public:
             std::size_t pendingCapacity = 8, bool captureRegions = false);
   void BeginFrame();
   bool BeginRegion(std::string_view name);
+  // Compute kernel regions are captured even in whole-frame granularity mode.
+  bool BeginKernelRegion(std::string_view name);
   void EndRegion();
   void EndFrame();
   void OnSubmitted(uint64_t submissionToken);
@@ -119,6 +174,7 @@ public:
   uint64_t TargetFrames() const { return m_targetFrames; }
   uint64_t SubmittedFrames() const { return m_submittedFrames; }
   const std::vector<GpuTimestampSample>& Samples() const { return m_samples; }
+  GpuTimestampBackend* Backend() const { return m_backend.get(); }
 
 private:
   bool WriteReport() const;
@@ -131,7 +187,7 @@ private:
   uint64_t m_nextFrame = 0;
   uint64_t m_submittedFrames = 0;
   bool m_frameActive = false;
-  bool m_regionActive = false;
+  std::size_t m_regionDepth = 0;
   bool m_captureRegions = false;
   bool m_finished = false;
 };

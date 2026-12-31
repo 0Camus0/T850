@@ -330,6 +330,11 @@ public:
   // per-frame rings (they reset only at BeginFrame).
   bool FlushCurrentFrameAndWait();
 
+  // GPU timestamp profiling hooks (no-ops unless --profileGpu is active). The compute
+  // hook is called from MetalCompute.mm before creating a compute command encoder.
+  void ConfigureMetalRenderPassForTimestamps(void* mtlRenderPassDescriptor);
+  void ConfigureMetalComputePassForTimestamps(void* mtlComputePassDescriptor);
+
   // Lazily begins the encoder for the current target (backbuffer Load pass or the
   // CurrentRT pass with Load) and returns the active id<MTLRenderCommandEncoder>.
   void* CurrentRenderEncoder();

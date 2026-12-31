@@ -308,6 +308,11 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
   // never more: Dawn errors when a required limit exceeds the adapter's.
   requiredLimits.maxStorageBufferBindingSize = adapterLimits.maxStorageBufferBindingSize;
   requiredLimits.maxBufferSize = adapterLimits.maxBufferSize;
+  // Request the adapter's per-stage storage-buffer count too, so
+  // MaxComputeStorageBuffersPerStage() reports the device's real limit
+  // instead of the spec floor of 8. Never above the adapter's value:
+  // Dawn errors when a required limit exceeds the adapter's.
+  requiredLimits.maxStorageBuffersPerShaderStage = adapterLimits.maxStorageBuffersPerShaderStage;
   deviceDesc.requiredLimits = &requiredLimits;
 #if T850_ENABLE_GPU_PROFILING && !defined(__EMSCRIPTEN__)
   const char* gpuProfilingToggles[] = {"allow_unsafe_apis"};

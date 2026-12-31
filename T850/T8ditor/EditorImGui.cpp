@@ -15,6 +15,9 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+// Tab colours use the post-1.90.9 names directly (TabActive -> TabSelected,
+// TabUnfocused -> TabDimmed, TabUnfocusedActive -> TabDimmedSelected): both
+// ImGui 1.92.7 and 1.93.1 declare the new names, so no shim/guard is needed.
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -289,9 +292,9 @@ static void ApplyArtistEditorStyle() {
     colors[ImGuiCol_ResizeGripActive] = accent;
     colors[ImGuiCol_Tab] = panel2;
     colors[ImGuiCol_TabHovered] = ImVec4(0.650f, 0.735f, 0.880f, 1.0f);
-    colors[ImGuiCol_TabActive] = ImVec4(0.710f, 0.775f, 0.890f, 1.0f);
-    colors[ImGuiCol_TabUnfocused] = ImVec4(0.880f, 0.900f, 0.935f, 1.0f);
-    colors[ImGuiCol_TabUnfocusedActive] = panel2;
+    colors[ImGuiCol_TabSelected] = ImVec4(0.710f, 0.775f, 0.890f, 1.0f);
+    colors[ImGuiCol_TabDimmed] = ImVec4(0.880f, 0.900f, 0.935f, 1.0f);
+    colors[ImGuiCol_TabDimmedSelected] = panel2;
     colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
     colors[ImGuiCol_DockingEmptyBg] = ImVec4(0.960f, 0.965f, 0.975f, 1.0f);
     colors[ImGuiCol_PlotHistogram] = ImVec4(0.870f, 0.480f, 0.120f, 1.0f);
@@ -339,7 +342,7 @@ static void ApplyArtistEditorStyle() {
     colors[ImGuiCol_SeparatorActive] = accent;
     colors[ImGuiCol_Tab] = panel2;
     colors[ImGuiCol_TabHovered] = panel3;
-    colors[ImGuiCol_TabActive] = ImVec4(0.155f, 0.175f, 0.220f, 1.0f);
+    colors[ImGuiCol_TabSelected] = ImVec4(0.155f, 0.175f, 0.220f, 1.0f);
     colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
     colors[ImGuiCol_TextSelectedBg] = ImVec4(0.980f, 0.700f, 0.180f, 0.30f);
     colors[ImGuiCol_NavHighlight] = accentHover;
@@ -392,9 +395,9 @@ static void ApplyArtistEditorStyle() {
   colors[ImGuiCol_ResizeGripActive] = accent;
   colors[ImGuiCol_Tab] = panel2;
   colors[ImGuiCol_TabHovered] = ImVec4(0.245f, 0.315f, 0.435f, 1.0f);
-  colors[ImGuiCol_TabActive] = ImVec4(0.200f, 0.270f, 0.380f, 1.0f);
-  colors[ImGuiCol_TabUnfocused] = ImVec4(0.080f, 0.090f, 0.112f, 1.0f);
-  colors[ImGuiCol_TabUnfocusedActive] = panel2;
+  colors[ImGuiCol_TabSelected] = ImVec4(0.200f, 0.270f, 0.380f, 1.0f);
+  colors[ImGuiCol_TabDimmed] = ImVec4(0.080f, 0.090f, 0.112f, 1.0f);
+  colors[ImGuiCol_TabDimmedSelected] = panel2;
   colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
   colors[ImGuiCol_DockingEmptyBg] = bg;
   colors[ImGuiCol_PlotHistogram] = warm;

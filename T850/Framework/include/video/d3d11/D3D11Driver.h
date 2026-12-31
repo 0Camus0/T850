@@ -44,6 +44,9 @@ namespace t850 {
       return format == BaseRT::FD16 || BaseDriver::SupportsRenderTargetDepthFormat(format);
     }
     bool SupportsComputeShaders() const override { return m_featureLevel >= D3D_FEATURE_LEVEL_11_0; }
+    // Feature level 11.0 guarantees only 8 compute UAV registers (32 needs
+    // 11.1), so the sorted PBF kernels are capped at 3 UAVs against this.
+    uint32_t MaxComputeUAVs() const override { return 8; }
     bool SupportsComputeTextures() const override { return m_supportsComputeTextures; }
     bool SupportsComputeTextures3D() const override { return m_supportsComputeTextures; }
     void	InitDriver();

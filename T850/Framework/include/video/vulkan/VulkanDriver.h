@@ -56,6 +56,9 @@ namespace t850 {
     const char* ApiTag() const override { return "vulkan"; }
     uint32_t FramesInFlight() const override { return kBackBufferCount; }
     bool SupportsComputeShaders() const override { return m_supportsComputeShaders; }
+    // Physical device's maxPerStageDescriptorStorageBuffers (spec minimum
+    // 4); queried lazily, BaseDriver floor until a device is selected.
+    uint32_t MaxComputeStorageBuffersPerStage() const override;
     bool SupportsComputeTextures() const override { return m_supportsComputeTextures; }
     bool SupportsComputeTextures3D() const override { return m_supportsComputeTextures; }
     int SurfaceColorFormat() const override {

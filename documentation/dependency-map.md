@@ -348,6 +348,31 @@ Key documents:
 - [Render graph](rendering/render-graph.md)
 - [Shader management](rendering/shader-management.md)
 
+## Sorted PBF (scene 8) dependency
+
+```mermaid
+flowchart LR
+  PbfFluid["PbfFluid::Step / StepSorted"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (25 PBF kernels)"]
+  Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl + CS_PbfUnsort.*"]
+  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage (D3D11 / GL / Vulkan / WebGPU overrides)"]
+  Limits --> Gate{"All 10 pipelines + UAV/storage limits + 64/256 threadgroups?"}
+  Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity)"]
+  Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity)"]
+  Sorted --> Scene8["Scene 8 (Backyard8)"]
+  Grid --> Scene8
+```
+
+Changing a sorted kernel's bindings, constants (36-DWORD `PbfConstants`),
+or threadgroup size (64 particle, 256 scan) touches the manifest, all
+three shader forms, `PbfFluid::CreatePipelines`/`StepSorted`, and the
+`t850-compute-kernel` skill; changing a driver limit touches the sorted
+enablement gate. Scene 8 affected docs/skills:
+[compute shader implementation](rendering/compute-shader-implementation.md),
+[native Metal shaders](rendering/metal-shaders.md),
+[t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md),
+[t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md),
+[t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md).
+
 ## Native Metal backend flow
 
 ```mermaid

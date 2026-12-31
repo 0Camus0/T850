@@ -136,7 +136,12 @@ namespace t850 {
       uint32_t uniformBufferAlignment = 256u;
       bool initialized = false;
     };
-    const ComputeLimits& ComputeLimitsCached();
+    const ComputeLimits& ComputeLimitsCached() const;
+    // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS (cached above); GLES 3.1's
+    // minimum is 4, so this is not floored at the BaseDriver default of 8.
+    uint32_t MaxComputeStorageBuffersPerStage() const override {
+      return ComputeLimitsCached().maxStorageBlocks;
+    }
 #endif
 	void SetCullFace(FaceCulling state) override;
 #ifdef T850_RENDER_TRACE
@@ -179,7 +184,7 @@ namespace t850 {
         bool m_computeTexturesSupported = false;
         GLuint m_inlineStorageBuffer = 0;
         uint32_t m_inlineStorageBytes = 0;
-        ComputeLimits m_computeLimits;
+        mutable ComputeLimits m_computeLimits;
         GLuint m_dispatchConstantsBuffer = 0;
         uint32_t m_dispatchConstantsCapacity = 0;
         uint32_t m_dispatchConstantsOffset = 0;

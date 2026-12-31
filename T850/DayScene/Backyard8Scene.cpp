@@ -680,6 +680,16 @@ void Backyard8Scene::OnDestoryScene() {
   BackyardScene::OnDestoryScene();
 }
 
+// Plain app quit goes through App::DestroyAssets -> m_actualScene->DestroyAssets,
+// not through OnDestoryScene (scene transitions only), so shut the particle
+// solver down here too, before the base class tears down the render
+// container. PbfFluid::Shutdown is idempotent, so a prior OnDestoryScene
+// shutdown is safe and no live PBF resource survives driver deletion.
+void Backyard8Scene::DestroyAssets() {
+  if (pFramework && pFramework->pVideoDriver) m_pbf.Shutdown(pFramework->pVideoDriver);
+  BackyardScene::DestroyAssets();
+}
+
 namespace {
 // Shared widget helpers for the three scene-8 panels. Keeping them in one place avoids
 // three copies of the SliderDesc/SelectorDesc boilerplate.

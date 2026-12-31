@@ -49,7 +49,9 @@ the render graph binds them by the names in `T850/DayScene/Backyard8FluidJson.h`
 (`BackyardWaterWhitewater`, `BackyardWaterDiffuse`, `BackyardWaterCaustics`, `BackyardWaterWetness`).
 
 ```
- PBF solver step (CS_PbfIntegrate / CS_PbfSolve / ... / CS_PbfCull, CS_PbfAnisotropy)
+ PBF solver step (CS_PbfIntegrate / CS_PbfSolve / ... / CS_PbfCull, CS_PbfAnisotropy;
+   sorted-by-cell variant: CS_PbfSort* / CS_PbfSorted* / CS_PbfUnsort when the
+   device limits allow it, fixed-capacity grid otherwise)
    │  positions, velocities, grid, column heights, anisotropy (spray flag)
    ▼
  CS_PbfFields mode 0 (dispatch "whitewater-dry")            [ComputeWhitewater step 1]

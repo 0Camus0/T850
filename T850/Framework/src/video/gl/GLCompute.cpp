@@ -311,7 +311,7 @@ std::unique_ptr<ComputeTexture3D> GLDriver::CreateComputeTexture3D(const Compute
   return volume->Create(desc, initialData) ? std::move(volume) : nullptr;
 }
 
-const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() {
+const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() const {
   if (!m_computeLimits.initialized) {
     for (GLuint axis = 0; axis < 3; ++axis) {
       GLint limit = 0;

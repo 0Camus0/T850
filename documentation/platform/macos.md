@@ -37,7 +37,7 @@ layout that also compiles the Metal backend), the SDL window manager and
 | `Framework/include/video/metal/MetalShaderTranslator.h`, `Framework/src/video/metal/MetalShaderTranslator.mm` | HLSL → SPIR-V (glslang HLSL frontend, same configuration as `VulkanShader.cpp`/`VulkanCompute.cpp`) → MSL (`spirv_cross::CompilerMSL`, MSL 3.0, `argument_buffers`, Tier2); type-name rename pass (`OpType*` `OpName` gets `_t`) so SPIRV-Cross's struct/member name reuse no longer produces invalid MSL; parses the emitted `spvDescriptorSetBuffer0` into `ArgMember` tables |
 | `Framework/include/video/metal/MetalCompute.h`, `Framework/src/video/metal/MetalCompute.mm` | compute pipelines, structured buffers, 2D/3D storage textures, dispatch, synchronous readback and async readback tickets |
 | `FrameworkImGui/src/ImGuiMetalBackend.mm` | `ImGuiRendererBackend` for Metal (SDL3 + `imgui_impl_metal`; `MTLTexture` as `ImTextureID`) |
-| `Assets/Shaders/*.metal` and `targets/` (73 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
+| `Assets/Shaders/*.metal` and `targets/` (83 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
 
 Key conventions:
 

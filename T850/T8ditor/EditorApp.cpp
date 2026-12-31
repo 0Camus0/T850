@@ -7015,6 +7015,17 @@ void EditorApp::LoadAssets() {}
 void EditorApp::DestroyAssets() {
   ClosePlayScene(false);
   CloseMeshEditor();
+  // Release both render graphs' compute pipelines/buffers while the driver
+  // is still alive: ~EditorApp runs after main() deletes the framework, so
+  // leaving g_renderGraph / m_meshEditorRenderGraph populated would let
+  // their destructors touch a dead driver.
+  if (pFramework && pFramework->pVideoDriver) {
+    g_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
+    if (m_meshEditorRenderGraphLoaded) {
+      m_meshEditorRenderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
+      m_meshEditorRenderGraphLoaded = false;
+    }
+  }
   DestroyEditorFrozenFrameTarget();
   DestroyMeshEditorViewportTarget();
   DestroyMeshEditorSceneResources();

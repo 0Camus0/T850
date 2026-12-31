@@ -2093,6 +2093,11 @@ void DayScene::DestroyAssets() {
   m_wireframeArrow.Destroy();
   PrimitiveMgr.DestroyPrimitives();
   ClearPrimitiveInstances();
+  // Release compute pipelines/buffers owned by the render graph while the
+  // driver is still alive; their destructors may touch the driver, so this
+  // must precede DestroyRTs() / driver deletion at quit.
+  if (pFramework && pFramework->pVideoDriver)
+    m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   if (pFramework && pFramework->pVideoDriver)
     pFramework->pVideoDriver->DestroyRTs();
   //pFramework->pVideoDriver->DestroyShaders();

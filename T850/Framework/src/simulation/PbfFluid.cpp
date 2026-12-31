@@ -152,7 +152,42 @@ namespace {
 }  // namespace
 
 PbfFluid::PbfFluid() = default;
-PbfFluid::~PbfFluid() = default;
+
+PbfFluid::~PbfFluid() {
+  // Last-resort owner guard: Shutdown() normally resets every tracked
+  // slot while the driver is still alive. If a caller skipped Shutdown,
+  // a tracked ComputePipeline/ComputeBuffer destructor may still touch
+  // the (deleted) driver, so release the storage instead of destroying
+  // through a dead driver and report how many were left.
+  uint32_t stillAlive = 0;
+  for (auto* slot : m_trackedPipelines) if (slot && *slot) ++stillAlive;
+  for (auto* slot : m_trackedBuffers) if (slot && *slot) ++stillAlive;
+  if (stillAlive > 0) {
+    T8_LOG_ERROR("[PBF] %u compute resource(s) still alive at destruction; releasing without driver access",
+                 stillAlive);
+    for (auto* slot : m_trackedPipelines) if (slot && *slot) slot->release();
+    for (auto* slot : m_trackedBuffers) if (slot && *slot) slot->release();
+  }
+}
+
+void PbfFluid::TrackPipeline(std::unique_ptr<ComputePipeline>* slot) {
+  if (slot && std::find(m_trackedPipelines.begin(), m_trackedPipelines.end(), slot) ==
+              m_trackedPipelines.end())
+    m_trackedPipelines.push_back(slot);
+}
+
+void PbfFluid::TrackBuffer(std::unique_ptr<ComputeBuffer>* slot) {
+  if (slot && std::find(m_trackedBuffers.begin(), m_trackedBuffers.end(), slot) ==
+              m_trackedBuffers.end())
+    m_trackedBuffers.push_back(slot);
+}
+
+void PbfFluid::ResetTrackedResources() {
+  for (auto* slot : m_trackedPipelines) if (slot) slot->reset();
+  for (auto* slot : m_trackedBuffers) if (slot) slot->reset();
+  m_trackedPipelines.clear();
+  m_trackedBuffers.clear();
+}
 
 std::unique_ptr<ComputePipeline> PbfFluid::CreatePipeline(BaseDriver* driver, const char* source) {
   const ComputeKernelDefinition* kernel = FindComputeKernel(source);
@@ -226,6 +261,53 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
   m_buildGrid = CreatePipeline(driver, "CS_PbfBuildGrid.hlsl");
   m_density = CreatePipeline(driver, "CS_PbfDensity.hlsl");
   m_solve = CreatePipeline(driver, "CS_PbfSolve.hlsl");
+  // Sorted-by-cell path: all ten kernels, or the grid path stays. A missing
+  // kernel is not fatal (the grid path is the same solver), but a partial
+  // sorted set must not be used, so enable only when every pipeline exists
+  // and the driver's limits cover the widest sorted kernel.
+  {
+    static const char* const kSortedSources[kSortedKernelCount] = {
+      "CS_PbfSortClear.hlsl", "CS_PbfSortCount.hlsl", "CS_PbfSortSums.hlsl",
+      "CS_PbfSortBlocks.hlsl", "CS_PbfSortCells.hlsl", "CS_PbfSortScatter.hlsl",
+      "CS_PbfSortedDensity.hlsl", "CS_PbfSortedSolve.hlsl", "CS_PbfUnsort.hlsl",
+      "CS_PbfSortedVelocity.hlsl"};
+    m_useSortedPipelines = true;
+    for (uint32_t i = 0; i < kSortedKernelCount; ++i) {
+      m_sortedPipelines[i] = CreatePipeline(driver, kSortedSources[i]);
+      if (!m_sortedPipelines[i]) m_useSortedPipelines = false;
+    }
+    if (m_useSortedPipelines) {
+      const uint32_t maxUAVs = driver->MaxComputeUAVs();
+      const uint32_t maxStorage = driver->MaxComputeStorageBuffersPerStage();
+      for (uint32_t i = 0; i < kSortedKernelCount; ++i) {
+        const ComputePipeline& pipeline = *m_sortedPipelines[i];
+        uint32_t uavs = 0, storage = 0;
+        for (const ComputeBindingLayoutDesc& layout : pipeline.bindingLayout) {
+          if (layout.type == ComputeBindingType::ReadWriteBuffer) ++uavs;
+          if (layout.type == ComputeBindingType::ReadOnlyBuffer ||
+              layout.type == ComputeBindingType::ReadWriteBuffer) ++storage;
+        }
+        const bool scanKernel = (i == kSortedSortSums || i == kSortedSortBlocks ||
+                                 i == kSortedSortCells);
+        const uint32_t expectedThreads = scanKernel ? 256u : 64u;
+        if (uavs > maxUAVs || storage > maxStorage ||
+            pipeline.threadGroupSize[0] != expectedThreads ||
+            pipeline.threadGroupSize[1] != 1u || pipeline.threadGroupSize[2] != 1u) {
+          T8_LOG_INFO("[PBF] Sorted path disabled: %s needs %u UAVs / %u storage buffers "
+                      "(driver: %u / %u) or threadgroup %ux%ux%u (expected %u)",
+                      kSortedSources[i], uavs, storage, maxUAVs, maxStorage,
+                      pipeline.threadGroupSize[0], pipeline.threadGroupSize[1],
+                      pipeline.threadGroupSize[2], expectedThreads);
+          m_useSortedPipelines = false;
+        }
+      }
+    }
+    if (m_useSortedPipelines)
+      T8_LOG_INFO("[PBF] Sorted-by-cell path enabled (UAV limit %u, storage-buffer limit %u)",
+                  driver->MaxComputeUAVs(), driver->MaxComputeStorageBuffersPerStage());
+    else
+      T8_LOG_INFO("[PBF] Sorted-by-cell path unavailable; using the fixed-capacity grid path");
+  }
   m_updateVelocity = CreatePipeline(driver, "CS_PbfUpdateVelocity.hlsl");
   m_surface = CreatePipeline(driver, "CS_PbfSurface.hlsl");
   m_clearHeights = CreatePipeline(driver, "CS_PbfClearHeights.hlsl");
@@ -243,6 +325,13 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
     T8_LOG_ERROR("[PBF] Whitewater pipelines unavailable (whitewater=%d diffuse=%d fields=%d); "
                  "the water renders without foam, spray or wet deck",
                  m_whitewaterPipeline ? 1 : 0, m_diffusePipeline ? 1 : 0, m_fieldsPipeline ? 1 : 0);
+  TrackPipeline(&m_integrate); TrackPipeline(&m_clearGrid); TrackPipeline(&m_buildGrid);
+  TrackPipeline(&m_density); TrackPipeline(&m_solve); TrackPipeline(&m_updateVelocity);
+  TrackPipeline(&m_surface); TrackPipeline(&m_clearHeights); TrackPipeline(&m_cull);
+  TrackPipeline(&m_copyFields); TrackPipeline(&m_anisotropyPipeline);
+  TrackPipeline(&m_whitewaterPipeline); TrackPipeline(&m_diffusePipeline);
+  TrackPipeline(&m_fieldsPipeline);
+  for (auto& pipeline : m_sortedPipelines) TrackPipeline(&pipeline);
   if (!m_integrate || !m_clearGrid || !m_buildGrid || !m_density || !m_solve || !m_updateVelocity ||
       !m_surface || !m_clearHeights || !m_cull || !m_copyFields) {
     T8_LOG_ERROR("[PBF] Solver pipelines are incomplete (integrate=%d clearGrid=%d buildGrid=%d density=%d "
@@ -280,7 +369,7 @@ bool PbfFluid::CreateFieldBuffers(BaseDriver* driver) {
   heightDesc.access = ComputeBufferAccess::ReadWrite;
   heightDesc.debugName = "PBF Column Heights";
   m_columnHeights = driver->CreateComputeBuffer(heightDesc, nullptr);
-
+  TrackBuffer(&m_grid); TrackBuffer(&m_solidBoxBuffer); TrackBuffer(&m_columnHeights);
 
   if (!m_grid || !m_solidBoxBuffer || !m_columnHeights) {
     T8_LOG_ERROR("[PBF] Cannot create the fixed field buffers");
@@ -586,6 +675,8 @@ bool PbfFluid::CreateParticleBuffers(BaseDriver* driver, const std::vector<float
   // neighbour count, and garbage there would enable wind on the first frame. A count of 0
   // means "not measured yet" and skips the wind.
   m_lambda = driver->CreateComputeBuffer(desc, zero.data());
+  TrackBuffer(&m_positions); TrackBuffer(&m_predicted); TrackBuffer(&m_predictedNext);
+  TrackBuffer(&m_velocities); TrackBuffer(&m_velocitiesNext); TrackBuffer(&m_lambda);
   if (!m_positions || !m_predicted || !m_predictedNext || !m_velocities || !m_velocitiesNext || !m_lambda) {
     T8_LOG_ERROR("[PBF] Cannot create the particle buffers for %u particles", count);
     return false;
@@ -598,6 +689,7 @@ bool PbfFluid::CreateParticleBuffers(BaseDriver* driver, const std::vector<float
     anisotropyDesc.debugName = "PBF Anisotropy";
     std::vector<float> anisotropyZero(static_cast<size_t>(count) * kAnisotropyFloat4PerParticle * 4u, 0.0f);
     m_anisotropy = driver->CreateComputeBuffer(anisotropyDesc, anisotropyZero.data());
+    TrackBuffer(&m_anisotropy);
     if (!m_anisotropy) {
       T8_LOG_ERROR("[PBF] Cannot create the anisotropy buffer for %u particles", count);
       return false;
@@ -608,11 +700,24 @@ bool PbfFluid::CreateParticleBuffers(BaseDriver* driver, const std::vector<float
     ComputeBufferDesc whitewaterDesc = desc;
     whitewaterDesc.debugName = "PBF Whitewater";
     m_whitewater = driver->CreateComputeBuffer(whitewaterDesc, zero.data());
+    TrackBuffer(&m_whitewater);
     if (!m_whitewater) {
       T8_LOG_ERROR("[PBF] Cannot create the whitewater buffer for %u particles", count);
       return false;
     }
   }
+  // Particle buffers were rebuilt (seed / append): sorted scratch is sized
+  // to the old count, so drop it and let the first sorted substep rebuild.
+  m_sortedCapacity = 0;
+  m_sortCounts.reset();
+  m_sortStart.reset();
+  m_sortBlockSums.reset();
+  m_sortSlots.reset();
+  m_sortedPositions[0].reset();
+  m_sortedPositions[1].reset();
+  m_sortedVelocities.reset();
+  m_sortedIds.reset();
+  m_sortedLambda.reset();
   m_particleCount = count;
   return true;
 }
@@ -827,6 +932,8 @@ bool PbfFluid::CreateWhitewaterBuffers(BaseDriver* driver) {
   desc.debugName = "PBF Wetness";
   const std::vector<uint32_t> dry(static_cast<size_t>(m_wetWidth) * m_wetHeight, 0u);
   m_wetness = driver->CreateComputeBuffer(desc, dry.data());
+  TrackBuffer(&m_diffuse); TrackBuffer(&m_diffuseCounter); TrackBuffer(&m_causticField);
+  TrackBuffer(&m_wetness);
 
   if (!m_diffuse || !m_diffuseCounter || !m_causticField || !m_wetness) {
     T8_LOG_ERROR("[PBF] Cannot create the whitewater buffers (%u secondary particles, %ux%u wetness)",
@@ -1089,6 +1196,181 @@ bool PbfFluid::Settle(BaseDriver* driver, float seconds, float maxSpeed) {
   return ok;
 }
 
+bool PbfFluid::EnsureSortedBuffers(BaseDriver* driver) {
+  if (!driver || m_particleCount == 0 || m_sortedCapacity >= m_particleCount) return m_sortedCapacity != 0;
+  const uint32_t bins = m_gridX * m_gridY * m_gridZ + 2u;
+  const uint32_t blocks = DivUp(bins, 256u);
+  auto make = [&](uint32_t count, uint32_t stride, const char* name) {
+    ComputeBufferDesc desc;
+    desc.structureStride = stride;
+    desc.byteWidth = count * stride;
+    desc.access = ComputeBufferAccess::ReadWrite;
+    desc.debugName = name;
+    return driver->CreateComputeBuffer(desc, nullptr);
+  };
+  const uint32_t n = m_particleCount;
+  m_sortCounts = make(bins, 4u, "PBF Sort Counts");
+  m_sortStart = make(bins, 4u, "PBF Sort CellStart");
+  m_sortBlockSums = make((std::max)(blocks, 256u), 4u, "PBF Sort BlockSums");
+  m_sortSlots = make(n, 8u, "PBF Sort Slots");
+  m_sortedPositions[0] = make(n, 16u, "PBF Sorted Positions A");
+  m_sortedPositions[1] = make(n, 16u, "PBF Sorted Positions B");
+  m_sortedVelocities = make(n, 16u, "PBF Sorted Velocities");
+  m_sortedIds = make(n, 4u, "PBF Sorted Ids");
+  m_sortedLambda = make(n, 16u, "PBF Sorted Lambda");
+  TrackBuffer(&m_sortCounts); TrackBuffer(&m_sortStart); TrackBuffer(&m_sortBlockSums);
+  TrackBuffer(&m_sortSlots); TrackBuffer(&m_sortedPositions[0]);
+  TrackBuffer(&m_sortedPositions[1]); TrackBuffer(&m_sortedVelocities);
+  TrackBuffer(&m_sortedIds); TrackBuffer(&m_sortedLambda);
+  if (!m_sortCounts || !m_sortStart || !m_sortBlockSums || !m_sortSlots ||
+      !m_sortedPositions[0] || !m_sortedPositions[1] || !m_sortedVelocities ||
+      !m_sortedIds || !m_sortedLambda) {
+    T8_LOG_ERROR("[PBF] Sorted scratch buffers failed for %u particles", n);
+    return false;
+  }
+  m_sortedCapacity = n;
+  return true;
+}
+
+bool PbfFluid::StepSorted(BaseDriver* driver, const std::vector<uint32_t>& constants,
+                          bool& fallbackToGrid) {
+  fallbackToGrid = false;
+  if (!EnsureSortedBuffers(driver)) {
+    // Scratch allocation failed: Predicted is untouched and the grid
+    // buffers are intact, so fall back to the grid path for this substep
+    // and stop offering the sorted path until the next CreatePipelines
+    // (a re-seed alone does not re-enable it).
+    m_useSortedPipelines = false;
+    fallbackToGrid = true;
+    return false;
+  }
+  const uint32_t particleGroups = DivUp(m_particleCount, kThreads);
+  const uint32_t bins = m_gridX * m_gridY * m_gridZ + 2u;
+  const uint32_t blocks = DivUp(bins, 256u);
+  const auto constantBinding = [&]() {
+    return ComputeBindingDesc{ComputeBindingType::Constants32, 0, nullptr,
+                              constants.data(), static_cast<uint32_t>(constants.size())};
+  };
+  // Sort phase: Predicted is only read, so any failure here leaves it
+  // untouched and the caller can still run the grid path for this substep.
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortCounts.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortClear], "sort-clear", bindings,
+                  DivUp(bins, kThreads), 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortCounts.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_predicted.get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_sortSlots.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortCount], "sort-count", bindings,
+                  particleGroups, 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortCounts.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortBlockSums.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortSums], "sort-sums", bindings,
+                  blocks, 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortBlockSums.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortBlocks], "sort-blocks", bindings,
+                  1, 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortCounts.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_sortBlockSums.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortStart.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortCells], "sort-cells", bindings,
+                  blocks, 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_predicted.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_velocities.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortSlots.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 3, m_sortStart.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortedPositions[0].get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_sortedVelocities.get()},
+      {ComputeBindingType::ReadWriteBuffer, 2, m_sortedIds.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortScatter], "sort-scatter", bindings,
+                  particleGroups, 1, 1)) { fallbackToGrid = true; return false; }
+  }
+  const uint32_t iterations = (std::max)(m_settings.solverIterations, 1u);
+  for (uint32_t it = 0; it < iterations; ++it) {
+    ComputeBuffer* from = m_sortedPositions[it & 1u].get();
+    ComputeBuffer* to = m_sortedPositions[(it + 1u) & 1u].get();
+    {
+      const std::vector<ComputeBindingDesc> bindings = {
+        constantBinding(),
+        {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 1, from},
+        {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedIds.get()},
+        {ComputeBindingType::ReadWriteBuffer, 0, m_sortedLambda.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 3, m_solidBoxBuffer.get()},
+      };
+      if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedDensity], "sorted-density",
+                    bindings, particleGroups, 1, 1)) { fallbackToGrid = true; return false; }
+    }
+    {
+      const std::vector<ComputeBindingDesc> bindings = {
+        constantBinding(),
+        {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 1, from},
+        {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedIds.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 3, m_sortedLambda.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 4, m_solidBoxBuffer.get()},
+        {ComputeBindingType::ReadWriteBuffer, 0, to},
+      };
+      if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedSolve], "sorted-solve", bindings,
+                    particleGroups, 1, 1)) { fallbackToGrid = true; return false; }
+    }
+  }
+  ComputeBuffer* last = m_sortedPositions[iterations & 1u].get();
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadOnlyBuffer, 0, last},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedLambda.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_predicted.get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_lambda.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedUnsort], "unsort", bindings,
+                  particleGroups, 1, 1)) return false;
+  }
+  {
+    const std::vector<ComputeBindingDesc> bindings = {
+      constantBinding(),
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, last},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedVelocities.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 3, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 4, m_solidBoxBuffer.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_positions.get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_velocities.get()},
+    };
+    return Dispatch(driver, *m_sortedPipelines[kSortedSortedVelocity], "sorted-velocity",
+                    bindings, particleGroups, 1, 1);
+  }
+}
+
 bool PbfFluid::Step(BaseDriver* driver) {
   if (!m_ready || !driver || m_particleCount == 0) return false;
   m_gridFromPositions = false;   // the step rebuilds the grid from predicted positions
@@ -1109,6 +1391,11 @@ bool PbfFluid::Step(BaseDriver* driver) {
         {ComputeBindingType::ReadOnlyBuffer, 1, m_lambda.get()},
       };
       if (!Dispatch(driver, *m_integrate, "integrate", bindings, particleGroups, 1, 1)) return false;
+    }
+    if (m_useSortedPipelines) {
+      bool fallbackToGrid = false;
+      if (StepSorted(driver, constants, fallbackToGrid)) continue;
+      if (!fallbackToGrid) return false;  // unsort ran: Predicted is final, do not re-solve it
     }
     {
       const std::vector<ComputeBindingDesc> bindings = {
@@ -1255,14 +1542,33 @@ void PbfFluid::Shutdown(BaseDriver* driver) {
   // Drop the published handles first: they point at the buffers about to be released.
   ParticleBufferRegistry::Instance().Clear();
   ParticleSystemRegistry::Instance().Clear();
+  // Every owned pipeline/buffer goes through the tracked list first, so a
+  // member added later cannot be forgotten here (m_cull / m_copyFields
+  // were missed once). The explicit resets below stay as belt-and-braces
+  // for scalars; ResetTrackedResources() is idempotent for repeat calls.
+  ResetTrackedResources();
   m_integrate.reset();
   m_clearGrid.reset();
   m_buildGrid.reset();
   m_density.reset();
   m_solve.reset();
+  for (auto& pipeline : m_sortedPipelines) pipeline.reset();
+  m_useSortedPipelines = false;
+  m_sortCounts.reset();
+  m_sortStart.reset();
+  m_sortBlockSums.reset();
+  m_sortSlots.reset();
+  m_sortedPositions[0].reset();
+  m_sortedPositions[1].reset();
+  m_sortedVelocities.reset();
+  m_sortedIds.reset();
+  m_sortedLambda.reset();
+  m_sortedCapacity = 0;
   m_updateVelocity.reset();
   m_surface.reset();
   m_clearHeights.reset();
+  m_cull.reset();
+  m_copyFields.reset();
   m_positions.reset();
   m_predicted.reset();
   m_predictedNext.reset();

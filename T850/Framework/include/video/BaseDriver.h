@@ -424,6 +424,17 @@ namespace t850 {
     virtual bool SupportsComputeShaders() const { return false; }
     virtual bool SupportsComputeTextures() const { return false; }
     virtual bool SupportsComputeTextures3D() const { return false; }
+    // Self-imposed floors used for capability gating, not a claim about
+    // every device: D3D11 feature level 11.0 guarantees 8 compute UAV
+    // registers and WebGPU's spec floor for storage buffers per shader
+    // stage is 8, but Vulkan's spec minimum is 4 and GLES 3.1's is 4, so
+    // GL and Vulkan override the storage-buffer value from the device.
+    // Callers that need more than the floor (for example the sorted PBF
+    // path, capped at 3 UAVs / 7 storage buffers) must compare their
+    // binding counts against these limits instead of assuming a platform
+    // name can take a wider dispatch.
+    virtual uint32_t MaxComputeUAVs() const { return 8; }
+    virtual uint32_t MaxComputeStorageBuffersPerStage() const { return 8; }
     virtual const char* ApiTag() const { return "unknown"; }
     virtual const char* ProviderTag() const { return "native"; }
     virtual const char* UnderlyingBackendTag() const { return ApiTag(); }

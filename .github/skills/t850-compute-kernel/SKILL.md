@@ -173,7 +173,63 @@ python3 T850/scripts/validation/check_fluid_constants.py
 
 `check_fluid_constants.py` verifies cbuffer size against `constant_count`, the multiple-of-4
 rule, and duplicate sampler registers. Note it only *scans* `CS_Fluid*.hlsl` by default — for a
-new kernel family, confirm it is covered or check the counts by hand.
+new kernel family, confirm it is covered or check the counts by hand. It globs `CS_Pbf*.hlsl`
+too, so the sorted PBF kernels (same 36-DWORD `PbfConstants`) are covered; the last field is
+`Pad7` in every kernel except `CS_PbfSortedVelocity`, which uses it as `WallFriction` — the
+checker tolerates that one naming difference, as it does for `CS_PbfUpdateVelocity`.
+
+### Sorted PBF kernels (`CS_PbfSort*`, `CS_PbfSorted*`, `CS_PbfUnsort`)
+
+Host-driven, not render-graph passes: `PbfFluid::CreatePipelines` creates all ten and
+`StepSorted` dispatches them after `CS_PbfIntegrate`. Manifest ids are
+`pbf_sort_clear`, `pbf_sort_count`, `pbf_sort_sums`, `pbf_sort_blocks`,
+`pbf_sort_cells`, `pbf_sort_scatter`, `pbf_sorted_density`,
+`pbf_sorted_solve`, `pbf_unsort`, `pbf_sorted_velocity` — all `base` only,
+all 36-DWORD constants. Particle kernels are 64 threads; `SortSums` and
+`SortCells` are **256** threads, one group per 256 bins (and declare
+`threadgroup` storage **inside** the kernel body —
+`threadgroup uint a[256];`, `threadgroup atomic_uint t;` — because the
+Metal encoder binds only argument buffers and never calls
+`setThreadgroupMemory`; a `[[threadgroup(0)]]` parameter passes without the
+debug layer and fails `MTL_DEBUG_LAYER=1` with "missing Threadgroup Memory
+binding"). HLSL twins use `groupshared`, GLSL twins `shared`.
+`SortBlocks` is also dispatched as a single 256-thread group, but lane 0
+scans **all** `blocks` block sums serially (up to 2048 at the grid limit):
+a 256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
+`CellStart` on grids over 65,536 bins (repro: `--pbf-radius 0.08`, 431
+blocks). Keep the interface/manifest unchanged if you touch it.
+
+Metal `T850Args` fields are named by kind + `binding_index`: `ubo0` for
+constants, `ro<N>` read-only, `rw<N>` read/write (`ro1`/`rw3` etc. match
+the manifest, not the HLSL `tN`/`uN` register). The sorted kernels keep
+dense `t0..` / `u0..` registers in HLSL.
+
+Binding limits are a capability check, not a platform name: the widest
+sorted kernel uses 3 UAVs and 7 storage buffers. `PbfFluid` counts
+`ReadWriteBuffer` / storage bindings from each pipeline's `bindingLayout`
+and enables the sorted path only when `driver->MaxComputeUAVs()` (D3D11:
+8, the feature-level 11.0 guarantee) and
+`MaxComputeStorageBuffersPerStage()` cover them, and the reflected
+threadgroup sizes match. Overrides: GL reports
+`GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, Vulkan reports the physical
+device's `maxPerStageDescriptorStorageBuffers`, WebGPU reports the
+device's `maxStorageBuffersPerShaderStage` (requested from the adapter at
+device creation, falling back to 8 only if the device does not answer);
+D3D12/Metal keep the self-imposed floor of 8 in `BaseDriver`. If a
+sorted dispatch fails before `CS_PbfUnsort`, that substep falls back to
+the grid path (`Predicted` untouched) and the sorted path is retried on
+the next substep; only a scratch-allocation failure also disables it,
+until the next `CreatePipelines` (a re-seed alone does not re-enable
+it). After the unsort there is no fallback.
+
+Package 02's GL twins were hand-written next to the HLSL (no
+`glslangValidator` binary in the tree) with the `hlsl-sha256` stamped in
+line 2; regenerate with `generate_gl_compute_twins.py` when the tooling is
+present. `check_gl_twins.py` checks every GENERATED-banner twin: the
+`hlsl-sha256` must match the current `.hlsl` and the twin's
+`layout(binding = N)` set must equal the manifest's `binding_index` set
+(non-generated hand-written twins are presence-only, so keep the GENERATED
+banner on the sorted twins).
 
 - Update `documentation/rendering/render-graph.md` (schema, validation rules) and
   `documentation/rendering/compute-shader-implementation.md` (kernel behaviour) in the same

@@ -5959,6 +5959,10 @@ void SandboxScene::DestroyAssets() {
   PrimitiveMgr.DestroyPrimitives();
   for (auto& instance : Meshes) instance.pBase = nullptr;
   for (auto& instance : Quads) instance.pBase = nullptr;
+  // Same ordering as DayScene::DestroyAssets: graph-owned compute
+  // pipelines/buffers first, while the driver is still alive.
+  if (pFramework && pFramework->pVideoDriver)
+    m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   if (pFramework && pFramework->pVideoDriver)
     pFramework->pVideoDriver->DestroyRTs();
 }

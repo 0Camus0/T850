@@ -21,10 +21,23 @@
 //   6. CS_PbfUpdateVelocity  v = (x* - x)/dt, XSPH viscosity (eq 17), commit x = x*
 //   7. CS_PbfSurface         particle cloud -> the width x depth RGBA16F heightfield the
 //                            existing water mesh renderer consumes, unchanged
+//
+// Sorted alternative for steps 2-6 (chosen by capability, not platform): once
+// CS_PbfIntegrate has run, CS_PbfSortClear/Count/Sums/Blocks/Cells/Scatter
+// counting-sort x* (and the velocities) by grid cell into sorted arrays with
+// a CellStart[] prefix table, CS_PbfSortedDensity / CS_PbfSortedSolve run the
+// same maths over sorted cell ranges, CS_PbfUnsort copies the final sorted
+// positions/lambdas back by original id and CS_PbfSortedVelocity does the
+// XSPH update on the sorted arrays. The fixed-capacity grid above stays as
+// the fallback when a device cannot run the sorted kernels (missing pipeline
+// or a binding limit below the kernels' counts); if a sorted dispatch fails
+// before the unsort, that substep falls back to the grid path from the
+// untouched Predicted buffer.
 
 #include <core/Core.h>
 #include <video/BaseDriver.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -258,6 +271,19 @@ namespace t850 {
 
   private:
     bool CreatePipelines(BaseDriver* driver);
+    // Sorted-path scratch: created lazily on the first sorted substep, sized
+    // to the live particle count (bins = cells + 2 sentinel bins).
+    bool EnsureSortedBuffers(BaseDriver* driver);
+    // Runs one substep through the sorted kernels. Returns false with
+    // fallbackToGrid set when EnsureSortedBuffers or a dispatch failed
+    // before CS_PbfUnsort (Predicted is still untouched, so the caller
+    // can run the grid path for this substep; only a scratch-allocation
+    // failure also disables the sorted path, until the next
+    // CreatePipelines, while a dispatch failure retries it next substep);
+    // once the unsort has run, a failure is reported by returning true only
+    // if velocity also finished, otherwise false with Predicted already final.
+    bool StepSorted(BaseDriver* driver, const std::vector<uint32_t>& constants,
+                    bool& fallbackToGrid);
     bool CreateFieldBuffers(BaseDriver* driver);
     bool CreateWhitewaterBuffers(BaseDriver* driver);
     bool RebuildGridFromPositions(BaseDriver* driver);
@@ -270,6 +296,16 @@ namespace t850 {
     std::vector<uint32_t> BuildConstants(uint32_t iteration) const;
     bool LoadPoolLayout(const char* path);
     std::unique_ptr<ComputePipeline> CreatePipeline(BaseDriver* driver, const char* source);
+    // Owner/registration guard: every owned ComputePipeline/ComputeBuffer
+    // slot is registered once at its creation site. Shutdown resets all
+    // tracked slots (idempotent); the destructor releases any tracked slot
+    // still alive without running its destructor, so a forgotten member
+    // cannot dereference a driver that quit-time teardown already deleted.
+    void TrackPipeline(std::unique_ptr<ComputePipeline>* slot);
+    void TrackBuffer(std::unique_ptr<ComputeBuffer>* slot);
+    void ResetTrackedResources();
+    std::vector<std::unique_ptr<ComputePipeline>*> m_trackedPipelines;
+    std::vector<std::unique_ptr<ComputeBuffer>*> m_trackedBuffers;
 
     PbfSettings m_settings;
     BaseDriver* m_driver = nullptr;
@@ -334,6 +370,25 @@ namespace t850 {
     std::unique_ptr<ComputePipeline> m_buildGrid;
     std::unique_ptr<ComputePipeline> m_density;
     std::unique_ptr<ComputePipeline> m_solve;
+    // Sorted-by-cell path (see the pipeline comment at the top). Enabled in
+    // CreatePipelines only when every pipeline exists and the driver's
+    // UAV / storage-buffer limits cover the widest sorted kernel.
+    enum SortedKernel {
+      kSortedSortClear = 0, kSortedSortCount, kSortedSortSums, kSortedSortBlocks,
+      kSortedSortCells, kSortedSortScatter, kSortedSortedDensity, kSortedSortedSolve,
+      kSortedUnsort, kSortedSortedVelocity, kSortedKernelCount
+    };
+    std::array<std::unique_ptr<ComputePipeline>, kSortedKernelCount> m_sortedPipelines;
+    bool m_useSortedPipelines = false;
+    std::unique_ptr<ComputeBuffer> m_sortCounts;     // uint[bins]
+    std::unique_ptr<ComputeBuffer> m_sortStart;      // uint[bins]
+    std::unique_ptr<ComputeBuffer> m_sortBlockSums;  // uint[max(blocks, 256)]
+    std::unique_ptr<ComputeBuffer> m_sortSlots;      // uint2[particles]
+    std::array<std::unique_ptr<ComputeBuffer>, 2> m_sortedPositions;  // ping-pong
+    std::unique_ptr<ComputeBuffer> m_sortedVelocities;
+    std::unique_ptr<ComputeBuffer> m_sortedIds;
+    std::unique_ptr<ComputeBuffer> m_sortedLambda;
+    uint32_t m_sortedCapacity = 0;  // particle count the scratch above is sized for
     std::unique_ptr<ComputePipeline> m_updateVelocity;
     std::unique_ptr<ComputePipeline> m_surface;
     std::unique_ptr<ComputePipeline> m_clearHeights;

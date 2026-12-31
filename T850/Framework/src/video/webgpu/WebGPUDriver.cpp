@@ -1439,6 +1439,17 @@ unsigned WebGPUDriver::MaxRenderTargetColorAttachments() const {
   return m_state->context.device && m_state->context.device.GetLimits(&limits) == wgpu::Status::Success
     ? limits.maxColorAttachments : 0;
 }
+uint32_t WebGPUDriver::MaxComputeStorageBuffersPerStage() const {
+  // Device limit (the adapter value was requested at device creation, so
+  // this reports what the device guarantees, not the spec floor). Return
+  // the queried value as-is; only a missing/unanswered device falls back
+  // to the spec floor of 8.
+  wgpu::Limits limits{};
+  if (m_state->context.device && m_state->context.device.GetLimits(&limits) == wgpu::Status::Success &&
+      limits.maxStorageBuffersPerShaderStage > 0u)
+    return limits.maxStorageBuffersPerShaderStage;
+  return 8;
+}
 WGPUTextureFormat WebGPUDriver::SurfaceFormat() const { return static_cast<WGPUTextureFormat>(m_state->context.configuration.format); }
 int WebGPUDriver::SurfaceColorFormat() const {
   switch (m_state->context.configuration.format) {

@@ -49,6 +49,18 @@ flowchart LR
   `ReadComputeBuffer`, and the asynchronous pair `RequestComputeReadback` /
   `ConsumeComputeReadback` virtual methods;
 - `SupportsComputeShaders`, `SupportsComputeTextures`, and `ApiTag` capabilities.
+- `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()`: both default
+  to a self-imposed floor of 8 in `BaseDriver`. D3D11 overrides the UAV
+  count to 8 (the feature-level 11.0 guarantee; 32 needs 11.1), GL reports
+  `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, Vulkan reports the physical
+  device's `maxPerStageDescriptorStorageBuffers` (spec minimum 4), and
+  WebGPU reports the device's `maxStorageBuffersPerShaderStage` (the
+  adapter value is requested at device creation, falling back to 8 only
+  if the device does not answer). Kernel sets with a wide binding set (the
+  sorted PBF path: at most 3 UAVs and 7 storage buffers) are enabled only
+  when these limits cover the binding counts, so a device that cannot
+  take the wide dispatch keeps the fixed-capacity grid path instead of a
+  partially bound dispatch.
 
 The base implementations fail explicitly. This keeps unsupported backends safe and makes
 capability selection a render-graph concern instead of a scene-side API switch.
@@ -552,6 +564,37 @@ binding ABI validation shared by offline and runtime creation. RenderGraph retai
 generic typed resource resolution and dispatch.
 
 ## Compute shaders
+
+### Sorted PBF neighbour path (scene 8)
+
+`PbfFluid` has two forms of the same solver. The default builds a
+fixed-capacity grid (`CS_PbfClearGrid`/`CS_PbfBuildGrid`, 64 slots per cell)
+and runs `CS_PbfDensity`/`CS_PbfSolve`/`CS_PbfUpdateVelocity` over its
+buckets. The sorted path counting-sorts predicted positions (and velocities)
+by grid cell once per substep — `CS_PbfSortClear`/`SortCount` (atomic
+in-cell slots, as in `BuildGrid`), `SortSums`/`SortBlocks`/`SortCells`
+(prefix scans over `cells + 2` bins, the last two being a
+retired-particle sentinel and its exclusive end; `SortSums`/`SortCells`
+use 256-thread groups, `SortBlocks` is a single group whose lane 0 scans
+all block sums serially, up to 2048 blocks at the grid limit), `SortScatter` — then runs
+`CS_PbfSortedDensity`/`CS_PbfSortedSolve` over sorted cell ranges,
+`CS_PbfUnsort` copies the result back by original particle id, and
+`CS_PbfSortedVelocity` does the XSPH update on the sorted arrays. All ten
+kernels share the shipped `PbfConstants` cbuffer (36 DWORDs); density and
+solve keep the shipped `PairOffset`, boundary and Poly6/Spiky normalisation,
+and neighbour scans walk cells in fixed `z/y` order, so per-particle sums
+do not depend on thread finish order (only the in-cell slot order from the
+atomic, exactly as in `BuildGrid`). The sorted path is enabled in
+`PbfFluid::CreatePipelines` only when all ten pipelines exist and the
+driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` limits
+cover the widest kernel; if a sorted dispatch (or the scratch allocation)
+fails before the unsort, the grid path runs that substep from the
+untouched `Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
+declare their `threadgroup` storage inside the kernel body: the Metal
+encoder binds only argument buffers and never calls `setThreadgroupMemory`,
+so a `[[threadgroup(0)]]` parameter fails the debug layer. HLSL/GL scan
+kernels use `groupshared`/`shared` the same way; `SortBlocks` needs no
+shared storage (lane 0 serial scan).
 
 ### Arithmetic
 

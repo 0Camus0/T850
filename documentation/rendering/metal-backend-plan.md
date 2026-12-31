@@ -133,9 +133,9 @@ native WebGPU (it was not rebuilt/run for this work; its framework path is
 untouched).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
-hand-written native MSL twin under `Assets/Shaders/*.metal` (73 shared
+hand-written native MSL twin under `Assets/Shaders/*.metal` (83 shared
 top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files under
-`targets/{macos,ios}/`: 16 graphics families + 59 compute). `--shaderFlow auto` (default) compiles the native MSL
+`targets/{macos,ios}/`: 16 graphics families + 69 compute). `--shaderFlow auto` (default) compiles the native MSL
 directly and falls back per shader to the HLSL → SPIR-V → MSL translator;
 `--shaderFlow metal` is strict native and `--shaderFlow spirv` is strict
 translation. Strict-metal gates: scenes 0–8, all self-tests, scene 7 backyard

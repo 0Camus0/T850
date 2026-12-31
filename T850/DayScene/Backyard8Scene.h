@@ -32,6 +32,7 @@ public:
   void CreateAssets() override;
   void OnLoadScene() override;
   void OnDestoryScene() override;
+  void DestroyAssets() override;
   void OnUpdate(float deltaSeconds) override;
   void DrawDevGui(t850::DevGuiContext& gui) override;
   // Android: replace the inherited Backyard 7 quick bar (balls/wind) with the three

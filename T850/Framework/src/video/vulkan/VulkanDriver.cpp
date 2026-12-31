@@ -410,6 +410,15 @@ namespace t850 {
       vkCmdSetScissor(m_commandBuffers[m_currentFrame], 0, 1, &m_scissorRect);
   }
 
+  uint32_t VulkanDriver::MaxComputeStorageBuffersPerStage() const {
+    if (!m_physicalDevice) return BaseDriver::MaxComputeStorageBuffersPerStage();
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
+    return props.limits.maxPerStageDescriptorStorageBuffers > 0
+        ? props.limits.maxPerStageDescriptorStorageBuffers
+        : BaseDriver::MaxComputeStorageBuffersPerStage();
+  }
+
   void VulkanDriver::CreateInstance() {
     VkApplicationInfo appInfo = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     appInfo.pApplicationName = "T850 Engine";

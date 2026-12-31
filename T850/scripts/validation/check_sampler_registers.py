@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HLSL sampler-register <-> native Metal ``smpN`` audit (B1, DESIGN §7.1/§7.2).
+"""HLSL sampler-register <-> native Metal ``smpN`` audit.
 
 Pure Python 3, standard library only. Parses HLSL
 ``SamplerState NAME : register(sN)`` declarations and ``.Sample*`` sites per
@@ -8,25 +8,32 @@ texture in ``Assets/Shaders/*.hlsl``, and native graphics ``.metal``
 ``sampler SS = args.smpK`` / ``texture2d<float> texM = args.texM`` used by
 ``FS_Quad``, and ``T850_SAMPLE_ENVIRONMENT(tex, smp, ...)``), asserting
 ``K == N`` for every used pair, where ``N`` is the HLSL sampler register
-assigned to that texture (DESIGN §7.1 sample-site table). Shared HLSL
-samplers allow several textures to use the same ``K`` (e.g. FS_Mesh
-``tex16..tex23, tex25`` -> ``s0``/``s7``).
+assigned to that texture. Shared HLSL samplers allow several textures to
+use the same ``K`` (e.g. FS_Mesh ``tex16..tex23, tex25`` -> ``s0``/``s7``).
 
-Convention (B1, all graphics ``.metal``): ``smpN`` means HLSL sampler
+Convention for all graphics ``.metal`` files: ``smpN`` means HLSL sampler
 register ``sN`` -- not texture slot N. Compute ``.metal`` files keep the
 manifest binding index convention and are not checked here.
+
+Checked files: shared top-level graphics ``.metal`` files plus the
+target-specific ``Assets/Shaders/targets/<target>/<stem>.metal`` variants
+(``macos`` and ``ios``). A stem that has target variants is checked through
+those variants only, not again through a top-level file. Quoted
+``#include "include/..."`` directives are expanded relative to
+``Assets/Shaders`` recursively (include-once, cycle and depth checks;
+a missing include is a failure) before ``T850Args`` and sample sites are
+parsed, since the argument structure and sample sites may live in the
+included files.
 
 Rules:
   * every used (texture, sampler) pair must match the HLSL assignment;
   * every declared ``smpK`` binding must be < 16 and member names unique;
-  * declared-but-unused samplers are INFO only (e.g. pre-B1 FS_Mesh
-    ``smp1``/``smp4`` are declared but never sampled);
+  * declared-but-unused samplers are INFO only;
   * a native stem with sampler members but no HLSL file is a clear error;
   * shaders with no sample sites (Load-only textures, no samplers) pass.
 
 Exit code is non-zero on any violation; violations name shader, texture
-and register. Run now for the pre-B1 baseline (FS_Mesh/FS_Quad/FS_WireMesh/
-FS_EditorLine fail), then again after the B1 shader change.
+and register.
 """
 
 from __future__ import annotations
@@ -37,7 +44,9 @@ import sys
 from pathlib import Path
 
 MAX_SAMPLER_REGISTER = 16
+MAX_INCLUDE_DEPTH = 16
 
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
 _T850ARGS_RE = re.compile(r"struct\s+T850Args\s*\{(.*?)\n\};", re.S)
 _MEMBER_RE = re.compile(
     r"^(?P<type>.*?)\s*\*?\s*(?P<name>\w+)\s*\[\[id\((\d+)\)\]\]\s*;?\s*$"
@@ -77,6 +86,46 @@ def resolve_root(raw: str | None) -> Path:
     return candidates[0] if candidates else Path(".")
 
 
+def expand_includes(text: str, shaders_root: Path, stack: list[Path],
+                    seen: set[Path], failures: list[str], display: str) -> str:
+    """Expand quoted ``#include`` directives relative to ``shaders_root``.
+
+    Include-once, with cycle detection; missing files, absolute / ``..``
+    paths, cycles and excessive depth are failures.
+    """
+    out: list[str] = []
+    for line in text.splitlines():
+        m = _INCLUDE_RE.match(line)
+        if not m:
+            out.append(line)
+            continue
+        inc = m.group(1)
+        if inc.startswith("/") or ".." in Path(inc).parts:
+            failures.append(f"FAIL shader={display} include={inc} (absolute or '..' path not allowed)")
+            continue
+        path = (shaders_root / inc).resolve()
+        if path in stack:
+            failures.append(f"FAIL shader={display} include cycle detected at {inc}")
+            continue
+        if path in seen:
+            continue
+        if not path.is_file():
+            failures.append(f"FAIL shader={display} include={inc} missing: {path}")
+            continue
+        if len(stack) >= MAX_INCLUDE_DEPTH:
+            failures.append(f"FAIL shader={display} include depth > {MAX_INCLUDE_DEPTH} at {inc}")
+            continue
+        seen.add(path)
+        stack.append(path)
+        try:
+            expanded = expand_includes(path.read_text(errors="replace"),
+                                       shaders_root, stack, seen, failures, display)
+        finally:
+            stack.pop()
+        out.append(expanded)
+    return "\n".join(out)
+
+
 def parse_native_args(text: str) -> tuple[list[tuple[str, int]], list[str]]:
     """Return (sampler members, texture members) as (name, [[id]]) pairs."""
     samplers: list[tuple[str, int]] = []
@@ -104,7 +153,7 @@ def parse_hlsl(text: str) -> dict[int, set[int]]:
 
     First declaration wins for a texture name (FS_Quad re-declares the
     same textures in several pass sections, consistently). Implicit
-    ``SamplerState SS;`` is s0 (DESIGN §7.1: FS/FS_Text)."""
+    ``SamplerState SS;`` is s0 (FS/FS_Text)."""
     tex_by_name: dict[str, int] = {}
     for name, reg in _HLSL_TEX_RE.findall(text):
         tex_by_name.setdefault(name, int(reg))
@@ -175,17 +224,29 @@ def native_used_pairs(text: str) -> set[tuple[int, int]]:
     return pairs
 
 
+def _display_name(metal: Path, shaders_root: Path) -> str:
+    """Relative display name, e.g. ``targets/macos/FS_Mesh.metal``."""
+    try:
+        return metal.relative_to(shaders_root).as_posix()
+    except ValueError:
+        return metal.name
+
+
 def check_file(metal: Path, hlsl: Path | None, failures: list[str],
-               infos: list[str]) -> None:
-    text = metal.read_text(errors="replace")
-    samplers, _textures = parse_native_args(text)
+               infos: list[str], shaders_root: Path) -> None:
     stem = metal.stem
+    display = _display_name(metal, shaders_root)
+    failures_before = len(failures)
+    text = expand_includes(metal.read_text(errors="replace"), shaders_root,
+                           [metal.resolve()], set(), failures, display)
+    samplers, _textures = parse_native_args(text)
     if not samplers:
-        infos.append(f"INFO shader={stem}.metal no sampler members; pass")
+        if len(failures) == failures_before:
+            infos.append(f"INFO shader={display} no sampler members; pass")
         return
     if hlsl is None or not hlsl.is_file():
         failures.append(
-            f"FAIL shader={stem}.metal HLSL file missing: {stem}.hlsl "
+            f"FAIL shader={display} HLSL file missing: {stem}.hlsl "
             f"(needed to verify smpN = HLSL sN)")
         return
     expected = parse_hlsl(hlsl.read_text(errors="replace"))
@@ -193,27 +254,27 @@ def check_file(metal: Path, hlsl: Path | None, failures: list[str],
     seen_names: set[str] = set()
     for name, _arg_id in samplers:
         if name in seen_names:
-            failures.append(f"FAIL shader={stem}.metal duplicate sampler member {name}")
+            failures.append(f"FAIL shader={display} duplicate sampler member {name}")
         seen_names.add(name)
         m = _SMP_NAME_RE.match(name)
         if not m:
-            infos.append(f"INFO shader={stem}.metal sampler member {name} is not smpN")
+            infos.append(f"INFO shader={display} sampler member {name} is not smpN")
             continue
         if int(m.group(1)) >= MAX_SAMPLER_REGISTER:
             failures.append(
-                f"FAIL shader={stem}.metal sampler={name} register={m.group(1)} "
+                f"FAIL shader={display} sampler={name} register={m.group(1)} "
                 f"limit={MAX_SAMPLER_REGISTER} (declared binding must be <16)")
 
     pairs = native_used_pairs(text)
     for tex_idx, smp_idx in sorted(pairs):
         if tex_idx not in expected:
             infos.append(
-                f"INFO shader={stem}.metal texture=tex{tex_idx} sampler=smp{smp_idx} "
+                f"INFO shader={display} texture=tex{tex_idx} sampler=smp{smp_idx} "
                 f"no HLSL sample site (Load-only or undeclared)")
             continue
         if smp_idx not in expected[tex_idx]:
             failures.append(
-                f"FAIL shader={stem}.metal texture=tex{tex_idx} sampler=smp{smp_idx} "
+                f"FAIL shader={display} texture=tex{tex_idx} sampler=smp{smp_idx} "
                 f"expected HLSL s{sorted(expected[tex_idx])[0]} "
                 f"(smpN must equal HLSL sN for this texture)")
     used_smp = {smp_idx for _, smp_idx in pairs}
@@ -221,7 +282,7 @@ def check_file(metal: Path, hlsl: Path | None, failures: list[str],
         m = _SMP_NAME_RE.match(name)
         if m and int(m.group(1)) not in used_smp:
             infos.append(
-                f"INFO shader={stem}.metal sampler={name} declared but not used "
+                f"INFO shader={display} sampler={name} declared but not used "
                 f"in a sample site")
 
 
@@ -238,25 +299,72 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL shaders root not found: {shaders_root}")
         return 1
 
-    stems: list[str] = []
-    if args.stem:
-        stems = [args.stem]
-    else:
-        stems = sorted(p.stem for p in shaders_root.glob("FS_*.metal")) + \
-            sorted(p.stem for p in shaders_root.glob("FS.metal")) + \
-            sorted(p.stem for p in shaders_root.glob("VS_*.metal")) + \
-            sorted(p.stem for p in shaders_root.glob("VS.metal"))
-        stems = sorted(set(stems))
-
     failures: list[str] = []
     infos: list[str] = []
     checked = 0
-    for stem in stems:
-        metal = shaders_root / f"{stem}.metal"
-        if not metal.is_file():
-            continue
+
+    def top_level_graphics() -> list[Path]:
+        patterns = ("FS_*.metal", "FS.metal", "VS_*.metal", "VS.metal")
+        files: set[Path] = set()
+        for pattern in patterns:
+            files.update(shaders_root.glob(pattern))
+        return sorted(files)
+
+    def target_files(stem: str | None = None) -> list[Path]:
+        found: list[Path] = []
+        targets_dir = shaders_root / "targets"
+        if not targets_dir.is_dir():
+            return found
+        for target in ("macos", "ios"):
+            directory = targets_dir / target
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.metal")):
+                if stem is None or path.stem == stem:
+                    found.append(path)
+        return found
+
+    if args.stem:
+        stem = args.stem
+        variants = target_files(stem)
+        if variants:
+            # Target-specific stem: check both target variants (a missing
+            # variant is a failure, not a silent fallback to top-level).
+            for target in ("macos", "ios"):
+                expected_path = shaders_root / "targets" / target / f"{stem}.metal"
+                if expected_path not in variants:
+                    failures.append(
+                        f"FAIL shader=targets/{target}/{stem}.metal "
+                        f"target file missing: {expected_path}")
+            work = variants
+        else:
+            metal = shaders_root / f"{stem}.metal"
+            if not metal.is_file():
+                failures.append(f"FAIL shader={stem}.metal top-level file missing: {metal}")
+                work = []
+            else:
+                work = [metal]
+    else:
+        variants = target_files()
+        variant_stems = {p.stem for p in variants}
+        # Shared top-level shaders, excluding stems that have target
+        # variants (checked through those variants only).
+        work = [p for p in top_level_graphics() if p.stem not in variant_stems]
+        work.extend(variants)
+        # FS_Mesh/FS_Quad are target-specific: both targets must be present.
+        for stem in sorted(variant_stems):
+            for target in ("macos", "ios"):
+                expected_path = shaders_root / "targets" / target / f"{stem}.metal"
+                if expected_path not in variants:
+                    failures.append(
+                        f"FAIL shader=targets/{target}/{stem}.metal "
+                        f"target file missing: {expected_path}")
+        work = sorted(set(work), key=lambda p: _display_name(p, shaders_root))
+
+    for metal in work:
         checked += 1
-        check_file(metal, shaders_root / f"{stem}.hlsl", failures, infos)
+        check_file(metal, shaders_root / f"{metal.stem}.hlsl",
+                   failures, infos, shaders_root)
     for info in infos:
         print(info)
     for failure in failures:

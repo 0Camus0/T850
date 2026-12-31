@@ -47,7 +47,7 @@ void EditorCamera::FrameBounds(const XVECTOR3& center, float radius) {
   m_target = center;
   const float safeRadius = (std::max)(0.1f, radius);
   const float aspect = m_viewportH > 0 ? static_cast<float>(m_viewportW) / static_cast<float>(m_viewportH) : 1.0f;
-  const float verticalFov = (std::max)(0.01f, m_cam.Fov);
+  const float verticalFov = (std::max)(0.01f, m_cam.ProjectionFov());
   const float horizontalFov = 2.0f * std::atan(std::tan(verticalFov * 0.5f) * (std::max)(0.01f, aspect));
   const float fitFov = (std::max)(0.01f, (std::min)(verticalFov, horizontalFov));
   m_distance = std::clamp((safeRadius / std::tan(fitFov * 0.5f)) * 1.25f, MinDistance, MaxDistance);
@@ -70,7 +70,7 @@ void EditorCamera::FrameBounds(const t850::AABB& bounds) {
   const float aspect = m_viewportH > 0
       ? static_cast<float>(m_viewportW) / static_cast<float>(m_viewportH)
       : 1.0f;
-  const float verticalFov = (std::max)(0.01f, m_cam.Fov);
+  const float verticalFov = (std::max)(0.01f, m_cam.ProjectionFov());
   const float horizontalFov = 2.0f * std::atan(std::tan(verticalFov * 0.5f) * (std::max)(0.01f, aspect));
   const float tanHalfV = (std::max)(0.001f, std::tan(verticalFov * 0.5f));
   const float tanHalfH = (std::max)(0.001f, std::tan(horizontalFov * 0.5f));

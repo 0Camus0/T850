@@ -1443,59 +1443,167 @@ bool ParseThreeUints(const std::string& text, std::array<uint32_t, 3>& out) {
   return out[0] && out[1] && out[2];
 }
 
+bool IsValidNativeIncludePath(const std::string& path, std::string& reason) {
+  if (path.empty()) {
+    reason = "empty path";
+    return false;
+  }
+  if (path.front() == '/') {
+    reason = "leading '/' is not allowed";
+    return false;
+  }
+  if (path.find('\\') != std::string::npos) {
+    reason = "use forward slashes only";
+    return false;
+  }
+  static const std::string kPrefix = "include/";
+  if (path.size() <= kPrefix.size() + 4 ||
+      path.compare(0, kPrefix.size(), kPrefix) != 0) {
+    reason = "path must start with 'include/' and name a file";
+    return false;
+  }
+  if (path.compare(path.size() - 4, 4, ".inc") != 0) {
+    reason = "path must end with '.inc'";
+    return false;
+  }
+  size_t start = 0;
+  while (start <= path.size()) {
+    const size_t slash = path.find('/', start);
+    const std::string part =
+        path.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+    if (part.empty() || part == "." || part == "..") {
+      reason = "path must not contain empty, '.' or '..' components";
+      return false;
+    }
+    if (slash == std::string::npos) break;
+    start = slash + 1;
+  }
+  return true;
+}
+
+bool ExpandNativeIncludes(const std::string& source, const std::string& displayName,
+                          bool isStage, const NativeIncludeReader& readInclude, int depth,
+                          std::vector<std::string>& includeStack,
+                          std::unordered_set<std::string>& includedOnce, std::string& out,
+                          std::string& diagnostic) {
+  static const int kMaxIncludeDepth = 16;
+  bool foundStdlib = false;
+  size_t pos = 0;
+  int lineNo = 0;
+  while (pos < source.size()) {
+    size_t eol = source.find('\n', pos);
+    const size_t end = (eol == std::string::npos) ? source.size() : eol;
+    std::string line = source.substr(pos, end - pos);
+    ++lineNo;
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string trimmed = Trim(line);
+    if (!trimmed.empty() && trimmed[0] == '#') {
+      size_t p = 1;
+      while (p < trimmed.size() && (trimmed[p] == ' ' || trimmed[p] == '\t')) ++p;
+      size_t w = p;
+      while (w < trimmed.size() && std::isalpha(static_cast<unsigned char>(trimmed[w]))) ++w;
+      const std::string word = trimmed.substr(p, w - p);
+      const std::string here = displayName + ":" + std::to_string(lineNo);
+      if (word == "pragma") {
+        diagnostic = here + ": #pragma is not allowed in native .metal sources";
+        return false;
+      }
+      if (word == "include") {
+        std::string rest = trimmed.substr(w);
+        const size_t comment = rest.find("//");
+        if (comment != std::string::npos) rest = rest.substr(0, comment);
+        rest = Trim(rest);
+        if (rest == "<metal_stdlib>") {
+          foundStdlib = true;
+        } else if (rest.size() >= 2 && rest.front() == '"' && rest.back() == '"') {
+          const std::string includePath = rest.substr(1, rest.size() - 2);
+          std::string reason;
+          if (!IsValidNativeIncludePath(includePath, reason)) {
+            diagnostic = here + ": invalid include path '" + includePath + "' (" + reason + ")";
+            return false;
+          }
+          if (!readInclude) {
+            diagnostic = here + ": cannot resolve include '" + includePath +
+                         "' (no include reader)";
+            return false;
+          }
+          if (std::find(includeStack.begin(), includeStack.end(), includePath) !=
+              includeStack.end()) {
+            std::string chain;
+            for (const auto& entry : includeStack) {
+              if (!chain.empty()) chain += " -> ";
+              chain += entry;
+            }
+            chain += " -> " + includePath;
+            diagnostic = here + ": include cycle: " + chain;
+            return false;
+          }
+          if (includedOnce.find(includePath) == includedOnce.end()) {
+            if (depth >= kMaxIncludeDepth) {
+              diagnostic = here + ": include nesting exceeds depth " +
+                           std::to_string(kMaxIncludeDepth) + " for '" + includePath + "'";
+              return false;
+            }
+            std::string contents;
+            if (!readInclude(includePath, contents)) {
+              diagnostic = here + ": missing include '" + includePath + "'";
+              return false;
+            }
+            includedOnce.insert(includePath);
+            includeStack.push_back(includePath);
+            std::string expanded;
+            std::string nestedDiagnostic;
+            const bool nestedOk = ExpandNativeIncludes(
+                contents, includePath, false, readInclude, depth + 1, includeStack, includedOnce,
+                expanded, nestedDiagnostic);
+            includeStack.pop_back();
+            if (!nestedOk) {
+              diagnostic = nestedDiagnostic.empty()
+                               ? (includePath + ": preprocessing failed")
+                               : nestedDiagnostic;
+              return false;
+            }
+            out += expanded;
+          }
+        } else if (!rest.empty() && rest.front() == '<' && rest.back() == '>') {
+          diagnostic = here + ": unsupported #include '" + rest +
+                       "' (only <metal_stdlib> and quoted \"include/...inc\" includes are allowed)";
+          return false;
+        } else {
+          diagnostic = here + ": invalid #include '" + rest +
+                       "' (expected <metal_stdlib> or a quoted \"include/...inc\" path)";
+          return false;
+        }
+        pos = (eol == std::string::npos) ? source.size() : eol + 1;
+        continue;
+      }
+    }
+    out += line;
+    out += '\n';
+    pos = (eol == std::string::npos) ? source.size() : eol + 1;
+  }
+  if (isStage && !foundStdlib) {
+    diagnostic = displayName + ": missing '#include <metal_stdlib>'";
+    return false;
+  }
+  return true;
+}
+
 } // namespace
 
 bool PreprocessNativeMetal(const std::string& source, const std::string& name,
                            const std::string& defines, std::string& output,
-                           std::string& diagnostic) {
+                           std::string& diagnostic,
+                           const NativeIncludeReader& readInclude) {
   output.clear();
   diagnostic.clear();
   try {
     std::string stripped;
     stripped.reserve(source.size());
-    bool foundStdlib = false;
-    size_t pos = 0;
-    int lineNo = 0;
-    while (pos < source.size()) {
-      size_t eol = source.find('\n', pos);
-      const size_t end = (eol == std::string::npos) ? source.size() : eol;
-      std::string line = source.substr(pos, end - pos);
-      ++lineNo;
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      const std::string trimmed = Trim(line);
-      if (!trimmed.empty() && trimmed[0] == '#') {
-        size_t p = 1;
-        while (p < trimmed.size() && (trimmed[p] == ' ' || trimmed[p] == '\t')) ++p;
-        size_t w = p;
-        while (w < trimmed.size() && std::isalpha(static_cast<unsigned char>(trimmed[w]))) ++w;
-        const std::string word = trimmed.substr(p, w - p);
-        if (word == "pragma") {
-          diagnostic = name + ":" + std::to_string(lineNo) +
-                       ": #pragma is not allowed in native .metal sources";
-          return false;
-        }
-        if (word == "include") {
-          std::string rest = trimmed.substr(w);
-          const size_t comment = rest.find("//");
-          if (comment != std::string::npos) rest = rest.substr(0, comment);
-          rest = Trim(rest);
-          if (rest == "<metal_stdlib>") {
-            foundStdlib = true;
-          } else {
-            diagnostic = name + ":" + std::to_string(lineNo) + ": unsupported #include '" + rest +
-                         "' (only <metal_stdlib> is allowed)";
-            return false;
-          }
-          pos = (eol == std::string::npos) ? source.size() : eol + 1;
-          continue;
-        }
-      }
-      stripped += line;
-      if (eol != std::string::npos) stripped += '\n';
-      pos = (eol == std::string::npos) ? source.size() : eol + 1;
-    }
-    if (!foundStdlib) {
-      diagnostic = name + ": missing '#include <metal_stdlib>'";
+    std::vector<std::string> includeStack;
+    std::unordered_set<std::string> includedOnce;
+    if (!ExpandNativeIncludes(source, name, true, readInclude, 0, includeStack, includedOnce,
+                              stripped, diagnostic)) {
       return false;
     }
     std::string allDefines = "#define T850_METAL 1\n";

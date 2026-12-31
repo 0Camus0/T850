@@ -1,5 +1,3 @@
-#include <metal_stdlib>
-using namespace metal;
 
 // Native Metal fragment shader for the mesh family (port of FS_Mesh.hlsl).
 // Passes: default (forward/deferred output), G_BUFFER_PASS (7 MRT colors + depth),
@@ -1187,7 +1185,7 @@ fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], f
     float lightmap = SampleLightmap(input, args);
     fout.color3 = float4(EncodeOctahedralNormal(s.geoNormal), saturate(lightmap), packedMaterial);
     fout.depth = input.Pos.z / input.Pos.w;
-    fout.color4 = float4(SampleEmissive(input, s.uv, args), 0.0f);
+    fout.color4 = T850EncodeGbufferEmissive(SampleEmissive(input, s.uv, args));
     fout.color5 = float4(s.sheenColor, s.sheenRoughness);
     fout.color6 = float4(s.dielectricF0, s.occlusion);
     return fout;

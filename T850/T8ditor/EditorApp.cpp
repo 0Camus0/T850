@@ -10269,7 +10269,7 @@ t850::Ray BuildEditorCameraRay(const ::Camera& camera,
     ray.direction = camera.Look;
   } else {
     const float aspect = camera.AspectRatio > 0.0f ? camera.AspectRatio : safeW / safeH;
-    const float tanHalfFov = std::tan((std::max)(0.01f, camera.Fov) * 0.5f);
+    const float tanHalfFov = std::tan((std::max)(0.01f, camera.ProjectionFov()) * 0.5f);
     ray.direction = camera.Look
         + camera.Right * (ndcX * tanHalfFov * aspect)
         + camera.Up * (ndcY * tanHalfFov);

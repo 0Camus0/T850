@@ -22,7 +22,9 @@
 #include <scene/RenderMesh.h>
 #include <scene/EditorSceneFile.h>
 #include <scene/SceneConversions.h>
+#include <scene/SceneProp.h>
 #include <scene/SceneRegions.h>
+#include <utils/Picking.h>
 #include <scene/MutableMeshData.h>
 #include <scene/MutableMesh.h>
 #include <scene/RenderContainer.h>
@@ -59,6 +61,7 @@
 #include <video/TextureAtlas.h>
 #include <glaze/glaze.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1350,6 +1353,172 @@ void TestSceneConversions() {
   cameraDesc.type = 0;
   scene::ApplySceneCamera(cameraDesc, camera, 2.0f);
   Require(!camera.Ortho && camera.AspectRatio == 2.0f, "perspective camera application failed");
+  {
+    const float authoredFov = Deg2Rad(60.0f);
+    const float aspects[] = {0.46f, 1.0f, 1.7778f, 2.174f};
+    for (float aspect : aspects) {
+      Camera aspectCamera;
+      aspectCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), authoredFov, aspect, 0.1f, 1000.0f);
+      aspectCamera.Update(0.0f);
+      Require(aspectCamera.AspectRatio == aspect, "camera aspect was not stored");
+      Require(aspectCamera.Fov == authoredFov, "camera authored FOV changed");
+      // Rule off by default: every platform/editor keeps vertical FOV at every aspect.
+      Require(aspectCamera.ProjectionFov() == authoredFov,
+          "portrait horizontal-FOV rule off changed ProjectionFov");
+      XMATRIX44 originalProjection;
+      if (aspectCamera.LeftHanded)
+        XMatPerspectiveLH(originalProjection, authoredFov, aspect, 0.1f, 1000.0f);
+      else
+        XMatPerspectiveRH(originalProjection, authoredFov, aspect, 0.1f, 1000.0f);
+      Require(aspectCamera.Projection == originalProjection,
+          "portrait horizontal-FOV rule off changed the projection");
+    }
+    for (float aspect : aspects) {
+      Camera aspectCamera;
+      aspectCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), authoredFov, aspect, 0.1f, 1000.0f);
+      aspectCamera.Update(0.0f);
+      aspectCamera.SetPortraitHorizontalFov(true);
+      Require(aspectCamera.Fov == authoredFov, "portrait horizontal-FOV rule changed authored FOV");
+      const float effectiveFov = aspectCamera.ProjectionFov();
+      if (aspect >= 1.0f) {
+        Require(effectiveFov == authoredFov,
+            "portrait horizontal-FOV rule changed wide/aspect-preserving FOV");
+      } else {
+        const float expectedFov = 2.0f * std::atan(std::tan(authoredFov * 0.5f) / aspect);
+        Require(std::fabs(effectiveFov - expectedFov) <= 1e-5f,
+            "portrait horizontal-FOV rule did not preserve horizontal FOV");
+      }
+      XMATRIX44 expectedProjection;
+      if (aspectCamera.LeftHanded)
+        XMatPerspectiveLH(expectedProjection, effectiveFov, aspect, 0.1f, 1000.0f);
+      else
+        XMatPerspectiveRH(expectedProjection, effectiveFov, aspect, 0.1f, 1000.0f);
+      Require(aspectCamera.Projection == expectedProjection,
+          "portrait horizontal-FOV camera projection did not use effective FOV");
+    }
+  }
+  {
+    const auto buildEditorRay = [](const Camera& camera, float mouseX, float mouseY,
+                                   int viewW, int viewH, XVECTOR3& origin, XVECTOR3& direction) {
+      const float safeW = (std::max)(1.0f, static_cast<float>(viewW));
+      const float safeH = (std::max)(1.0f, static_cast<float>(viewH));
+      const float ndcX = 2.0f * ((mouseX + 0.5f) / safeW) - 1.0f;
+      const float ndcY = 1.0f - 2.0f * ((mouseY + 0.5f) / safeH);
+      origin = camera.Eye;
+      if (camera.Ortho) {
+        const float halfW = camera.Width * 0.5f;
+        const float halfH = camera.Height * 0.5f;
+        origin = camera.Eye + camera.Right * (ndcX * halfW) + camera.Up * (ndcY * halfH);
+        direction = camera.Look;
+      } else {
+        const float aspect = camera.AspectRatio > 0.0f ? camera.AspectRatio : safeW / safeH;
+        const float tanHalfFov = std::tan((std::max)(0.01f, camera.ProjectionFov()) * 0.5f);
+        direction = camera.Look
+            + camera.Right * (ndcX * tanHalfFov * aspect)
+            + camera.Up * (ndcY * tanHalfFov);
+      }
+      direction.Normalize();
+    };
+    for (bool rule : {false, true}) {
+      Camera pickCamera;
+      pickCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), Deg2Rad(60.0f),
+          0.46f, 0.1f, 100.0f);
+      pickCamera.SetLookAt(XVECTOR3(0.0f, 0.0f, 10.0f, 1.0f));
+      pickCamera.SetPortraitHorizontalFov(rule);
+      const int viewW = 460;
+      const int viewH = 1000;
+      const XVECTOR3 point(0.55f, 0.9f, 5.0f, 1.0f);
+      const XVECTOR3 ndc = t850::TransformPoint(point, pickCamera.VP);
+      Require(ndc.x > -1.0f && ndc.x < 1.0f && ndc.y > -1.0f && ndc.y < 1.0f &&
+              ndc.z > 0.0f && ndc.z < 1.0f, "picking test point did not project on screen");
+      const float mouseX = ((ndc.x + 1.0f) * 0.5f) * viewW - 0.5f;
+      const float mouseY = ((1.0f - ndc.y) * 0.5f) * viewH - 0.5f;
+      XVECTOR3 origin;
+      XVECTOR3 direction;
+      buildEditorRay(pickCamera, mouseX, mouseY, viewW, viewH, origin, direction);
+      const XVECTOR3 toPoint = point - origin;
+      const float along = toPoint.x * direction.x + toPoint.y * direction.y + toPoint.z * direction.z;
+      const float px = toPoint.x - direction.x * along;
+      const float py = toPoint.y - direction.y * along;
+      const float pz = toPoint.z - direction.z * along;
+      const float offAxis = std::sqrt(px * px + py * py + pz * pz);
+      Require(along > 0.0f && offAxis <= 1e-3f * along,
+          "picking ray through a projected pixel missed the point");
+    }
+  }
+  {
+    const float authoredFov = Deg2Rad(58.0f);
+    Camera viewportCamera;
+    viewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        authoredFov, 1280.0f / 720.0f, 0.1f, 1000.0f);
+    viewportCamera.Update(0.0f);
+    const XMATRIX44 unchangedProjection = viewportCamera.Projection;
+    const XMATRIX44 unchangedVP = viewportCamera.VP;
+    Require(!viewportCamera.SetViewportSize(1280, 720),
+        "unchanged 16:9 viewport was not a SetViewportSize no-op");
+    Require(viewportCamera.Projection == unchangedProjection && viewportCamera.VP == unchangedVP,
+        "SetViewportSize no-op modified projection or VP");
+    Require(viewportCamera.SetViewportSize(1206, 2622),
+        "changed viewport size did not update camera projection");
+    Require(viewportCamera.AspectRatio == static_cast<float>(1206) / static_cast<float>(2622),
+        "SetViewportSize did not store the viewport aspect");
+    Require(viewportCamera.Fov == authoredFov,
+        "SetViewportSize overwrote the authored FOV");
+    Require(viewportCamera.VP == viewportCamera.View * viewportCamera.Projection,
+        "SetViewportSize did not refresh VP");
+    Require(viewportCamera.VP != unchangedVP,
+        "SetViewportSize left the stale VP");
+    const XMATRIX44 portraitProjection = viewportCamera.Projection;
+    Require(!viewportCamera.SetViewportSize(1206, 2622),
+        "repeated viewport update was not a SetViewportSize no-op");
+    Require(viewportCamera.Projection == portraitProjection,
+        "repeated viewport update changed the projection");
+  }
+  {
+    Camera orthoCamera;
+    orthoCamera.InitOrtho(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), 100.0f, 50.0f, 0.1f, 100.0f);
+    orthoCamera.Update(0.0f);
+    Require(orthoCamera.SetViewportSize(1080, 1920),
+        "orthographic SetViewportSize did not update projection");
+    const float expectedAspect = 1080.0f / 1920.0f;
+    Require(std::fabs(orthoCamera.AspectRatio - expectedAspect) <= 1e-6f,
+        "orthographic SetViewportSize aspect mismatch");
+    Require(std::fabs(orthoCamera.Height - 100.0f / expectedAspect) <= 1e-4f,
+        "orthographic SetViewportSize did not derive height from width");
+    Require(orthoCamera.VP == orthoCamera.View * orthoCamera.Projection,
+        "orthographic SetViewportSize did not refresh VP");
+  }
+  {
+    Camera mainViewportCamera;
+    Camera spectatorViewportCamera;
+    Camera lightViewportCamera;
+    mainViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+    spectatorViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+    lightViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 1.0f, 0.1f, 1000.0f);
+    mainViewportCamera.Update(0.0f);
+    spectatorViewportCamera.Update(0.0f);
+    lightViewportCamera.Update(0.0f);
+    SceneProps props;
+    props.AddCamera(&mainViewportCamera);
+    props.AddCamera(&spectatorViewportCamera);
+    props.AddCamera(&spectatorViewportCamera);
+    props.pCullingCamera = &mainViewportCamera;
+    props.AddLightCamera(&lightViewportCamera);
+    ApplyViewportToSceneCameras(props, 1206, 2622);
+    const float expectedAspect = static_cast<float>(1206) / static_cast<float>(2622);
+    Require(mainViewportCamera.AspectRatio == expectedAspect &&
+            spectatorViewportCamera.AspectRatio == expectedAspect,
+        "scene camera viewport update did not cover active, spectator and culling cameras");
+    Require(lightViewportCamera.AspectRatio == 1.0f,
+        "scene camera viewport update changed a light camera");
+    Require(mainViewportCamera.PortraitHorizontalFov &&
+            spectatorViewportCamera.PortraitHorizontalFov &&
+            !lightViewportCamera.PortraitHorizontalFov,
+        "scene camera viewport update did not enable the upright rule on scene cameras only");
+  }
   for (navigation::NavTraversalType type : {navigation::NavTraversalType::Walk,
      navigation::NavTraversalType::Drop, navigation::NavTraversalType::Jump,
      navigation::NavTraversalType::JumpPad, navigation::NavTraversalType::JumpIntent}) {
@@ -3734,6 +3903,25 @@ void TestRenderTargetDescriptors() {
     }
     RenderGraph countMismatchGraph;
     Require(!countMismatchGraph.Load(countMismatchPath.string()), "named layout color_count mismatch was accepted");
+
+    const auto explicitOnePath = files.Add("_render_target_layout_explicit_one.json");
+    {
+      std::ofstream output(explicitOnePath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":1,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph explicitOneGraph;
+    Require(!explicitOneGraph.Load(explicitOnePath.string()),
+            "named layout with explicit color_count 1 was accepted as a default");
+
+    const auto explicitMatchPath = files.Add("_render_target_layout_explicit_match.json");
+    {
+      std::ofstream output(explicitMatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":)" << resolvedLayout.colorFormats.size()
+             << R"(,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph explicitMatchGraph;
+    Require(explicitMatchGraph.Load(explicitMatchPath.string()),
+            "named layout with matching explicit color_count was rejected");
   }
 }
 

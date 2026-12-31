@@ -2104,7 +2104,7 @@ namespace t850 {
       XMATRIX44 VP = pRenderCamera->VP;
       XMATRIX44 WVP = transform*VP;
       XMATRIX44 WorldView = transform*pRenderCamera->View;
-      XVECTOR3 infoCam = XVECTOR3(pRenderCamera->NPlane, pRenderCamera->FPlane, pRenderCamera->Fov, 1.0f);
+      XVECTOR3 infoCam = XVECTOR3(pRenderCamera->NPlane, pRenderCamera->FPlane, pRenderCamera->ProjectionFov(), 1.0f);
 
       RenderMesh::MeshInstanceCBuffer& instanceCB = it_MeshInfo->InstanceCB;
       instanceCB.WVP = WVP;

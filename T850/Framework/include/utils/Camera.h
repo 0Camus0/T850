@@ -17,6 +17,9 @@ public:
 	void	CreatePojectionPerspective();
 	void	CreatePojectionOrtho();
 	void    CreatePojection();
+	float	ProjectionFov() const;
+	bool	SetViewportSize(int width, int height);
+	void	SetPortraitHorizontalFov(bool enabled);
 
 	void	SetLookAt(XVECTOR3 v);
 
@@ -63,6 +66,10 @@ public:
 
 	bool		LeftHanded;
 	bool		Ortho;
+	// Upright phone rule: when enabled, aspect < 1 treats Fov as horizontal and
+	// widens the vertical projection FOV. Off by default so desktop and editor
+	// cameras keep vertical FOV at every aspect ratio.
+	bool		PortraitHorizontalFov;
 
   XVECTOR3  LastFrameEye;
 	XVECTOR3	Eye;

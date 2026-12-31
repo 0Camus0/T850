@@ -245,7 +245,7 @@ namespace t850 {
         out << name << ">=" << value;
         any = true;
       };
-      // Log order mirrors the Apple target summary in the design (§2.3).
+      // Keep the Apple target summary fields in a stable order.
       append("maxColorAttachments", limits.maxColorAttachments);
       append("maxColorBytesPerPixel", limits.maxColorBytesPerPixel);
       append("maxSamplersPerStage", limits.maxSamplersPerStage);
@@ -346,14 +346,14 @@ namespace t850 {
       {"macOS", "macos", "macos", "", "",
        {}, // layouts: default fallback (the shared 36 B/px gbuffer)
        {}, // default texture format policy
-       {}, // targetShaders: empty in B1 (shared .metal files)
+       {"FS_Mesh", "FS_Quad"}, // target shaders under Shaders/targets/macos/
        "", // any backend
        {"auto", "metal", "spirv"},
        AppleTargetLimits(36)},
       {"iOS", "ios", "ios", "", "",
        {{"gbuffer", {"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}}},
        {}, // default texture format policy
-       {}, // targetShaders: empty in B1 (shared .metal files)
+       {"FS_Mesh", "FS_Quad"}, // target shaders under Shaders/targets/ios/
        "metal",
        {"auto", "metal"},
        AppleTargetLimits(32)},

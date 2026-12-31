@@ -224,6 +224,8 @@ SceneProps() : ActiveCamera(0), ActiveLights(1), ActiveLightCamera(0), ActiveGau
   bool AutoFocus = false;
 };
 
+void ApplyViewportToSceneCameras(SceneProps& props, int width, int height);
+
 class ScopedPrimaryCameraOverride {
 public:
 	ScopedPrimaryCameraOverride(SceneProps& props);

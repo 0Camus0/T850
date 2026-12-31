@@ -291,7 +291,7 @@ void MutableMesh::Transform(float* transform) {
 void MutableMesh::FillFrameConstants(const Camera& camera, RenderMesh::MeshFrameCBuffer& frame) const {
   frame = RenderMesh::MeshFrameCBuffer{};
   frame.CameraPos = camera.Eye;
-  frame.CameraInfo = XVECTOR3(camera.NPlane, camera.FPlane, camera.Fov, 0.0f);
+  frame.CameraInfo = XVECTOR3(camera.NPlane, camera.FPlane, camera.ProjectionFov(), 0.0f);
   if (!pScProp || pScProp->Lights.empty()) return;
 
   frame.Light0Pos = pScProp->Lights[0].Position;

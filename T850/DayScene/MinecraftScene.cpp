@@ -3483,23 +3483,35 @@ void MinecraftScene::InitVars() {
     SceneProp.SSAOKernel.Update();
   }
 
-  auto initCamera = [](const t850::scene::SceneCameraDesc& source, Camera& camera) {
+#if defined(OS_IOS)
+  float viewportAspect = 16.0f / 9.0f;
+  if (pFramework && pFramework->pVideoDriver &&
+      pFramework->pVideoDriver->width > 0 && pFramework->pVideoDriver->height > 0) {
+    viewportAspect = static_cast<float>(pFramework->pVideoDriver->width) /
+                     static_cast<float>(pFramework->pVideoDriver->height);
+  } else if (g_config.width > 0 && g_config.height > 0) {
+    viewportAspect = static_cast<float>(g_config.width) / static_cast<float>(g_config.height);
+  }
+#else
+  const float viewportAspect = 16.0f / 9.0f;
+#endif
+  auto initCamera = [viewportAspect](const t850::scene::SceneCameraDesc& source, Camera& camera) {
     const XVECTOR3 eye(source.position.x, source.position.y, source.position.z, 1.0f);
     if (source.type == 1)
       camera.InitOrtho(eye, source.ortho_w, source.ortho_h,
                        source.near_plane, source.far_plane, true);
     else
-      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), 16.0f / 9.0f,
+      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), viewportAspect,
                              source.near_plane, source.far_plane, true);
     camera.SetLookAt(XVECTOR3(source.target.x, source.target.y, source.target.z, 1.0f));
   };
-  auto initLightCamera = [](const t850::scene::SceneLightCameraDesc& source, Camera& camera) {
+  auto initLightCamera = [viewportAspect](const t850::scene::SceneLightCameraDesc& source, Camera& camera) {
     const XVECTOR3 eye(source.position.x, source.position.y, source.position.z, 1.0f);
     if (source.type == 1)
       camera.InitOrtho(eye, source.ortho_w, source.ortho_h,
                        source.near_plane, source.far_plane, true);
     else
-      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), 16.0f / 9.0f,
+      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), viewportAspect,
                              source.near_plane, source.far_plane, true);
     camera.SetLookAt(XVECTOR3(source.target.x, source.target.y, source.target.z, 1.0f));
   };
@@ -3534,6 +3546,7 @@ void MinecraftScene::InitVars() {
 
   ActiveCam = &Cam;
   SceneProp.AddCamera(ActiveCam);
+  SceneProp.AddCamera(&SpectatorCam);
   SceneProp.pCullingCamera = &Cam;
   SceneProp.AddLightCamera(&LightCam);
 

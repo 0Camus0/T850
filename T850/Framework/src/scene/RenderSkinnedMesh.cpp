@@ -1294,7 +1294,7 @@ namespace t850 {
       RenderMesh::CBuffer baseCB;
       XMATRIX44 WVP = transform * VP;
       XMATRIX44 WorldView = transform * pActualCamera->View;
-      XVECTOR3 infoCam = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane, pActualCamera->Fov, 1.0f);
+      XVECTOR3 infoCam = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane, pActualCamera->ProjectionFov(), 1.0f);
 
       baseCB.WVP = WVP;
       baseCB.World = transform;

@@ -123,6 +123,25 @@ void	SceneProps::RemoveLightCamera(unsigned int index) {
 	pLightCameras.erase(pLightCameras.begin() + index);
 }
 
+void ApplyViewportToSceneCameras(SceneProps& props, int width, int height) {
+	if (width <= 0 || height <= 0)
+		return;
+	std::vector<Camera*> updated;
+	updated.reserve(props.pCameras.size() + 1);
+	const auto apply = [&](Camera* cam) {
+		if (!cam)
+			return;
+		if (std::find(updated.begin(), updated.end(), cam) != updated.end())
+			return;
+		updated.push_back(cam);
+		cam->SetPortraitHorizontalFov(true);
+		cam->SetViewportSize(width, height);
+	};
+	for (Camera* cam : props.pCameras)
+		apply(cam);
+	apply(props.pCullingCamera);
+}
+
 template<typename T>
 T RandRange(T m, T M) {
 	T r = static_cast <T> (rand()) / static_cast <T> (RAND_MAX);

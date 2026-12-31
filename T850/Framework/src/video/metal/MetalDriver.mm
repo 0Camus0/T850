@@ -22,6 +22,9 @@
 #include <debug/Profiler.h>
 #include <debug/RuntimeTelemetry.h>
 #include <debug/RenderTrace.h>
+#if T850_ENABLE_GPU_PROFILING
+#include <debug/GpuTimestampProfiler.h>
+#endif
 
 #include <algorithm>
 #include <cassert>
@@ -284,7 +287,7 @@ static const char* MTLFormatName(uint32_t pf) {
   }
 }
 
-// Bytes per pixel of one colour attachment (same table as the target design §2.4;
+// Bytes per pixel of one colour attachment (kept in sync with the RuntimeProfile format table;
 // depth is not counted).
 static uint32_t ColorBytesPerPixelForBaseRT(int fmt) {
   switch (fmt) {
@@ -746,6 +749,9 @@ struct MetalDriver::Impl {
       desc.depthAttachment.storeAction = MTLStoreActionStore;
       desc.depthAttachment.clearDepth = 0.0;
     }
+#if T850_ENABLE_GPU_PROFILING
+    if (drv) drv->ConfigureMetalRenderPassForTimestamps((__bridge void*)desc);
+#endif
     encoder = [cmd renderCommandEncoderWithDescriptor:desc];
     if (!encoder) return false;
     passDesc = desc;
@@ -783,6 +789,9 @@ struct MetalDriver::Impl {
       desc.depthAttachment.storeAction = MTLStoreActionStore;
       desc.depthAttachment.clearDepth = 0.0;
     }
+#if T850_ENABLE_GPU_PROFILING
+    if (drv) drv->ConfigureMetalRenderPassForTimestamps((__bridge void*)desc);
+#endif
     encoder = [cmd renderCommandEncoderWithDescriptor:desc];
     if (!encoder) return false;
     passDesc = desc;
@@ -1018,6 +1027,325 @@ struct MetalDriver::Impl {
   bool EncodeStageArgs(MetalShader* shader, bool vertexStage);
   void ReopenCurrentPass();
 };
+
+#if T850_ENABLE_GPU_PROFILING
+namespace {
+
+// One timestamp sample pair per command encoder. Apple GPUs support stage-boundary
+// counter sampling through pass sample-buffer attachments (the encoder-level
+// sampleCountersInBuffer method is unavailable on Apple family 9/M5), so each render or
+// compute encoder attaches a start/end pair from its pass descriptor. Timestamps are GPU
+// nanoseconds from the MTLCommonCounterSetTimestamp counter set.
+constexpr uint32_t kMetalTimestampSamplesPerBatch = 4096; // max shared timestamp buffer (32768 B)
+// Metal does not map regions to a fixed query pool: encoder timestamps use their own
+// sample slots, so it can track more regions per frame than the query-pool backends.
+constexpr uint32_t kMetalTimestampMaxRegions = 1024;
+
+struct MetalTimestampCompletion {
+  std::atomic<bool> done{false};
+  bool success = false;
+  double gpuStart = 0.0;
+  double gpuEnd = 0.0;
+};
+
+struct MetalTimestampRegionCapture {
+  uint32_t firstStartSample = 0;
+  uint32_t lastEndSample = 0;
+  bool sampled = false;
+};
+
+class MetalGpuTimestampBackend final : public GpuTimestampBackend {
+public:
+  const char* Name() const override { return "metal"; }
+  const char* TimestampSource() const override {
+    return m_useCounterBuffer ? "counter-sample-buffer" : "command-buffer";
+  }
+
+  bool Init(BaseDriver* driver, std::size_t capacity) override {
+    if (!driver || driver->m_currentAPI != GraphicsApi::METAL) return false;
+    m_driver = static_cast<MetalDriver*>(driver);
+    id<MTLDevice> device = (__bridge id<MTLDevice>)m_driver->GetMTLDevice();
+    if (!device) return false;
+    m_ring = std::make_unique<GpuTimestampBatchRing>(capacity);
+    m_slots.resize(capacity);
+    for (Slot& slot : m_slots) {
+      slot.layout.maxRegions = kMetalTimestampMaxRegions;
+      slot.layout.maxQueries = 2 + kMetalTimestampMaxRegions * 2;
+    }
+
+    id<MTLCounterSet> timestampSet = nil;
+    for (id<MTLCounterSet> set in device.counterSets) {
+      if (set.name && [set.name isEqualToString:MTLCommonCounterSetTimestamp]) {
+        timestampSet = set;
+        break;
+      }
+    }
+    const bool stageBoundary =
+        [device supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary] ? true : false;
+    m_useCounterBuffer = timestampSet != nil && stageBoundary;
+    if (m_useCounterBuffer) {
+      MTLCounterSampleBufferDescriptor* desc = [MTLCounterSampleBufferDescriptor new];
+      desc.counterSet = timestampSet;
+      desc.storageMode = MTLStorageModeShared;
+      desc.sampleCount = kMetalTimestampSamplesPerBatch;
+      desc.label = @"T850 GPU timestamps";
+      for (Slot& slot : m_slots) {
+        NSError* error = nil;
+        slot.counterBuffer = [device newCounterSampleBufferWithDescriptor:desc error:&error];
+        if (!slot.counterBuffer) {
+          T8_LOG_INFO("[Metal][GpuTimestamp] counter sample buffer creation failed (%s); using command-buffer times",
+                      MetalErrorText(error));
+          m_useCounterBuffer = false;
+          break;
+        }
+      }
+      if (!m_useCounterBuffer) {
+        for (Slot& slot : m_slots) slot.counterBuffer = nil;
+      }
+    }
+    T8_LOG_INFO("[Metal][GpuTimestamp] method=%s counterSet=%s stageBoundary=%d sampleCapacity=%u pendingCapacity=%zu",
+                TimestampSource(), timestampSet ? "timestamp" : "none", stageBoundary ? 1 : 0,
+                kMetalTimestampSamplesPerBatch, capacity);
+    return true;
+  }
+
+  bool BeginFrame(uint64_t frame) override {
+    if (m_activeSlot || !m_ring) return false;
+    const auto slot = m_ring->Acquire(frame, m_ring->Generation());
+    if (!slot) return false;
+    m_activeSlot = *slot;
+    Slot& state = m_slots[*slot];
+    state.layout.BeginFrame();
+    state.regions.clear();
+    state.regions.resize(0);
+    state.encoders.clear();
+    state.sampleCountUsed = 0;
+    state.completion.reset();
+    return true;
+  }
+
+  bool BeginRegion(std::string_view name) override {
+    if (!m_activeSlot) return false;
+    Slot& state = m_slots[*m_activeSlot];
+    if (!state.layout.BeginRegion(name)) return false;
+    if (state.regions.size() < state.layout.regions.size())
+      state.regions.resize(state.layout.regions.size());
+    return true;
+  }
+
+  void EndRegion() override {
+    if (!m_activeSlot) return;
+    m_slots[*m_activeSlot].layout.EndRegion();
+  }
+
+  void EndFrame() override {
+    if (!m_activeSlot) return;
+    Slot& state = m_slots[*m_activeSlot];
+    while (!state.layout.activeRegions.empty()) state.layout.EndRegion();
+    state.layout.EndFrame();
+  }
+
+  // Must run before [commandBuffer commit]: Metal rejects addCompletedHandler after commit.
+  void AttachCompletionHandler(void* commandBuffer) {
+    if (!m_activeSlot) return;
+    Slot& state = m_slots[*m_activeSlot];
+    if (!state.completion) state.completion = std::make_shared<MetalTimestampCompletion>();
+    auto completion = state.completion;
+    id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)commandBuffer;
+    if (!cb) {
+      completion->done.store(true, std::memory_order_release);
+      return;
+    }
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+      completion->success = completed && completed.status == MTLCommandBufferStatusCompleted;
+      completion->gpuStart = completed ? completed.GPUStartTime : 0.0;
+      completion->gpuEnd = completed ? completed.GPUEndTime : 0.0;
+      completion->done.store(true, std::memory_order_release);
+    }];
+  }
+
+  void OnSubmitted(uint64_t submissionToken) override {
+    if (!m_activeSlot) return;
+    const std::size_t slotIndex = *m_activeSlot;
+    const uint64_t generation = m_ring->Generation();
+    Slot& state = m_slots[slotIndex];
+    const uint32_t queryCount = state.layout.queryCount;
+    if (!m_ring->MarkSubmitted(slotIndex, generation, submissionToken, queryCount)) {
+      m_activeSlot.reset();
+      return;
+    }
+    if (!state.completion) {
+      state.completion = std::make_shared<MetalTimestampCompletion>();
+      id<MTLCommandBuffer> cb = m_driver->GetImpl()->lastCommandBuffer;
+      if (cb && (cb.status == MTLCommandBufferStatusCompleted ||
+                 cb.status == MTLCommandBufferStatusError)) {
+        state.completion->success = cb.status == MTLCommandBufferStatusCompleted;
+        state.completion->gpuStart = cb.GPUStartTime;
+        state.completion->gpuEnd = cb.GPUEndTime;
+      }
+      state.completion->done.store(true, std::memory_order_release);
+    }
+    m_activeSlot.reset();
+  }
+
+  // Reserve a start/end sample pair for an encoder whose pass descriptor is about to be
+  // created; attach it to every active region (nested pass/kernel share the encoder bounds).
+  bool CaptureEncoder(void** outSampleBuffer, uint32_t* outStartSample, uint32_t* outEndSample) {
+    if (!m_useCounterBuffer || !m_activeSlot) return false;
+    Slot& state = m_slots[*m_activeSlot];
+    if (!state.counterBuffer) return false;
+    if (state.sampleCountUsed + 2 > kMetalTimestampSamplesPerBatch) return false;
+    const uint32_t start = state.sampleCountUsed++;
+    const uint32_t end = state.sampleCountUsed++;
+    state.encoders.push_back({start, end});
+    for (const std::size_t regionIndex : state.layout.activeRegions) {
+      if (regionIndex >= state.regions.size()) continue;
+      MetalTimestampRegionCapture& capture = state.regions[regionIndex];
+      if (!capture.sampled) {
+        capture.firstStartSample = start;
+        capture.sampled = true;
+      }
+      capture.lastEndSample = end;
+    }
+    *outSampleBuffer = (__bridge void*)state.counterBuffer;
+    *outStartSample = start;
+    *outEndSample = end;
+    return true;
+  }
+
+  void Poll(uint64_t currentFrame, std::vector<GpuTimestampSample>& samples) override {
+    if (!m_ring) return;
+    for (std::size_t slotIndex = 0; slotIndex < m_ring->Capacity(); ++slotIndex) {
+      const GpuTimestampBatch batch = m_ring->Batch(slotIndex);
+      if (batch.state != GpuTimestampBatchState::Submitted) continue;
+      Slot& state = m_slots[slotIndex];
+      const auto completion = state.completion;
+      if (!completion || !completion->done.load(std::memory_order_acquire)) continue;
+      if (!completion->success) {
+        m_ring->MarkFailed(slotIndex, batch.generation);
+        state.completion.reset();
+        continue;
+      }
+
+      std::vector<uint64_t> timestamps;
+      if (m_useCounterBuffer && state.counterBuffer && state.sampleCountUsed > 0) {
+        NSData* resolved = [state.counterBuffer
+            resolveCounterRange:NSMakeRange(0, state.sampleCountUsed)];
+        if (resolved && resolved.length >= state.sampleCountUsed * sizeof(uint64_t)) {
+          const uint64_t* values = static_cast<const uint64_t*>(resolved.bytes);
+          timestamps.assign(values, values + state.sampleCountUsed);
+        }
+      }
+      const auto sampleValue = [&timestamps](uint32_t index, uint64_t& out) {
+        if (index >= timestamps.size()) return false;
+        const uint64_t value = timestamps[index];
+        if (value == 0 || value == MTLCounterErrorValue) return false;
+        out = value;
+        return true;
+      };
+
+      bool frameValid = false;
+      double frameMs = 0.0;
+      if (!state.encoders.empty()) {
+        uint64_t begin = 0, end = 0;
+        if (sampleValue(state.encoders.front().start, begin) &&
+            sampleValue(state.encoders.back().end, end) && end >= begin) {
+          frameMs = static_cast<double>(end - begin) / 1000000.0;
+          frameValid = true;
+        }
+      }
+      if (!frameValid && completion->gpuEnd > completion->gpuStart) {
+        frameMs = (completion->gpuEnd - completion->gpuStart) * 1000.0;
+        frameValid = true;
+      }
+      if (!frameValid) {
+        m_ring->MarkFailed(slotIndex, batch.generation);
+        state.completion.reset();
+        continue;
+      }
+
+      const uint64_t latency = currentFrame >= batch.frame ? currentFrame - batch.frame : 0;
+      samples.push_back({batch.frame, "gpu.frame", frameMs, latency, true});
+      for (std::size_t regionIndex = 0; regionIndex < state.layout.regions.size(); ++regionIndex) {
+        const GpuTimestampRegionRange& region = state.layout.regions[regionIndex];
+        bool valid = false;
+        double ms = 0.0;
+        if (regionIndex < state.regions.size() && state.regions[regionIndex].sampled) {
+          uint64_t begin = 0, end = 0;
+          if (sampleValue(state.regions[regionIndex].firstStartSample, begin) &&
+              sampleValue(state.regions[regionIndex].lastEndSample, end) && end >= begin) {
+            ms = static_cast<double>(end - begin) / 1000000.0;
+            valid = true;
+          }
+        }
+        samples.push_back({batch.frame, region.name, ms, latency, valid});
+      }
+      m_ring->MarkReady(slotIndex, batch.generation);
+      state.completion.reset();
+    }
+    m_ring->ConsumeTerminal(m_ring->Generation());
+  }
+
+  const GpuTimestampBatchStats& Stats() const override { return m_ring->Stats(); }
+
+private:
+  struct EncoderSample {
+    uint32_t start = 0;
+    uint32_t end = 0;
+  };
+  struct Slot {
+    __strong id<MTLCounterSampleBuffer> counterBuffer = nil;
+    std::shared_ptr<MetalTimestampCompletion> completion;
+    GpuTimestampQueryLayout layout;
+    std::vector<MetalTimestampRegionCapture> regions;
+    std::vector<EncoderSample> encoders;
+    uint32_t sampleCountUsed = 0;
+  };
+
+  MetalDriver* m_driver = nullptr;
+  std::unique_ptr<GpuTimestampBatchRing> m_ring;
+  std::vector<Slot> m_slots;
+  std::optional<std::size_t> m_activeSlot;
+  bool m_useCounterBuffer = false;
+};
+
+} // namespace
+
+std::unique_ptr<GpuTimestampBackend> CreateMetalGpuTimestampBackend(BaseDriver* driver) {
+  (void)driver;
+  return std::make_unique<MetalGpuTimestampBackend>();
+}
+
+void MetalDriver::ConfigureMetalRenderPassForTimestamps(void* mtlRenderPassDescriptor) {
+  if (!g_gpuTimestampProfiler || !mtlRenderPassDescriptor) return;
+  auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend());
+  if (!backend) return;
+  void* sampleBuffer = nullptr;
+  uint32_t start = 0, end = 0;
+  if (!backend->CaptureEncoder(&sampleBuffer, &start, &end)) return;
+  MTLRenderPassDescriptor* descriptor = (__bridge MTLRenderPassDescriptor*)mtlRenderPassDescriptor;
+  MTLRenderPassSampleBufferAttachmentDescriptor* attachment = descriptor.sampleBufferAttachments[0];
+  attachment.sampleBuffer = (__bridge id<MTLCounterSampleBuffer>)sampleBuffer;
+  attachment.startOfVertexSampleIndex = start;
+  attachment.endOfVertexSampleIndex = MTLCounterDontSample;
+  attachment.startOfFragmentSampleIndex = MTLCounterDontSample;
+  attachment.endOfFragmentSampleIndex = end;
+}
+
+void MetalDriver::ConfigureMetalComputePassForTimestamps(void* mtlComputePassDescriptor) {
+  if (!g_gpuTimestampProfiler || !mtlComputePassDescriptor) return;
+  auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend());
+  if (!backend) return;
+  void* sampleBuffer = nullptr;
+  uint32_t start = 0, end = 0;
+  if (!backend->CaptureEncoder(&sampleBuffer, &start, &end)) return;
+  MTLComputePassDescriptor* descriptor = (__bridge MTLComputePassDescriptor*)mtlComputePassDescriptor;
+  MTLComputePassSampleBufferAttachmentDescriptor* attachment = descriptor.sampleBufferAttachments[0];
+  attachment.sampleBuffer = (__bridge id<MTLCounterSampleBuffer>)sampleBuffer;
+  attachment.startOfEncoderSampleIndex = start;
+  attachment.endOfEncoderSampleIndex = end;
+}
+#endif // T850_ENABLE_GPU_PROFILING
 
 // ══════════════════════════════════════════════════════
 //  Samplers
@@ -1788,6 +2116,22 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
   const std::string fsStem = StemOf(fs_name, &fsNamed);
   const bool isNamed = vsNamed && fsNamed;
 
+  const ProfileTargetDesc& activeTarget = GetActiveProfileTarget();
+  auto IsTargetShader = [&](const std::string& stem) -> bool {
+    return std::find(activeTarget.targetShaders.begin(), activeTarget.targetShaders.end(), stem) !=
+           activeTarget.targetShaders.end();
+  };
+  auto NativePathFor = [&](const std::string& stem) -> std::string {
+    if (IsTargetShader(stem)) {
+      return "Shaders/targets/" + activeTarget.name + "/" + stem + ".metal";
+    }
+    return "Shaders/" + stem + ".metal";
+  };
+  const bool vsTarget = isNamed && IsTargetShader(vsStem);
+  const bool fsTarget = isNamed && IsTargetShader(fsStem);
+  const std::string vsPath = isNamed ? NativePathFor(vsStem) : std::string();
+  const std::string fsPath = isNamed ? NativePathFor(fsStem) : std::string();
+
   metal::GraphicsResult result;
   std::string error;
   std::string sourceTag;
@@ -1813,36 +2157,47 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
 
   bool usedNative = false;
   bool nativeAttempted = false;
-  std::string failPath, failReason;
+  bool targetFailure = false;
+  std::string failPath, failStem, failReason;
   if (flow != "spirv" && isNamed) {
     nativeAttempted = true;
-    const std::string vsPath = "Shaders/" + vsStem + ".metal";
-    const std::string fsPath = "Shaders/" + fsStem + ".metal";
+    const metal::NativeIncludeReader readInclude = [](const std::string& includePath,
+                                                      std::string& text) {
+      return ResourceLocator::Instance().ReadText("Shaders/" + includePath, text);
+    };
     std::string vsRaw, fsRaw, vsPre, fsPre, diag;
     bool ok = true;
-    if (!ResourceLocator::Instance().ReadText(vsPath, vsRaw)) { ok = false; failPath = vsPath; failReason = "missing"; }
-    else if (!ResourceLocator::Instance().ReadText(fsPath, fsRaw)) { ok = false; failPath = fsPath; failReason = "missing"; }
-    if (ok && !metal::PreprocessNativeMetal(vsRaw, vsPath, m_sourceDefines, vsPre, diag)) {
-      ok = false; failPath = vsPath; failReason = diag.empty() ? "preprocess failed" : diag;
+    auto failOn = [&](const std::string& path, const std::string& stem, bool isTarget,
+                      const std::string& reason) {
+      ok = false;
+      failPath = path;
+      failStem = stem;
+      targetFailure = isTarget;
+      failReason = reason;
+    };
+    if (!ResourceLocator::Instance().ReadText(vsPath, vsRaw)) failOn(vsPath, vsStem, vsTarget, "missing");
+    else if (!ResourceLocator::Instance().ReadText(fsPath, fsRaw)) failOn(fsPath, fsStem, fsTarget, "missing");
+    if (ok && !metal::PreprocessNativeMetal(vsRaw, vsPath, m_sourceDefines, vsPre, diag, readInclude)) {
+      failOn(vsPath, vsStem, vsTarget, diag.empty() ? "preprocess failed" : diag);
     }
-    if (ok && !metal::PreprocessNativeMetal(fsRaw, fsPath, m_sourceDefines, fsPre, diag)) {
-      ok = false; failPath = fsPath; failReason = diag.empty() ? "preprocess failed" : diag;
+    if (ok && !metal::PreprocessNativeMetal(fsRaw, fsPath, m_sourceDefines, fsPre, diag, readInclude)) {
+      failOn(fsPath, fsStem, fsTarget, diag.empty() ? "preprocess failed" : diag);
     }
     if (ok) {
       metal::GraphicsResult nativeRes;
       std::string perr;
       if (!metal::ParseNativeGraphicsStages(vsPre, fsPre, vs_name, fs_name, nativeRes, &perr) ||
           !nativeRes.vs.valid || !nativeRes.fs.valid) {
-        ok = false;
-        failPath = perr.rfind("vertex:", 0) == 0 ? vsPath : fsPath;
-        failReason = perr.empty() ? "parse failed" : perr;
+        const bool vsError = perr.rfind("vertex:", 0) == 0;
+        failOn(vsError ? vsPath : fsPath, vsError ? vsStem : fsStem,
+               vsError ? vsTarget : fsTarget, perr.empty() ? "parse failed" : perr);
       } else {
         std::string why;
         const std::string nativeDbg = vsStem + "_" + fsStem + "_native";
         if (!CompileStages(nativeRes, nativeDbg, &why)) {
-          ok = false;
-          failPath = why.rfind("VS ", 0) == 0 ? vsPath : fsPath;
-          failReason = why;
+          const bool vsError = why.rfind("VS ", 0) == 0 || why.rfind("missing VS ", 0) == 0;
+          failOn(vsError ? vsPath : fsPath, vsError ? vsStem : fsStem,
+                 vsError ? vsTarget : fsTarget, why);
         } else {
           result = std::move(nativeRes);
           usedNative = true;
@@ -1851,8 +2206,19 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
         }
       }
     }
-    if (!ok && flow == "metal") {
-      T8_LOG_ERROR("[Metal] Native shader '%s' failed (%s)", failPath.c_str(), failReason.c_str());
+    if (!ok && (flow == "metal" || targetFailure)) {
+      if (targetFailure) {
+        if (failReason == "missing") {
+          T8_LOG_ERROR("[Metal] Native target shader missing: target='%s' shader='%s' path='%s'",
+                       activeTarget.name.c_str(), failStem.c_str(), failPath.c_str());
+        } else {
+          T8_LOG_ERROR("[Metal] Native target shader failed: target='%s' shader='%s' path='%s' (%s)",
+                       activeTarget.name.c_str(), failStem.c_str(), failPath.c_str(),
+                       failReason.c_str());
+        }
+      } else {
+        T8_LOG_ERROR("[Metal] Native shader '%s' failed (%s)", failPath.c_str(), failReason.c_str());
+      }
       return false;
     }
   } else if (flow == "metal" && !isNamed) {
@@ -1941,9 +2307,15 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
   recordStage(m_vs);
   recordStage(m_fs);
 
-  T8_LOG_INFO("[Metal] Shader '%s'/'%s': VS args=%zu (encLen=%u) FS args=%zu (encLen=%u) inputs=%zu stride=%d stageIn=%d source=%s",
+  std::string nativePathInfo;
+  if (usedNative) {
+    nativePathInfo = " nativeVS='" + vsPath + "' nativeFS='" + fsPath + "'";
+  }
+  T8_LOG_INFO("[Metal] Shader '%s'/'%s': VS args=%zu (encLen=%u) FS args=%zu (encLen=%u) inputs=%zu stride=%d stageIn=%d source=%s target='%s'%s",
               vs_name.c_str(), fs_name.c_str(), m_vs.args.size(), m_vsArgEncodedLength,
-              m_fs.args.size(), m_fsArgEncodedLength, m_vs.inputs.size(), vertexStride, (int)usesStageIn, sourceTag.c_str());
+              m_fs.args.size(), m_fsArgEncodedLength, m_vs.inputs.size(), vertexStride,
+              (int)usesStageIn, sourceTag.c_str(), activeTarget.name.c_str(),
+              nativePathInfo.c_str());
   if (std::getenv("T850_METAL_DUMP_ARGS")) {
     auto dumpArgs = [&](const char* stage, const metal::StageResult& st) {
       for (const auto& a : st.args)
@@ -2891,6 +3263,9 @@ void MetalDriver::BeginFrame(FrameTargetMode target) {
   CurrentRT = -1;
   im.frameStarted = true;
   im.StartNewCmd();
+#if T850_ENABLE_GPU_PROFILING
+  if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->BeginFrame();
+#endif
 }
 
 void MetalDriver::EndFrame() {}
@@ -2920,6 +3295,9 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
       im.prePresentOverlayCallback = nullptr;
       cb();
     }
+#if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+#endif
     im.EndEncoder();
     if (im.cmd) {
       if (im.drawable) [im.cmd presentDrawable:im.drawable];
@@ -2930,12 +3308,24 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
       im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
       im.AddFailureHandler(im.lastCommandBuffer, "Frame present");
+#if T850_ENABLE_GPU_PROFILING
+      if (g_gpuTimestampProfiler) {
+        if (auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend()))
+          backend->AttachCompletionHandler((__bridge void*)im.lastCommandBuffer);
+      }
+#endif
       [im.lastCommandBuffer commit];
     } else {
       im.FlushTextureUploads();
     }
+#if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->OnSubmitted(im.lastCommittedSerial);
+#endif
     im.drawable = nil;
   } else {
+#if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+#endif
     im.EndEncoder();
     if (im.cmd) {
       im.FlushTextureUploads();
@@ -2943,10 +3333,19 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
       im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
       im.AddFailureHandler(im.lastCommandBuffer, "Frame submit");
+#if T850_ENABLE_GPU_PROFILING
+      if (g_gpuTimestampProfiler) {
+        if (auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend()))
+          backend->AttachCompletionHandler((__bridge void*)im.lastCommandBuffer);
+      }
+#endif
       [im.lastCommandBuffer commit];
     } else {
       im.FlushTextureUploads();
     }
+#if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->OnSubmitted(im.lastCommittedSerial);
+#endif
     im.drawable = nil;
   }
   im.frameStarted = false;
@@ -3343,6 +3742,40 @@ void MetalDriver::SaveRTToFile(int rtID, int attachment, std::string path) {
       }
       WritePPMFile(path, w, h, rgb);
       T8_LOG_INFO("[Metal] Saved %s.ppm (%ux%u fmt=%s)", path.c_str(), w, h, MTLFormatName(pf));
+      if (GetActiveProfileTarget().name == "ios" && bpp == 4 &&
+          (mpf == MTLPixelFormatRGBA8Unorm || mpf == MTLPixelFormatRGBA8Unorm_sRGB)) {
+        static const std::string kEmissiveSuffix = "GBuffer_Emissive";
+        const size_t slash = path.find_last_of("/\\");
+        const std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
+        bool isEmissive = false;
+        std::string rgbaPath;
+        if (base.size() >= kEmissiveSuffix.size() + 4 &&
+            base.compare(base.size() - kEmissiveSuffix.size() - 4,
+                         kEmissiveSuffix.size(), kEmissiveSuffix) == 0 &&
+            base.compare(base.size() - 4, 4, ".ppm") == 0) {
+          isEmissive = true;
+          rgbaPath = path.substr(0, path.size() - 4) + ".rgba";
+        } else if (base.size() >= kEmissiveSuffix.size() &&
+                   base.compare(base.size() - kEmissiveSuffix.size(),
+                                kEmissiveSuffix.size(), kEmissiveSuffix) == 0) {
+          isEmissive = true;
+          rgbaPath = path + ".rgba";
+        }
+        if (isEmissive) {
+          std::ofstream sidecar(rgbaPath, std::ios::binary | std::ios::trunc);
+          bool sidecarOk = sidecar.is_open();
+          if (sidecarOk) {
+            sidecar.write(reinterpret_cast<const char*>(rb.bytes.data()),
+                          static_cast<std::streamsize>(rb.bytes.size()));
+            sidecarOk = sidecar.good();
+          }
+          if (!sidecarOk) {
+            T8_LOG_ERROR("[Metal] Failed to write RGBA sidecar '%s'", rgbaPath.c_str());
+          } else {
+            T8_LOG_INFO("[Metal] Saved %s (%ux%u RGBA8)", rgbaPath.c_str(), w, h);
+          }
+        }
+      }
     }
   }
   if (!ok) T8_LOG_ERROR("[Metal] SaveRTToFile failed rt=%d attachment=%d (%ux%u fmt=%s)", rtID, attachment, w, h, MTLFormatName(pf));

@@ -418,7 +418,15 @@ void App::InitVars() {
   m_devLayer.SetActiveScene(m_actualScene);
 #endif
 
-  Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 2.0f, 12000.0f);
+#if defined(OS_IOS)
+  const float initialViewportAspect =
+      (g_config.width > 0 && g_config.height > 0)
+          ? static_cast<float>(g_config.width) / static_cast<float>(g_config.height)
+          : 1280.0f / 720.0f;
+#else
+  const float initialViewportAspect = 1280.0f / 720.0f;
+#endif
+  Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), initialViewportAspect, 2.0f, 12000.0f);
   Cam.Speed = 10.0f;
   Cam.Eye = XVECTOR3(0.0f, 9.75f, -31.0f);
   Cam.Pitch = 0.14f;
@@ -597,7 +605,27 @@ void App::DestroyAssets() {
    t850::GetEngineContext().physics = nullptr;
 }
 
+void App::UpdateViewportCameras() {
+#if defined(OS_IOS)
+  if (!pFramework || !pFramework->pVideoDriver) {
+    return;
+  }
+  const int width = pFramework->pVideoDriver->width;
+  const int height = pFramework->pVideoDriver->height;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  ApplyViewportToSceneCameras(SceneProp, width, height);
+  if (m_actualScene) {
+    ApplyViewportToSceneCameras(m_actualScene->SceneProp, width, height);
+  }
+  Cam.SetPortraitHorizontalFov(true);
+  Cam.SetViewportSize(width, height);
+#endif
+}
+
 void App::OnUpdate() {
+   UpdateViewportCameras();
 #if T850_ENABLE_GPU_PROFILING
    if (t850::g_gpuTimestampProfiler) {
      t850::g_gpuTimestampProfiler->Poll();
@@ -771,6 +799,7 @@ bool App::RunOffscreenBenchmarkFastPath(float initialDtSecs) {
   int batchFrames = 0;
 
   while (batchFrames < kMaxOffscreenFramesPerPresent) {
+    UpdateViewportCameras();
     const auto benchmarkFrameStart = std::chrono::steady_clock::now();
     dayScene = dynamic_cast<DayScene*>(m_actualScene);
     if (dayScene && dayScene->IsBenchmarkSimulationHeld()) {

@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -90,13 +91,20 @@ bool TranslateComputeShader(const std::string& hlsl, const std::string& entryPoi
 
 // ── Native Metal (.metal) parsing + preprocessing ─────────────────────────────
 
+// Reads an included shader path (exactly as written between the quotes, e.g.
+// "include/FS_MeshCommon.inc") and returns the file text in `out`.
+using NativeIncludeReader = std::function<bool(const std::string& path, std::string& out)>;
+
 // Preprocess a native .metal source: strips the required `#include <metal_stdlib>` line,
+// expands double-quoted `#include "include/...inc"` lines recursively through `readInclude`
+// (paths relative to the Shaders asset root, include-once, depth limit 16, cycle checks),
 // prepends "#define T850_METAL 1" and the engine defines (same "#define ...\n" string the
 // HLSL path uses), runs t850::PreprocessShader (simplecpp) and re-emits
-// "#include <metal_stdlib>\n" + preprocessed text. Rejects other #include/#pragma.
+// "#include <metal_stdlib>\n" + preprocessed text. Rejects #pragma and other #include forms.
 bool PreprocessNativeMetal(const std::string& source, const std::string& name,
                            const std::string& defines, std::string& output,
-                           std::string& diagnostic);
+                           std::string& diagnostic,
+                           const NativeIncludeReader& readInclude = {});
 
 // Parse the raw `// T850-THREADGROUP: X Y Z` comment from a native compute source.
 bool ParseNativeThreadgroup(const std::string& rawSource, std::array<uint32_t, 3>& localSize,

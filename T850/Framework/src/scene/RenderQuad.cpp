@@ -427,7 +427,7 @@ namespace t850 {
       int selected = pScProp->ActiveLightCamera;
       CnstBuffer.WVPLight = pScProp->pLightCameras[selected]->VP;
       CnstBuffer.LightCameraPos = pScProp->pLightCameras[selected]->Eye;
-      CnstBuffer.LightCameraInfo = XVECTOR3(pScProp->pLightCameras[selected]->NPlane, pScProp->pLightCameras[selected]->FPlane, pScProp->pLightCameras[selected]->Fov, 1.0f);
+      CnstBuffer.LightCameraInfo = XVECTOR3(pScProp->pLightCameras[selected]->NPlane, pScProp->pLightCameras[selected]->FPlane, pScProp->pLightCameras[selected]->ProjectionFov(), 1.0f);
     }
 
     if (pass == PassType::DEFERRED || pass == PassType::DEFERRED_LDR || pass == PassType::DEFERRED_LIGHT_VOLUME) {
@@ -694,7 +694,7 @@ namespace t850 {
         }
       }
 
-      CnstBuffer.CameraInfo = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane, pActualCamera->Fov, float(packedLights));
+      CnstBuffer.CameraInfo = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane, pActualCamera->ProjectionFov(), float(packedLights));
       if (!useTiledLightPass) {
         pScProp->DebugDeferredLightsSceneTotal = sceneLightCount;
         pScProp->DebugDeferredLightsActiveLimit = activeLightLimit;
@@ -731,7 +731,7 @@ namespace t850 {
     // Keep active-camera data for depth reconstruction and SSAO. Cascade
     // selection uses the stable player/culling camera matrices instead.
     CnstBuffer.CameraInfo = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane,
-                                     pActualCamera->Fov, 1.0f);
+                                     pActualCamera->ProjectionFov(), 1.0f);
     // Upload the effective shadow projection runtime data to slot b2.
     UploadShadowSamplingCB(*pScProp);
     Camera* cascadeCamera = pScProp->pCullingCamera ? pScProp->pCullingCamera : pActualCamera;
@@ -750,7 +750,7 @@ namespace t850 {
       for (int cascade = 0; cascade < 6; ++cascade)
         CnstBuffer.LightColors[cascade] = pScProp->CascadeDebugColors[cascade];
       CnstBuffer.CameraInfo = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane,
-                                       pActualCamera->Fov, 1.0f);
+                                       pActualCamera->ProjectionFov(), 1.0f);
       UploadShadowSamplingCB(*pScProp);
       Camera* cascadeCamera = pScProp->pCullingCamera ? pScProp->pCullingCamera : pActualCamera;
       CnstBuffer.World = cascadeCamera->View;

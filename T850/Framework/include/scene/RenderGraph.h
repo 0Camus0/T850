@@ -162,6 +162,7 @@ namespace t850 {
     std::unordered_set<std::string> m_disabledPasses;
     RenderGraphDesc m_sourceDesc;     // exact parsed JSON
     RenderGraphDesc m_effectiveDesc;  // overrides applied + passes expanded
+    std::vector<uint8_t> m_rtColorCountAuthored; // per source RT: JSON had a color_count key
 
     // Merge typed shadow overrides into the effective projection baselines.
     void MergeShadowOverrides(

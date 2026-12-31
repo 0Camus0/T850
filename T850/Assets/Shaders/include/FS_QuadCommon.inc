@@ -1,5 +1,3 @@
-#include <metal_stdlib>
-using namespace metal;
 
 #ifdef NO_ENVIRONMENT
 #define T850_SAMPLE_ENVIRONMENT(t, s, c, l) float4(0.0f, 0.0f, 0.0f, 0.0f)
@@ -337,7 +335,7 @@ fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], f
     float3 F0 = mix(dielectricF0 * specularFactor, Albedo.xyz, float3(metallic));
 
     float depth = tex4.sample(SS4, in.texture0, level(0.0f)).r;
-    float3 emissive = tex8.sample(SS9, in.texture0, level(0.0f)).rgb;
+    float3 emissive = T850ReadGbufferEmissive(tex8, SS9, in.texture0, hposition);
 
     float4 position = ReconstructPosition(in.ClipPos, depth, frame);
 
@@ -560,7 +558,7 @@ fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], f
     float occlusion = saturate(SpecularOcclusionData.a);
     float3 F0 = mix(dielectricF0 * specularFactor, Albedo.xyz, float3(metallic));
     float depth = tex4.sample(SS4, in.texture0, level(0.0f)).r;
-    float3 emissive = tex8.sample(SS9, in.texture0, level(0.0f)).rgb;
+    float3 emissive = T850ReadGbufferEmissive(tex8, SS9, in.texture0, hposition);
 
     // No geometry drawn at this pixel - let clear color show through
     if (depth <= 0.0001f)

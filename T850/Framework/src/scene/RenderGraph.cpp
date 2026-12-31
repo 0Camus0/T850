@@ -49,7 +49,15 @@ RenderGraph& RenderGraph::operator=(RenderGraph&&) noexcept = default;
 
 // ---- JSON loading via glaze ----
 
-bool LoadRenderGraphDescriptor(const std::string& path, RenderGraphDesc& desc) {
+struct RenderGraphRTDescPresenceProbe {
+  std::optional<int> color_count;
+};
+struct RenderGraphPresenceProbe {
+  std::vector<RenderGraphRTDescPresenceProbe> render_targets;
+};
+
+bool LoadRenderGraphDescriptor(const std::string& path, RenderGraphDesc& desc,
+                               std::vector<uint8_t>* colorCountExplicit) {
   LoadingProgress::ScopedStep loadingStep("Loading render graph", path, 1.0f);
   std::string json;
   if (!ResourceLocator::Instance().ReadText(path, json)) {
@@ -62,6 +70,16 @@ bool LoadRenderGraphDescriptor(const std::string& path, RenderGraphDesc& desc) {
     std::string err = glz::format_error(ec, json);
     T8_LOG_ERROR("[RenderGraph] Parse error '%s': %s", path.c_str(), err.c_str());
     return false;
+  }
+
+  if (colorCountExplicit) {
+    colorCountExplicit->assign(desc.render_targets.size(), 0);
+    RenderGraphPresenceProbe probe;
+    auto pec = glz::read<glz::opts{.error_on_unknown_keys = false}>(probe, json);
+    if (!pec && probe.render_targets.size() == desc.render_targets.size()) {
+      for (size_t i = 0; i < probe.render_targets.size(); ++i)
+        (*colorCountExplicit)[i] = probe.render_targets[i].color_count.has_value() ? 1 : 0;
+    }
   }
 
   T8_LOG_INFO("[RenderGraph] Loaded '%s': %zu render targets, %zu passes",
@@ -297,9 +315,12 @@ namespace {
 // layout into concrete color_count/color_formats. The source descriptor keeps the layout
 // name only, so GetSourceDescriptor() exposes the parsed JSON and GetEffectiveDescriptor()
 // exposes the resolved attachment list.
-bool ResolveLayouts(const RenderGraphDesc& source, RenderGraphDesc& resolved, std::string* diagnostic) {
+bool ResolveLayouts(const RenderGraphDesc& source, RenderGraphDesc& resolved,
+                    const std::vector<uint8_t>* colorCountAuthored,
+                    std::string* diagnostic) {
   resolved = source;
-  for (RTDesc& rt : resolved.render_targets) {
+  for (size_t rtIndex = 0; rtIndex < resolved.render_targets.size(); ++rtIndex) {
+    RTDesc& rt = resolved.render_targets[rtIndex];
     if (rt.layout.empty()) continue;
     ProfileRenderTargetLayoutDesc resolvedLayout;
     std::string layoutDiag;
@@ -324,7 +345,9 @@ bool ResolveLayouts(const RenderGraphDesc& source, RenderGraphDesc& resolved, st
         *diagnostic = "render target '" + rt.name + "' authored color_formats differ from layout '" + rt.layout + "'";
       return false;
     }
-    if (rt.color_count > 0 && rt.color_count != 1 &&
+    const bool colorCountWasAuthored =
+      colorCountAuthored && rtIndex < colorCountAuthored->size() && (*colorCountAuthored)[rtIndex] != 0;
+    if ((colorCountWasAuthored || rt.color_count != 1) &&
         static_cast<size_t>(rt.color_count) != resolvedCount) {
       T8_LOG_ERROR("[RenderGraph][InvalidRenderTarget] target='%s' feature='layout=%s' layout mismatch: authored color_count=%d differs from resolved %zu",
                    rt.name.c_str(), rt.layout.c_str(), rt.color_count, resolvedCount);
@@ -348,8 +371,9 @@ bool RenderGraph::Load(const std::string& path) {
   m_edges.clear();
   m_rtHandles.clear();
   m_initializedTargetsPending = true;
+  m_rtColorCountAuthored.clear();
 
-  if (!LoadRenderGraphDescriptor(path, m_sourceDesc))
+  if (!LoadRenderGraphDescriptor(path, m_sourceDesc, &m_rtColorCountAuthored))
     return false;
 
   // Expand "particles" passes: a pass that names a ParticleSystem gets the splat kernel and
@@ -466,7 +490,7 @@ bool RenderGraph::Load(const std::string& path) {
   // downstream uses this copy; m_sourceDesc keeps the parsed layout name only.
   RenderGraphDesc resolvedDesc;
   std::string layoutDiagnostic;
-  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &layoutDiagnostic))
+  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &m_rtColorCountAuthored, &layoutDiagnostic))
     return false;
 
   // Named compute buffers: names must be unique and non-empty, and every buffer needs a
@@ -974,7 +998,7 @@ bool RenderGraph::Configure(
   // Always restart from the source descriptor, resolving named RT colour layouts again.
   RenderGraphDesc resolvedDesc;
   std::string layoutDiagnostic;
-  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &layoutDiagnostic)) {
+  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &m_rtColorCountAuthored, &layoutDiagnostic)) {
     if (error) *error = layoutDiagnostic.empty()
       ? "render target layout resolution failed" : layoutDiagnostic;
     return false;

@@ -371,6 +371,13 @@ namespace t850 {
         if (m_pWindow && SDL_GetWindowSizeInPixels(m_pWindow, &width, &height)) {
           const unsigned int newWidth = static_cast<unsigned int>((std::max)(1, width));
           const unsigned int newHeight = static_cast<unsigned int>((std::max)(1, height));
+#if defined(OS_IOS)
+          // iOS keeps the shared config in sync with the real drawable size so scenes and
+          // UI that read g_config see the rotated/portrait viewport. Desktop keeps its
+          // launch config here.
+          g_config.width = static_cast<int>(newWidth);
+          g_config.height = static_cast<int>(newHeight);
+#endif
           // Wayland can emit PIXEL_SIZE_CHANGED without an actual size change (and can
           // emit it more than once for one resize). Only reset the delta baseline when
           // the size really changed, otherwise a held look-drag would stutter or stop.
@@ -567,6 +574,12 @@ namespace t850 {
       aplicationDescriptor.width = static_cast<unsigned int>((std::max)(1, pixelWidth));
       aplicationDescriptor.height = static_cast<unsigned int>((std::max)(1, pixelHeight));
     }
+#if defined(OS_IOS)
+    // The iOS drawable is the real viewport (portrait or rotated); publish it before
+    // scenes create assets so g_config no longer reports the generic 1280x720 launch size.
+    g_config.width = static_cast<int>(aplicationDescriptor.width);
+    g_config.height = static_cast<int>(aplicationDescriptor.height);
+#endif
 
 #if defined(OS_IOS) || (defined(OS_MAC) && defined(T850_METAL_NATIVE_ONLY))
     pVideoDriver = new MetalDriver;

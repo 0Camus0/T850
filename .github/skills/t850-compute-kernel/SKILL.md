@@ -155,7 +155,11 @@ Either add a builder (below) or use a kernel that has one.
 ## 4. Keep the GL Twin and the Docs in Step
 
 - Every kernel GL can load needs `<stem>.glsl` next to the `.hlsl`. GL is the only backend that
-  reads the twin; Vulkan/D3D compile the HLSL.
+  reads the twin; Vulkan/D3D compile the HLSL. Native Metal reads `<stem>.metal` (one `.metal`
+  per engine shader), declares `// T850-THREADGROUP: x y z` in the raw source, and names `T850Args`
+  members by the manifest `binding_index` (not HLSL registers); `--shaderFlow spirv` exercises the
+  HLSL -> SPIR-V -> MSL translator instead. See `t850-metal-backend` and
+  `documentation/rendering/metal-shaders.md`.
 - Generated twins carry `hlsl-sha256` in line 2. After editing the HLSL either regenerate with
   `scripts/shaders/generate_gl_compute_twins.ps1 -Force` (Windows) or, from `T850/` on Linux,
   `SPIRV_CROSS=<spirv-cross> python3 scripts/shaders/generate_gl_compute_twins.py CS_X.hlsl` (tools from

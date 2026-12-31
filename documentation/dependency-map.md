@@ -14,6 +14,10 @@ This document cross-links the subsystem documentation and shows the major class/
 - [Debug and diagnostics](debug/diagnostics.md)
 - [Loading geometry](geometry/loading-geometry.md)
 - [Shader management](rendering/shader-management.md)
+- [Native Metal backend plan](rendering/metal-backend-plan.md)
+- [Native Metal shaders](rendering/metal-shaders.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
 - [Render graph](rendering/render-graph.md)
 - [Geometry rendering flow](rendering/geometry-rendering-flow.md)
 - [Textures, samplers, and IBL](rendering/textures-and-ibl.md)
@@ -38,6 +42,7 @@ This document cross-links the subsystem documentation and shows the major class/
 | Shader feature bits or passes | [Shader management](rendering/shader-management.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Render graph](rendering/render-graph.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md) |
 | Texture loading, sampler state, IBL, or cubemap profiles | [Textures, samplers, and IBL](rendering/textures-and-ibl.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [Scene format and runtime](scenes/scene-format-and-runtime.md) |
 | Render pass order or render targets | [Render graph](rendering/render-graph.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Shader management](rendering/shader-management.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Editor overview](editor/editor-overview.md) |
+| Native Metal backend, Metal shaders, frames in flight, readback delivery, `--shaderFlow` | [Native Metal backend plan](rendering/metal-backend-plan.md) | [Native Metal shaders](rendering/metal-shaders.md), [macOS build and run](platform/macos.md), [iOS build and run](platform/ios.md), [Shader management](rendering/shader-management.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md) |
 | Draw-call behavior | [Geometry rendering flow](rendering/geometry-rendering-flow.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Loading geometry](geometry/loading-geometry.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md) |
 | Skeletal animation | [Animation system](animation/animation-system.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Jolt physics](physics/jolt-physics.md) |
 | Ragdoll or character physics | [Jolt physics](physics/jolt-physics.md) | [Animation system](animation/animation-system.md), [Scene format and runtime](scenes/scene-format-and-runtime.md), [Editor overview](editor/editor-overview.md) |
@@ -341,6 +346,26 @@ Key documents:
 - [Compute shader implementation](rendering/compute-shader-implementation.md)
 - [Render graph](rendering/render-graph.md)
 - [Shader management](rendering/shader-management.md)
+
+## Native Metal backend flow
+
+```mermaid
+flowchart LR
+  Options["--api metal / --api vulkan, --shaderFlow auto|metal|spirv"] --> MetalDriver["MetalDriver (macOS/iOS)"]
+  MetalDriver --> FrameSlot["FrameSlot: 16 MiB const ring + 4 MiB arg ring, wait/reuse serial"]
+  MetalDriver --> MetalShader["MetalShader: native MSL or HLSL -> SPIR-V -> MSL"]
+  MetalDriver --> MetalCompute["MetalCompute: pipelines, dispatch, readback tickets"]
+  MetalCompute --> Readback["ConsumeComputeReadback delivers on slot reuse"]
+  MetalDriver --> ImGuiMetal["ImGuiMetalBackend"]
+```
+
+Key documents and skill:
+
+- [Native Metal backend plan](rendering/metal-backend-plan.md)
+- [Native Metal shaders](rendering/metal-shaders.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
+- [T850 Metal backend skill](../.github/skills/t850-metal-backend/SKILL.md)
 
 ## Editor-to-runtime scene flow
 

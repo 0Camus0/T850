@@ -47,14 +47,20 @@ Key conventions:
   encoders are built from the member table with `index = id`, while engine
   slots map through `binding` (textures/samplers 0–31, UBOs 32 + slot).
 - Samplers pair with their texture member (`pairedTexture`); UBO pointers point
-  into a per-frame 256-byte-aligned constant ring; unbound textures fall back to
+  into the frame slot's 256-byte-aligned constant ring; unbound textures fall back to
   a 1x1 white 2D / black cube dummy (NEAREST/CLAMP), matching Vulkan.
 - Depth compare is `GreaterEqual` with depth cleared to 0.0; the depth
   attachment stays bound for all depth states, matching `VulkanDriver`.
 - R8 single-channel textures use a Metal swizzle `(r,r,r,r)` to match Vulkan's
-  R8_UNORM view swizzle; DXT textures are CPU-decompressed to RGBA8.
+  R8_UNORM view swizzle; DXT textures upload directly as BC1/BC2/BC3 when the
+  device supports BC compression, otherwise they are CPU-decompressed to RGBA8.
 - `CAMetalLayer.displaySyncEnabled = NO` (mirrors the Vulkan backend's
-  `IMMEDIATE` present preference). The driver keeps one frame in flight.
+  `IMMEDIATE` present preference). The driver keeps two frames in flight by
+  default (each frame slot owns a 16 MiB constant ring and a 4 MiB argument
+  ring; `T850_METAL_FRAMES=1|2|3` overrides the count at startup).
+- Asynchronous compute readback tickets are delivered when their frame slot is
+  reused, never earlier and never by waiting (see
+  [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work)).
 
 Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 
@@ -362,6 +368,8 @@ macOS-specific environment variables and switches:
 | `--shaderFlow auto` / `metal` / `spirv` | Metal shader source flow: native `.metal` first with translator fallback (default), strict native MSL, or strict HLSL→SPIR-V→MSL translation. T8ditor accepts the same flag. |
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
+| `T850_METAL_FRAMES=1\|2\|3` | Number of frames in flight (default 2), for measurements. |
+| `T850_METAL_LOG_RINGS=1` | Log the largest use of the constant and argument rings every 30 frames (level `info`). |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
 | `--target NAME` | Pipeline target (`macos` default on Mac, `ios` also accepted). See Pipeline targets above. |
 | `T850_METAL_FORCE_BORDER_EDGE=1` | Force clamp-to-edge depth borders on Apple7+ Macs (startup log reports `border=edge`). |
@@ -480,9 +488,7 @@ measurements, skip semantics and release validation.
 
 - Static sampled textures now use `MTLStorageModePrivate`, uploaded through
   a batched staging blit (one shared staging buffer and one pending blit
-  command buffer, committed without per-texture waits), and Native Metal
-  keeps one frame in flight, waiting for the previous command buffer at
-  `BeginFrame` (`MetalDriver::BeginFrame` → `WaitPreviousFrame`). The
+  command buffer, committed without per-texture waits). The
   private-texture change was the larger measured cause of the scene 1 gap
   to MoltenVK: before it, scene 1 measured 7.06 ms against Vulkan's 4.35 ms
   (`--benchmark --benchmarkNoPresent --benchmarkFrames 1200` at 1280×720);
@@ -492,13 +498,16 @@ measurements, skip semantics and release validation.
   guaranteed bound. On-screen, scene 1 (`--benchmark --benchmarkFrames 600`)
   measures 9.08 ms average, 8.82 ms median, 11.57 ms p95 (earlier
   ~10.7–12.8 ms). The first-few-hundred-frames group of frames sitting at
-  about 16.7 ms remains an open observation to investigate later. One frame
-  in flight is still a real limitation: overlapping 2–3 frames (Vulkan uses
-  `kBackBufferCount = 3`) is future work.
+  about 16.7 ms remains an open observation to investigate later. All of
+  these numbers predate the two frames in flight; for newer ones see
+  [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work).
 - Precompiled MSL / `MTLBinaryArchive` persistence is not implemented yet; MSL
   is compiled at pipeline creation via `newLibraryWithSource` (runtime Metal
   compiler), so first use of a shader costs compile time.
-- GPU timestamp profiling (`--profileGpu`) has no Metal backend yet; the CPU
+- GPU timestamp profiling (`--profileGpu`) uses the Metal timestamp backend in
+  opt-in `T850_ENABLE_GPU_PROFILING=1` builds (`MTLCommonCounterSetTimestamp`
+  pass/kernel samples with `MTLCommandBuffer` whole-frame fallback; see
+  [GPU timestamp profiling](../rendering/gpu-timestamp-profiling.md)); the CPU
   profiler works. `--profile` GPU backend returns no GPU samples on Metal.
 - DXT textures upload directly as BC1/BC2/BC3 (`BC1_RGBA`/`BC2_RGBA`/
   `BC3_RGBA`) on devices with `supportsBCTextureCompression` (Mac) and are
@@ -520,9 +529,10 @@ measurements, skip semantics and release validation.
   `--dump-frame`; interactive editing (mouse/gizmo/docking) has not been
   exercised unattended.
 - arm64 Apple Silicon only; x86_64 macOS is not configured. iOS is configured
-  as a translator-free Metal target (cross-compiled, bundle-verified, and
-  Simulator scenes 0, 1 and 4 draw undistorted; see
-  [iOS build and run](ios.md)).
+  as a translator-free Metal target (cross-compiled, bundle-verified; iPhone
+  17e Simulator scenes 0, 1 and 4 draw undistorted, and iPhone 17 Simulator
+  scenes 0, 1 and 2 run, scene 0 also landscape and rotated while running; no
+  physical iPhone or iPad has been tested; see [iOS build and run](ios.md)).
 - MoltenVK fallback (`--api vulkan`): scene 8's PBF solver does not initialise
   (MoltenVK's Metal3 argument-buffer MSL names the block struct after its first
   SSBO member, e.g. `struct Positions` + member `Positions`, so

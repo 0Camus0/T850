@@ -1,12 +1,14 @@
 # Native Metal Backend (macOS) — Plan
 
 Status: implemented 2026-12-29 (phases 0–4 and the parity/benchmark/doc part of
-phase 5); pipeline targets, target shaders, the 32-byte `ios` GBuffer packing
-and Simulator scenes are in place (see pipeline targets below), with physical
-device and full scene coverage still to follow. Native Metal is the macOS
-default (`--api metal`); `--api vulkan` keeps the MoltenVK fallback. See
-"Implementation status" below and the verification record in
-[macOS build and run](../platform/macos.md).
+phase 5); pipeline targets, target shaders, the 32-byte `ios` GBuffer packing,
+Metal GPU timestamp profiling and iOS runs are in place (iPhone 17e Simulator
+scenes 0, 1 and 4; iPhone 17 Simulator scenes 0, 1 and 2, scene 0 also
+landscape and rotated while running; no physical device tested; see pipeline
+targets below), with precompiled MSL and full scene coverage still to follow.
+Native Metal is the macOS default (`--api metal`); `--api vulkan` keeps the
+MoltenVK fallback. See "Implementation status" below and the verification
+record in [macOS build and run](../platform/macos.md).
 
 ## Implementation status (2026-12-29)
 
@@ -49,7 +51,8 @@ exit 0 with full editor UI. On-screen `--benchmark --benchmarkFrames 600`
 at 1280×720 now measures 9.08 ms average, 8.82 ms median, 11.57 ms p95
 (600 frames, exit 0; earlier ~10.7–12.8 ms) with `displaySyncEnabled=NO`
 and one frame in flight (the MoltenVK fallback measures ~6.1 ms / 164 fps
-with 3 frames in flight).
+with 3 frames in flight). These numbers predate overlapping frames, see
+[Frame overlap and per-draw work](#frame-overlap-and-per-draw-work).
 
 Measured cause of the Metal gap, now fixed (scene 1,
 `--benchmark --benchmarkNoPresent --benchmarkFrames 1200` at 1280×720):
@@ -64,18 +67,70 @@ upload directly as BC1/BC2/BC3 when `supportsBCTextureCompression` (Mac),
 otherwise CPU-decompress to RGBA8; float cube maps are RGBA32F where
 `supports32BitFloatFiltering` holds (Mac) and RGBA16F otherwise. Test
 overrides `T850_METAL_DISABLE_BC=1` / `T850_METAL_FORCE_HALF_CUBE=1` force
-the decompressed / half-cube paths. One frame in flight is a remaining
-limitation, and a first-few-hundred-frames group of frames at about 16.7 ms
-remains an open observation.
+the decompressed / half-cube paths. A first-few-hundred-frames group of
+frames at about 16.7 ms remains an open observation.
 
-Remaining phase 5–6 work: overlapping 2–3 frames in flight (the MoltenVK
-fallback overlaps 3 and measures 5.9–8.2 ms in the same benchmark),
-precompiled MSL / `MTLBinaryArchive` persistence, Metal GPU timestamps for
-`--profileGpu`, `--benchmarkMatrix` Metal runs, interactive T8ditor hosted
-viewports, full scene 0–8 Simulator coverage, running the iOS bundle on a
-physical device (Simulator scenes 0, 1 and 4 are verified:
-[iOS build and run](../platform/ios.md)), and re-verifying native WebGPU
-(it was not rebuilt/run for this work; its framework path is untouched).
+### Frame overlap and per-draw work
+
+The driver keeps **two frames in flight** (2026-12-30). `BeginFrame` waits only
+for the frame slot it reuses. Each slot owns a constant ring (16 MiB), an
+argument ring (4 MiB), its transient buffers and its retired buffers, so the CPU
+never writes memory that a running frame reads. `T850_METAL_FRAMES=1|2|3`
+overrides the count at driver start.
+
+An asynchronous compute readback is delivered when its frame slot is reused,
+never earlier and never by waiting. Every frame slot keeps a wait/reuse
+generation that `WaitSlotCompletion` advances only when that slot is retired
+(`BeginFrame`, `WaitAllSlots`, ring-slot reuse); a ticket records its requesting
+slot and generation at `RequestComputeReadback` and is accepted only after the
+generation advances. Mid-frame blocking command-buffer waits (`CommitCurrentCommandBufferAndWait`,
+for example `CorrectVolumeFraction`'s read) and between-frame polls do not
+deliver a ticket. The result therefore arrives a fixed number of frames later
+for a fixed readback schedule and log level: a seeded scene 7
+(`--backyard-spawn-seed 1`) is repeatable from run to run, while its picture
+depends on the number of frames in flight because the water speed reaches the
+solver later. An unseeded scene 7 picks its spawn seed from the clock and is not
+repeatable run to run (shared scene behaviour).
+
+The draw path sets only what changed on the live encoder (pipeline, depth, cull,
+viewport, vertex buffer), marks each resource once per encoder, copies constants
+into the ring only after an update, and binds a stage's last argument block again
+when all its members are unchanged. Code that releases a texture, sampler, render
+target or buffer calls `InvalidateCachedBindings`, because these caches compare
+addresses; releasing a vertex or index buffer also clears a pending bind that
+points at it, and destroying a shader clears the encoder's cached pipeline like
+`ClearPipelineCache`.
+
+Measured on an Apple M5 at 1920x1080, offscreen, fixed time step, frames 100-600,
+median of three rounds of the mean frame time in ms:
+
+| Scene | One frame, before | Two frames | Three frames | CPU instructions per frame |
+|---|---:|---:|---:|---|
+| 0 | 2.08 | 1.47 | 1.46 | 8.8 M to 3.9 M |
+| 1 | 9.76 | 8.14 | 8.01 | 25.7 M to 8.4 M |
+| 6 | 11.20 | 9.52 | 9.37 | 41.6 M to 16.3 M |
+| 7 | 18.84 | 17.27 | 16.69 | 26.5 M to 15.2 M |
+| 8 | 23.68 | 22.63 | 22.84 | 20.4 M to 10.5 M |
+| 2 (`q3dm6_mod_3`) | 7.94 | 5.97 | 6.50 | 30.2 M to 14.8 M |
+
+The GPU changes its clock during a run, so differences of a few percent mean
+nothing. Scene 7 gains about 0.5 ms on average from a third frame, but its slowest
+5 % of frames get worse (about 38 instead of 31 ms) and input is shown later.
+
+Metal GPU timestamp profiling is implemented for `--profileGpu` in opt-in
+`T850_ENABLE_GPU_PROFILING=1` builds (`MetalGpuTimestampBackend` in
+`MetalDriver.mm`: `MTLCommonCounterSetTimestamp` stage-boundary samples on
+render/compute pass descriptors, with `MTLCommandBuffer` whole-frame fallback;
+see [GPU timestamp profiling](gpu-timestamp-profiling.md)); iOS
+Simulator/device profiling runs remain open.
+
+Remaining phase 5–6 work: precompiled MSL / `MTLBinaryArchive` persistence, `--benchmarkMatrix` Metal
+runs, interactive T8ditor hosted viewports, full scene 0–8 coverage on the iOS
+Simulator (iPhone 17e Simulator scenes 0, 1 and 4; iPhone 17 Simulator scenes
+0, 1 and 2, scene 0 also landscape and rotated while running; no physical
+device tested: [iOS build and run](../platform/ios.md)), and re-verifying
+native WebGPU (it was not rebuilt/run for this work; its framework path is
+untouched).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
 hand-written native MSL twin under `Assets/Shaders/*.metal` (73 shared
@@ -105,9 +160,11 @@ base path to the bundle (`SDL_GetBasePath`) and cache path to
 cross-compile, link, stage and ad-hoc sign on 2026-12-30 (no Vulkan/glslang/
 SPIRV-Cross symbols; `vtool` platform IOS / IOSSIMULATOR, minos 17.0); the
 macOS native-only build passes `--game-selftest` (78), compute/fluid self-tests
-and strict-metal scenes 1/7/8. A physical device has not been run; the
-iPhone 17e Simulator draws scenes 0, 1 and 4 undistorted (scenes 1 and 4 under
-`MTL_DEBUG_LAYER=1`). Details: [iOS build and run](../platform/ios.md).
+and strict-metal scenes 1/7/8. The iPhone 17e Simulator draws scenes 0, 1 and
+4 undistorted (scenes 1 and 4 under `MTL_DEBUG_LAYER=1`), and the iPhone 17
+Simulator runs scenes 0, 1 and 2 on this code, with scene 0 also in landscape
+and rotated while running; no physical device has been tested. Details:
+[iOS build and run](../platform/ios.md).
 
 ## Pipeline targets, target shaders and samplers (2026-12-30)
 
@@ -171,7 +228,9 @@ Verified (Release, 2026-12-30):
   scenes 0, 1 and 4 draw undistorted (scene 1 also under `MTL_DEBUG_LAYER=1`;
   scene 4 with `HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`), and
   `--target macos` fails the startup check with
-  `limit=maxColorBytesPerPixel needed=36 available=32`.
+  `limit=maxColorBytesPerPixel needed=36 available=32`. On the iPhone 17
+  Simulator, scenes 0, 1 and 2 run on this code, with scene 0 also landscape
+  and rotated while running; no physical device has been tested.
 - Same source built and run on Linux (Steam Deck, Vulkan): scenes 0–7 dumps
   are bit-identical to earlier Deck runs, the Quake start position is fixed,
   and `--game-selftest` reports 78 PASS. WebGPU was not rebuilt/run for this
@@ -247,8 +306,7 @@ implement the existing interfaces in `Framework/include/video/BaseDriver.h`.
 ### Frame and command model
 
 - One `MTLCommandBuffer` per frame, committed in `CompleteFrame(Present)` and
-  retained until the next frame's `waitUntilCompleted` / completion handler;
-  up to 2–3 frames in flight with a dispatch semaphore.
+  retained by its frame slot until that slot is reused; two frames in flight.
 - `PushRT`/`PopRT` and `BeginFrame`/`CompleteFrame(SubmitNoPresent)` map to
   `MTLRenderCommandEncoder`s built from `MTLRenderPassDescriptor`
   (clear/load/store per attachment, `DontCare` where the graph allows it);

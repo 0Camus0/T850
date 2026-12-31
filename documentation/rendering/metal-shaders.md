@@ -131,8 +131,10 @@ Member names encode the engine binding: `<prefix><N>`.
   and never `SetSampler`, so they keep their own texture's sampler — there
   is no previous-draw inheritance. Register state is cleared per frame;
   an unbound sampler falls back once to the paired texture's sampler, then
-  to the nearest sampler, logging the fallback once. The translated path
-  keeps its paired-texture binding, so `spirv` output is unchanged.
+  to the nearest sampler, logging each fallback once per shader instance, stage
+  and sampler register (the per-instance bitmask covers sampler registers 0–31).
+  The translated path keeps its paired-texture binding, so `spirv` output is
+  unchanged.
 - Compute suffixes are the `binding_index` values from
   `Assets/Shaders/compute_kernels.json` (not the HLSL register, not the member
   position).
@@ -417,7 +419,9 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
   `--target ios` on the Mac selects the 32 B/px layout with packed emissive
   COLOR4 (`targets/ios` shaders, `shaders=target`). On the iPhone 17e Simulator
   scenes 0, 1 and 4 draw undistorted (scenes 1 and 4 under
-  `MTL_DEBUG_LAYER=1`).
+  `MTL_DEBUG_LAYER=1`); on the iPhone 17 Simulator, scenes 0, 1 and 2 run on
+  this code (scene 0 also landscape and rotated while running); no physical
+  device has been tested.
 
 ## Adding or changing a shader
 

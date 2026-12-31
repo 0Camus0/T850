@@ -57,6 +57,40 @@ using MTLBlitEncoderRef = id<MTLBlitCommandEncoder>;
 //  Small helpers
 // ══════════════════════════════════════════════════════
 
+// Remembers which resources the live encoder already marked with useResource.
+class EncoderResourceSet {
+public:
+  void Reset() { ++m_generation; m_count = 0; }
+  // Returns true when the resource still has to be marked for this usage. A full table only
+  // costs a repeated call.
+  bool Add(const void* resource, uint32_t usage) {
+    uint32_t i = (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(resource) >> 4) * 2654435761u) & (kSize - 1);
+    for (uint32_t probe = 0; probe < kMaxProbes; ++probe, i = (i + 1) & (kSize - 1)) {
+      Entry& e = m_entries[i];
+      if (e.generation != m_generation) {
+        if (m_count >= kSize * 3 / 4) return true;
+        e = {resource, m_generation, usage};
+        ++m_count;
+        return true;
+      }
+      if (e.resource == resource) {
+        if ((e.usage & usage) == usage) return false;
+        e.usage |= usage;
+        return true;
+      }
+    }
+    return true;
+  }
+
+private:
+  static constexpr uint32_t kSize = 512;  // power of two
+  static constexpr uint32_t kMaxProbes = 16;
+  struct Entry { const void* resource = nullptr; uint32_t generation = 0; uint32_t usage = 0; };
+  Entry m_entries[kSize];
+  uint32_t m_generation = 1;
+  uint32_t m_count = 0;
+};
+
 static inline uint32_t MetalAlignUp(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
 static inline void* RetainObj(id obj) { return obj ? (__bridge_retained void*)obj : nullptr; }
 static inline void ReleaseObj(void*& p) {
@@ -183,6 +217,14 @@ static inline uint32_t MipExtent(uint32_t base, uint32_t mip) {
 static bool MetalEnvFlag(const char* name) {
   const char* value = std::getenv(name);
   return value && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
+
+// Frames in flight: two keep the GPU busy in every scene measured, and a third only adds a frame
+// of delay between input and picture. T850_METAL_FRAMES=1|2|3 overrides it at driver start.
+static uint32_t MetalEnvFramesInFlight() {
+  const char* value = std::getenv("T850_METAL_FRAMES");
+  if (value && value[0] >= '1' && value[0] <= '3' && value[1] == '\0') return (uint32_t)(value[0] - '0');
+  return 2u;
 }
 
 // Layout of a texture payload copied into the shared upload staging buffer:
@@ -498,22 +540,45 @@ struct MetalDriver::Impl {
   bool floatCubeHalf = false;         // IBL float cube maps use RGBA16F instead of RGBA32F
   bool whiteBorder = false;           // CLAMP_TO_BORDER uses ClampToBorderColor+OpaqueWhite
 
-  // Retained until the frame's GPU work completed (void* = __bridge_retained).
-  std::vector<void*> frameTransient;
-  std::vector<void*> prevTransient;
-  std::vector<Buffer*> retiredBuffers;
-
-  // Ring buffers
-  static constexpr uint32_t kConstRingSize = 64u * 1024u * 1024u;
+  // slot = frameCounter % framesInFlight. The layer still has three drawables, so the frame being
+  // displayed never holds up the two in flight.
+  static constexpr uint32_t kMaxFramesInFlight = 3;
+  uint32_t framesInFlight = 2;  // set by MetalEnvFramesInFlight at driver start
+  // Ring capacity per slot. Largest use measured per frame: 3.71 MB of constants (scene 6) and
+  // 1.19 MB of arguments (T8ditor), before unchanged constants and argument blocks were reused.
+  static constexpr uint32_t kConstRingSize = 16u * 1024u * 1024u;
   // Zeroed region at constRing offset 0 used for unbound UBO slots (covers the largest cbuffer,
   // the 16.6 KB skinned mesh ConstantBuffer).
   static constexpr uint32_t kDummyCBSliceSize = 32u * 1024u;
-  static constexpr uint32_t kArgRingSize = 32u * 1024u * 1024u;
-  __strong id<MTLBuffer> constRing = nil;
-  __strong id<MTLBuffer> argRing = nil;
-  uint32_t constRingOffset = 0;
-  uint32_t argRingOffset = 0;
+  static constexpr uint32_t kArgRingSize = 4u * 1024u * 1024u;
+
+  // Per-slot frame state. A slot is reused only after its previous command buffer completed;
+  // its ring memory and CPU-written resources are versioned per slot so no write can touch
+  // memory a live frame reads.
+  struct FrameSlot {
+    __strong id<MTLCommandBuffer> submittedCB = nil;  // last committed CB for this slot
+    uint64_t submittedSerial = 0;
+    // Wait/reuse generation: bumped when WaitSlotCompletion retires this slot (BeginFrame,
+    // WaitAllSlots, ring-slot reuse), never by a mid-frame flush. Asynchronous compute readback
+    // tickets record it at request time and are delivered only after it advances.
+    uint64_t waitSerial = 0;
+    std::vector<void*> transients;  // retained until submittedCB completed (void* = __bridge_retained)
+    std::vector<Buffer*> retired;   // released after submittedCB completed
+    __strong id<MTLBuffer> constRing = nil;
+    __strong id<MTLBuffer> argRing = nil;
+    uint32_t constRingCapacity = 0;
+    uint32_t argRingCapacity = 0;
+    uint32_t constRingOffset = 0;
+    uint32_t argRingOffset = 0;
+  };
+  std::array<FrameSlot, kMaxFramesInFlight> slots;
+  uint32_t currentSlot = 0;
+  // Resources created between CompleteFrame and the next BeginFrame (dynamic updates in
+  // OnUpdate); merged into the next slot once its previous command buffer completed.
+  std::vector<void*> preFrameTransient;
+  std::vector<Buffer*> preFrameRetired;
   uint32_t constRingPeak = 0;
+  uint32_t argRingPeak = 0;
 
   // Pending bindings
   struct PendingCB { uint32_t offset = 0; uint32_t size = 256; };  // offset 0 = dummy CB slice
@@ -528,8 +593,6 @@ struct MetalDriver::Impl {
   // cleared per frame. Native graphics sampler args bind these registers.
   static constexpr int kMaxSamplerRegisters = 16;
   __strong id<MTLSamplerState> pendingSamplers[kMaxSamplerRegisters] = {};
-  // Bounded "log once" keys (stage/shader + register + fallback kind) for sampler fallbacks.
-  std::unordered_set<std::string> samplerFallbackLogged;
   __strong id<MTLBuffer> pendingVB = nil;
   uint32_t pendingVBOffset = 0;
   uint32_t pendingVBStride = 0;
@@ -559,6 +622,36 @@ struct MetalDriver::Impl {
   __strong id<MTLBuffer> dummyBuffer = nil;
   __strong id<MTLDepthStencilState> depthStates[4] = { nil, nil, nil, nil };
   bool passHasDepth = false;
+
+  // State already set on the live render encoder, so unchanged state is not set again.
+  struct EncoderState {
+    const void* pipeline = nullptr;
+    const void* depth = nullptr;
+    int cull = -1;  // -1: cull, winding and fill mode not set yet
+    bool viewportSet = false;
+    MTLViewport viewport{};
+    MTLScissorRect scissor{};
+    const void* vertexBuffer = nullptr;
+    uint32_t vertexOffset = 0;
+    int argIndex[2] = {-1, -1};  // [0] vertex, [1] fragment
+    uint32_t argOffset[2] = {0, 0};
+  };
+  EncoderState encoderState;
+  EncoderResourceSet encoderResources;
+  // Ring offsets and resource addresses remembered by constant buffers and argument caches are
+  // valid within one epoch: a new frame or a released resource starts the next one.
+  uint64_t bindingEpoch = 1;
+  uint32_t programTargetId = 0;  // GetShaderProgramTargetId of activeTarget, 0 = not computed
+
+  // For a new encoder, or when other code (ImGui) may have changed the live one.
+  void InvalidateEncoderState() {
+    encoderState = EncoderState{};
+    encoderResources.Reset();
+  }
+  void UseResource(id<MTLResource> resource, MTLResourceUsage usage) {
+    if (encoderResources.Add((__bridge const void*)resource, (uint32_t)usage))
+      [encoder useResource:resource usage:usage];
+  }
 
   // PSO cache: void* = __bridge_retained id<MTLRenderPipelineState>
   std::unordered_map<MetalPSOKey, void*, MetalPSOKeyHash> psoCache;
@@ -618,6 +711,59 @@ struct MetalDriver::Impl {
       if (completed && completed.status == MTLCommandBufferStatusError)
         RecordMetalFailure(state, std::string(operation) + ": " + MetalErrorText(completed.error));
     }];
+  }
+
+  // ── Per-slot frame state helpers ──
+  uint32_t NextSlotIndex() const { return (uint32_t)(frameCounter % framesInFlight); }
+  uint32_t ResourceSlotIndex() const { return frameStarted ? currentSlot : NextSlotIndex(); }
+  FrameSlot& ResourceSlot() { return slots[ResourceSlotIndex()]; }
+
+  void ReleaseSlotPayload(FrameSlot& s) {
+    for (void*& p : s.transients) ReleaseObj(p);
+    s.transients.clear();
+    for (Buffer* b : s.retired) if (b) b->release();
+    s.retired.clear();
+  }
+
+  // Waits the slot's last committed command buffer and releases its frame-owned payload.
+  // No-op when the slot has no pending command buffer. Retiring the slot advances its
+  // wait/reuse generation, which is the only event that releases readback tickets recorded in it.
+  void WaitSlotCompletion(uint32_t slotIndex, const char* operation) {
+    FrameSlot& s = slots[slotIndex];
+    if (!s.submittedCB) return;
+    id<MTLCommandBuffer> cb = s.submittedCB;
+    s.submittedCB = nil;
+    const uint64_t serial = s.submittedSerial;
+    s.submittedSerial = 0;
+    [cb waitUntilCompleted];
+    ++s.waitSerial;
+    if (cb.status == MTLCommandBufferStatusError) RecordGpuError(operation, cb.error);
+    if (serial > completedCbSerial) completedCbSerial = serial;
+    ReleaseSlotPayload(s);
+  }
+
+  // Drains every in-flight slot. Keeps the payload of the frame currently being recorded.
+  void WaitAllSlots(const char* operation) {
+    for (uint32_t i = 0; i < framesInFlight; ++i) {
+      WaitSlotCompletion(i, operation);
+      if (!(frameStarted && i == currentSlot)) ReleaseSlotPayload(slots[i]);
+    }
+  }
+
+  void ReleasePreFrameResources() {
+    for (void*& p : preFrameTransient) ReleaseObj(p);
+    preFrameTransient.clear();
+    for (Buffer* b : preFrameRetired) if (b) b->release();
+    preFrameRetired.clear();
+  }
+
+  // A ring write outside a recording frame targets the next slot's ring; make sure its
+  // previous command buffer completed before the CPU touches that memory.
+  void EnsureRingSlotWritable() {
+    if (frameStarted) return;
+    const uint32_t slotIndex = NextSlotIndex();
+    WaitSlotCompletion(slotIndex, "Ring slot wait");
+    ReleaseSlotPayload(slots[slotIndex]);
   }
 
   // Size of the attachment bound to the live encoder, for clamping the
@@ -696,6 +842,13 @@ struct MetalDriver::Impl {
     MTLScissorRect encoderScissor = scissor;
     uint32_t tw = 0, th = 0;
     if (CurrentEncoderAttachmentSize(tw, th)) encoderScissor = ClampScissorRect(scissor, tw, th);
+    if (encoderState.viewportSet &&
+        std::memcmp(&encoderState.viewport, &viewport, sizeof(viewport)) == 0 &&
+        std::memcmp(&encoderState.scissor, &encoderScissor, sizeof(encoderScissor)) == 0)
+      return;
+    encoderState.viewportSet = true;
+    encoderState.viewport = viewport;
+    encoderState.scissor = encoderScissor;
     [encoder setViewport:viewport];
     [encoder setScissorRect:encoderScissor];
   }
@@ -754,6 +907,7 @@ struct MetalDriver::Impl {
 #endif
     encoder = [cmd renderCommandEncoderWithDescriptor:desc];
     if (!encoder) return false;
+    InvalidateEncoderState();
     passDesc = desc;
     encoderIsBackbuffer = true;
     encoderRT = -1;
@@ -794,6 +948,7 @@ struct MetalDriver::Impl {
 #endif
     encoder = [cmd renderCommandEncoderWithDescriptor:desc];
     if (!encoder) return false;
+    InvalidateEncoderState();
     passDesc = desc;
     encoderIsBackbuffer = false;
     encoderRT = drv->CurrentRT;
@@ -848,13 +1003,23 @@ struct MetalDriver::Impl {
   }
 
   MetalRingAlloc AllocateConstantRing(const void* data, uint32_t size, void** outCpu) {
-    MetalRingAlloc a = AllocRing(constRing, constRingOffset, kConstRingSize, size, data, outCpu);
-    if (a.valid && constRingOffset > constRingPeak) constRingPeak = constRingOffset;
+    EnsureRingSlotWritable();
+    FrameSlot& slot = ResourceSlot();
+    MetalRingAlloc a = AllocRing(slot.constRing, slot.constRingOffset, slot.constRingCapacity, size, data, outCpu);
+    if (a.valid) {
+      if (slot.constRingOffset > constRingPeak) constRingPeak = slot.constRingOffset;
+    }
     return a;
   }
 
   MetalRingAlloc AllocateArgRing(uint32_t size, void** outCpu) {
-    return AllocRing(argRing, argRingOffset, kArgRingSize, size, nullptr, outCpu);
+    EnsureRingSlotWritable();
+    FrameSlot& slot = ResourceSlot();
+    MetalRingAlloc a = AllocRing(slot.argRing, slot.argRingOffset, slot.argRingCapacity, size, nullptr, outCpu);
+    if (a.valid) {
+      if (slot.argRingOffset > argRingPeak) argRingPeak = slot.argRingOffset;
+    }
+    return a;
   }
 
   void* CreateTransientBuffer(const void* data, uint32_t size) {
@@ -863,7 +1028,8 @@ struct MetalDriver::Impl {
     if (!buf) return nullptr;
     if (data) memcpy(buf.contents, data, size);
     void* retained = RetainObj(buf);
-    frameTransient.push_back(retained);
+    if (frameStarted) slots[currentSlot].transients.push_back(retained);
+    else preFrameTransient.push_back(retained);
     return retained;
   }
 
@@ -977,22 +1143,8 @@ struct MetalDriver::Impl {
     return true;
   }
 
-  void WaitPreviousFrame() {
-    if (lastCommandBuffer) {
-      [lastCommandBuffer waitUntilCompleted];
-      if (lastCommandBuffer.status == MTLCommandBufferStatusError) {
-        RecordGpuError("WaitPreviousFrame", lastCommandBuffer.error);
-      }
-      if (lastCommittedSerial > completedCbSerial) completedCbSerial = lastCommittedSerial;
-      lastCommandBuffer = nil;
-    }
-    for (void*& p : prevTransient) ReleaseObj(p);
-    prevTransient.clear();
-    std::swap(prevTransient, frameTransient);
-    frameTransient.clear();
-  }
-
   void ClearPipelineCache() {
+    encoderState.pipeline = nullptr;
     for (auto& e : psoCache) { void* p = e.second; ReleaseObj(p); }
     psoEvictions += psoCache.size();
     psoCache.clear();
@@ -1000,8 +1152,10 @@ struct MetalDriver::Impl {
   }
 
   void ResetPendingForFrame() {
-    constRingOffset = kDummyCBSliceSize;  // reserve zeroed dummy CB slice at offset 0
-    argRingOffset = 0;
+    FrameSlot& slot = slots[currentSlot];
+    slot.constRingOffset = kDummyCBSliceSize;  // reserve zeroed dummy CB slice at offset 0
+    slot.argRingOffset = 0;
+    ++bindingEpoch;
     for (int i = 0; i < MetalShader::kMaxCBufferSlots; ++i) pendingCBs[i] = PendingCB{0, kDummyCBSliceSize};
     for (int i = 0; i < MetalShader::kMaxTextureSlots; ++i) {
       pendingTextures[i].texture = nil;
@@ -1024,6 +1178,9 @@ struct MetalDriver::Impl {
   bool EnsureDummyResources();
   bool CreatePipelineFor(MetalShader* shader, id<MTLRenderPipelineState>* outPSO, const MetalPSOKey& key);
   id<MTLRenderPipelineState> GetOrCreatePipeline(MetalShader* shader);
+  id<MTLSamplerState> CompareSampler();
+  void LogSamplerFallback(MetalShader* shader, int stage, int samplerRegister, MetalShader::SamplerFallback kind);
+  void PrepareStageArgs(MetalShader::StageArgCache& cache, const metal::StageResult& stage);
   bool EncodeStageArgs(MetalShader* shader, bool vertexStage);
   void ReopenCurrentPass();
 };
@@ -1396,7 +1553,12 @@ static inline MetalDriver::Impl* DriverImpl() {
 
 MetalTexture::~MetalTexture() { DestroyAPITexture(); }
 
+static void InvalidateDriverBindings() {
+  if (g_pBaseDriver) static_cast<MetalDriver*>(g_pBaseDriver)->InvalidateCachedBindings();
+}
+
 void MetalTexture::DestroySamplers() {
+  InvalidateDriverBindings();
   ReleaseObj(m_sampler);
   for (auto& v : m_samplerVariants) { void* p = v.second; ReleaseObj(p); }
   m_samplerVariants.clear();
@@ -1533,6 +1695,7 @@ void MetalTexture::LoadAPITexture(DeviceContext* context, unsigned char* buffer)
   }
 
   if (m_texture) impl->FlushTextureUploads();
+  InvalidateDriverBindings();
   ReleaseObj(m_texture);
   ReleaseObj(m_sampler);
   m_texture = RetainObj(tex);
@@ -1597,6 +1760,7 @@ void MetalTexture::LoadAPITextureCompressed(unsigned char* buffer) {
         m_isHalfFloat = false;
         m_isCube = isCube;
         if (m_texture) impl->FlushTextureUploads();
+        InvalidateDriverBindings();
         ReleaseObj(m_texture);
         ReleaseObj(m_sampler);
         m_texture = RetainObj(tex);
@@ -1814,6 +1978,7 @@ bool MetalRT::LoadAPIRT() {
 }
 
 void MetalRT::DestroyAPIRT() {
+  InvalidateDriverBindings();
   for (auto* tex : vColorTextures) {
     if (tex) delete static_cast<MetalTexture*>(tex);
   }
@@ -1884,8 +2049,25 @@ void MetalVertexBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext)
   (void)deviceContext;
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Vertex, sysMemCpy.size(), 0);
   if (!m_buffer || sysMemCpy.empty()) return;
-  MTLBufferRef buf = AsBuf(m_buffer);
-  memcpy(buf.contents, sysMemCpy.data(), std::min(sysMemCpy.size(), (size_t)descriptor.byteWidth));
+  auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
+  if (!drv) return;
+  // Stage into a transient shared buffer so a previous in-flight frame reading m_buffer /
+  // the old ring copy is never overwritten by the CPU.
+  const size_t copyLen = std::min(sysMemCpy.size(), (size_t)descriptor.byteWidth);
+  MTLBufferRef oldBuffer = AsBuf(m_buffer);
+  MTLBufferRef oldRing = AsBuf(m_ringBuffer);
+  void* retained = drv->CreateTransientBuffer(nullptr, descriptor.byteWidth);
+  if (!retained) return;
+  MTLBufferRef staged = AsBuf(retained);
+  memcpy(staged.contents, sysMemCpy.data(), copyLen);
+  ReleaseObj(m_ringBuffer);
+  m_ringBuffer = RetainObj(staged);
+  m_ringSize = descriptor.byteWidth;
+  MetalDriver::Impl* impl = drv->GetImpl();
+  if (impl && (impl->pendingVB == oldBuffer || impl->pendingVB == oldRing)) {
+    impl->pendingVB = AsBuf(m_ringBuffer);
+    impl->pendingVBOffset = 0;
+  }
 }
 
 void MetalVertexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, const void* buffer) {
@@ -1906,6 +2088,20 @@ void MetalVertexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, con
 }
 
 void MetalVertexBuffer::release() {
+  // The encoder state caches the bound MTLBuffer address and pendingVB holds a strong reference;
+  // invalidate before freeing so a reused address cannot be skipped by DrawIndexed.
+  if (g_pBaseDriver) {
+    if (MetalDriver::Impl* impl = static_cast<MetalDriver*>(g_pBaseDriver)->GetImpl()) {
+      const MTLBufferRef oldBuffer = AsBuf(m_buffer);
+      const MTLBufferRef oldRing = AsBuf(m_ringBuffer);
+      if ((oldBuffer && impl->pendingVB == oldBuffer) || (oldRing && impl->pendingVB == oldRing)) {
+        impl->pendingVB = nil;
+        impl->pendingVBOffset = 0;
+        impl->pendingVBStride = 0;
+      }
+    }
+    InvalidateDriverBindings();
+  }
   ReleaseObj(m_ringBuffer);
   ReleaseObj(m_buffer);
   sysMemCpy.clear();
@@ -1935,8 +2131,9 @@ void MetalIndexBuffer::Set(const DeviceContext& deviceContext, const unsigned of
   const_cast<DeviceContext*>(&deviceContext)->actualIndexBuffer = this;
   MetalDriver::Impl* impl = DriverImpl();
   if (!impl) return;
-  impl->pendingIB = AsBuf(m_buffer);
-  impl->pendingIBOffset = offset;
+  const bool useRing = (m_ringBuffer != nullptr);
+  impl->pendingIB = useRing ? AsBuf(m_ringBuffer) : AsBuf(m_buffer);
+  impl->pendingIBOffset = useRing ? 0u : offset;
   impl->pendingIB16 = (format == IndexBufferFormat::R16);
 }
 
@@ -1944,8 +2141,24 @@ void MetalIndexBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext) 
   (void)deviceContext;
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Index, sysMemCpy.size(), 0);
   if (!m_buffer || sysMemCpy.empty()) return;
-  MTLBufferRef buf = AsBuf(m_buffer);
-  memcpy(buf.contents, sysMemCpy.data(), std::min(sysMemCpy.size(), (size_t)descriptor.byteWidth));
+  auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
+  if (!drv) return;
+  const size_t copyLen = std::min(sysMemCpy.size(), (size_t)descriptor.byteWidth);
+  MTLBufferRef oldBuffer = AsBuf(m_buffer);
+  MTLBufferRef oldRing = AsBuf(m_ringBuffer);
+  // Stage into a transient shared buffer so a previous in-flight frame reading the old
+  // index buffer copy is never overwritten by the CPU.
+  void* retained = drv->CreateTransientBuffer(nullptr, descriptor.byteWidth);
+  if (!retained) return;
+  MTLBufferRef staged = AsBuf(retained);
+  memcpy(staged.contents, sysMemCpy.data(), copyLen);
+  ReleaseObj(m_ringBuffer);
+  m_ringBuffer = RetainObj(staged);
+  MetalDriver::Impl* impl = drv->GetImpl();
+  if (impl && (impl->pendingIB == oldBuffer || impl->pendingIB == oldRing)) {
+    impl->pendingIB = AsBuf(m_ringBuffer);
+    impl->pendingIBOffset = 0;
+  }
 }
 
 void MetalIndexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, const void* buffer) {
@@ -1953,10 +2166,37 @@ void MetalIndexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, cons
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Index, descriptor.byteWidth, 0);
   if (!buffer || descriptor.byteWidth == 0) return;
   sysMemCpy.assign((char*)buffer, (char*)buffer + descriptor.byteWidth);
-  if (m_buffer) memcpy(AsBuf(m_buffer).contents, buffer, descriptor.byteWidth);
+  auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
+  if (!drv) return;
+  MTLBufferRef oldBuffer = AsBuf(m_buffer);
+  MTLBufferRef oldRing = AsBuf(m_ringBuffer);
+  void* retained = drv->CreateTransientBuffer(buffer, descriptor.byteWidth);
+  if (!retained) return;
+  ReleaseObj(m_ringBuffer);
+  m_ringBuffer = RetainObj(AsBuf(retained));
+  MetalDriver::Impl* impl = drv->GetImpl();
+  if (impl && (impl->pendingIB == oldBuffer || impl->pendingIB == oldRing)) {
+    impl->pendingIB = AsBuf(m_ringBuffer);
+    impl->pendingIBOffset = 0;
+  }
 }
 
 void MetalIndexBuffer::release() {
+  // Clear a pending bind before freeing the MTLBuffer; InvalidateCachedBindings matches the
+  // other buffer/texture release paths.
+  if (g_pBaseDriver) {
+    if (MetalDriver::Impl* impl = static_cast<MetalDriver*>(g_pBaseDriver)->GetImpl()) {
+      const MTLBufferRef oldBuffer = AsBuf(m_buffer);
+      const MTLBufferRef oldRing = AsBuf(m_ringBuffer);
+      if ((oldBuffer && impl->pendingIB == oldBuffer) || (oldRing && impl->pendingIB == oldRing)) {
+        impl->pendingIB = nil;
+        impl->pendingIBOffset = 0;
+        impl->pendingIB16 = false;
+      }
+    }
+    InvalidateDriverBindings();
+  }
+  ReleaseObj(m_ringBuffer);
   ReleaseObj(m_buffer);
   sysMemCpy.clear();
   delete this;
@@ -1995,6 +2235,11 @@ void MetalConstantBuffer::Set(const DeviceContext& deviceContext, unsigned int s
     impl->pendingCBs[slot].size = MetalDriver::Impl::kDummyCBSliceSize;
     return;
   }
+  if (m_ringEpoch == impl->bindingEpoch) {
+    impl->pendingCBs[slot].offset = m_ringOffset;
+    impl->pendingCBs[slot].size = m_ringSize;
+    return;
+  }
   MetalRingAlloc a = drv->AllocateConstantRing(sysMemCpy.data(), (uint32_t)sysMemCpy.size());
   if (!a.valid) {
     // Ring overflow: bind the zeroed dummy slice instead of the slot's stale previous
@@ -2005,14 +2250,16 @@ void MetalConstantBuffer::Set(const DeviceContext& deviceContext, unsigned int s
   }
   impl->pendingCBs[slot].offset = a.offset;
   impl->pendingCBs[slot].size = a.size;
+  m_ringEpoch = impl->bindingEpoch;
+  m_ringOffset = a.offset;
+  m_ringSize = a.size;
   T8_LOG_TRACE("[Metal] CB::Set slot=%u offset=%u dataSize=%zu", slot, a.offset, sysMemCpy.size());
 }
 
 void MetalConstantBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext) {
   (void)deviceContext;
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Uniform, sysMemCpy.size(), 0);
-  if (!m_buffer || sysMemCpy.empty()) return;
-  memcpy(AsBuf(m_buffer).contents, sysMemCpy.data(), std::min(sysMemCpy.size(), (size_t)m_alignedSize));
+  m_ringEpoch = 0;  // shaders read the ring copy made by the next Set
 }
 
 void MetalConstantBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, const void* buffer) {
@@ -2020,7 +2267,7 @@ void MetalConstantBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, c
   T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Uniform, descriptor.byteWidth, 0);
   if (!buffer) return;
   sysMemCpy.assign((char*)buffer, (char*)buffer + descriptor.byteWidth);
-  if (m_buffer) memcpy(AsBuf(m_buffer).contents, buffer, std::min((size_t)descriptor.byteWidth, (size_t)m_alignedSize));
+  m_ringEpoch = 0;  // shaders read the ring copy made by the next Set
 }
 
 void MetalConstantBuffer::release() {
@@ -2330,18 +2577,14 @@ bool MetalShader::CreateShaderAPI(std::string src_vs, std::string src_fs,
 }
 
 void MetalShader::Set(const DeviceContext& deviceContext) {
+  // DrawIndexed selects the pipeline, because blend, depth and cull state may still change.
   const_cast<DeviceContext*>(&deviceContext)->actualShaderSet = this;
-  auto* drv = static_cast<MetalDriver*>(g_pBaseDriver);
-  MetalDriver::Impl* impl = drv ? drv->GetImpl() : nullptr;
-  if (!impl) return;
-  if (!impl->EnsureRenderEncoder()) return;
-  id<MTLRenderPipelineState> pso = impl->GetOrCreatePipeline(this);
-  // nil = creation failed (logged once and negative-cached); DrawIndexed skips the draw
-  // instead of using the previously bound pipeline.
-  if (pso) [impl->encoder setRenderPipelineState:pso];
 }
 
 void MetalShader::DestroyAPIShader() {
+  for (StageArgCache& cache : m_argCache) cache = StageArgCache{};
+  for (auto& perStage : m_samplerFallbackLogged)
+    for (uint32_t& bits : perStage) bits = 0;
   ReleaseObj(m_vsArgEncoder);
   ReleaseObj(m_fsArgEncoder);
   ReleaseObj(m_vsFunction);
@@ -2545,19 +2788,29 @@ void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, 
   if (!impl || !impl->device) return;
   if (!impl->EnsureRenderEncoder()) return;
 
-  // Cull/winding are dynamic encoder state (Vulkan maps FRONT_FACES->cull back, BACK_FACES->cull front).
-  switch (impl->currentCull) {
-    case BaseDriver::BACK_FACES:     [impl->encoder setCullMode:MTLCullModeFront]; break;
-    case BaseDriver::FRONT_AND_BACK: [impl->encoder setCullMode:MTLCullModeNone]; break;
-    case BaseDriver::FRONT_FACES:
-    default:             [impl->encoder setCullMode:MTLCullModeBack]; break;
+  MetalDriver::Impl::EncoderState& state = impl->encoderState;
+  if (state.cull != (int)impl->currentCull) {
+    // Cull/winding are dynamic encoder state (Vulkan maps FRONT_FACES->cull back, BACK_FACES->cull front).
+    switch (impl->currentCull) {
+      case BaseDriver::BACK_FACES:     [impl->encoder setCullMode:MTLCullModeFront]; break;
+      case BaseDriver::FRONT_AND_BACK: [impl->encoder setCullMode:MTLCullModeNone]; break;
+      case BaseDriver::FRONT_FACES:
+      default:             [impl->encoder setCullMode:MTLCullModeBack]; break;
+    }
+    if (state.cull < 0) {
+      [impl->encoder setFrontFacingWinding:MTLWindingClockwise];
+      [impl->encoder setTriangleFillMode:MTLTriangleFillModeFill];
+    }
+    state.cull = (int)impl->currentCull;
   }
-  [impl->encoder setFrontFacingWinding:MTLWindingClockwise];
-  [impl->encoder setTriangleFillMode:MTLTriangleFillModeFill];
-  // Re-apply tracked viewport/scissor per draw: overlays (ImGui, pre-present callbacks) may
-  // have overwritten the encoder state on this shared encoder.
+  // Code that draws overlays on this encoder gets it from CurrentRenderEncoder, which clears
+  // the remembered state, so everything is set again afterwards.
   impl->ApplyViewportScissor();
-  if (id<MTLDepthStencilState> dss = impl->GetDepthState(impl->currentDepth)) [impl->encoder setDepthStencilState:dss];
+  id<MTLDepthStencilState> depthState = impl->GetDepthState(impl->currentDepth);
+  if (depthState && state.depth != (__bridge const void*)depthState) {
+    state.depth = (__bridge const void*)depthState;
+    [impl->encoder setDepthStencilState:depthState];
+  }
 
   MetalShader* shader = static_cast<MetalShader*>(actualShaderSet);
   if (!shader) {
@@ -2570,7 +2823,10 @@ void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, 
   }
   id<MTLRenderPipelineState> pso = impl->GetOrCreatePipeline(shader);
   if (!pso) return;  // failure was logged once and negative-cached; do not draw stale pipeline
-  [impl->encoder setRenderPipelineState:pso];
+  if (state.pipeline != (__bridge const void*)pso) {
+    state.pipeline = (__bridge const void*)pso;
+    [impl->encoder setRenderPipelineState:pso];
+  }
   if (!impl->EncodeStageArgs(shader, true)) {
     if (!impl->argEncodeFailureLogged) {
       impl->argEncodeFailureLogged = true;
@@ -2587,8 +2843,12 @@ void MetalDeviceContext::DrawIndexed(unsigned vertexCount, unsigned startIndex, 
     }
     return;
   }
-  if (impl->pendingVB)
+  if (impl->pendingVB && (state.vertexBuffer != (__bridge const void*)impl->pendingVB ||
+                          state.vertexOffset != impl->pendingVBOffset)) {
+    state.vertexBuffer = (__bridge const void*)impl->pendingVB;
+    state.vertexOffset = impl->pendingVBOffset;
     [impl->encoder setVertexBuffer:impl->pendingVB offset:impl->pendingVBOffset atIndex:1];
+  }
   if (impl->pendingIB) {
     const MTLIndexType idxType = impl->pendingIB16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
     const NSUInteger idxSize = impl->pendingIB16 ? 2 : 4;
@@ -2809,115 +3069,183 @@ id<MTLRenderPipelineState> MetalDriver::Impl::GetOrCreatePipeline(MetalShader* s
   return pso;
 }
 
+id<MTLSamplerState> MetalDriver::Impl::CompareSampler() {
+  if (!compareSampler) {
+    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
+    sd.minFilter = MTLSamplerMinMagFilterLinear;
+    sd.magFilter = MTLSamplerMinMagFilterLinear;
+    sd.mipFilter = MTLSamplerMipFilterNearest;
+    sd.sAddressMode = sd.tAddressMode = sd.rAddressMode = MTLSamplerAddressModeClampToEdge;
+    sd.compareFunction = MTLCompareFunctionLessEqual;
+    sd.supportArgumentBuffers = YES;
+    compareSampler = [device newSamplerStateWithDescriptor:sd];
+  }
+  return compareSampler;
+}
+
+// Logged once per shader instance, stage, sampler register and kind of fallback.
+// The bitmask covers sampler registers 0..31 (the legal sampler register range).
+void MetalDriver::Impl::LogSamplerFallback(MetalShader* shader, int stage, int samplerRegister,
+                                           MetalShader::SamplerFallback kind) {
+  uint32_t& logged = shader->m_samplerFallbackLogged[stage][kind];
+  const uint32_t bit = 1u << ((uint32_t)samplerRegister & 31u);
+  if (logged & bit) return;
+  logged |= bit;
+  T8_LOG_INFO("[Metal] Sampler fallback warning: stage=%s shader='%s'/'%s' register=%d kind=%s",
+              stage == 0 ? "VS" : "FS", shader->m_vsName.c_str(), shader->m_fsName.c_str(), samplerRegister,
+              kind == MetalShader::NearestSampler ? "nearest" : "paired-texture");
+}
+
+void MetalDriver::Impl::PrepareStageArgs(MetalShader::StageArgCache& cache, const metal::StageResult& stage) {
+  cache = MetalShader::StageArgCache{};
+  cache.args.reserve(stage.args.size());
+  for (const auto& m : stage.args) {
+    MetalShader::PreparedArg a;
+    a.kind = m.kind;
+    a.id = m.id;
+    a.isCube = m.isCube;
+    a.writeAccess = m.writeAccess;
+    a.depthCompare = m.depthCompare;
+    a.hlslSamplerRegister = m.hlslSamplerRegister;
+    a.slot = (int)m.binding;
+    if (m.kind == metal::ArgKind::UniformBuffer) {
+      if (a.slot >= MetalShader::kMaxTextureSlots) a.slot -= MetalShader::kMaxTextureSlots;
+      if (a.slot < 0 || a.slot >= MetalShader::kMaxCBufferSlots) a.slot = 0;
+    } else if (m.kind == metal::ArgKind::Sampler && !m.pairedTexture.empty()) {
+      for (const auto& t : stage.args) {
+        if (t.kind == metal::ArgKind::Texture && t.name == m.pairedTexture) {
+          a.pairedSlot = (int)t.binding;
+          break;
+        }
+      }
+    }
+    cache.args.push_back(a);
+  }
+  cache.values.assign(cache.args.size(), 0);
+  cache.next.assign(cache.args.size(), 0);
+  cache.prepared = true;
+}
+
+// Resolves every argument member to a value (ring offset or object address). If nothing changed
+// since the stage's last block, that block is bound again; otherwise a new block starts as a copy
+// of it and only the changed members are encoded.
 bool MetalDriver::Impl::EncodeStageArgs(MetalShader* shader, bool vertexStage) {
+  const int stage = vertexStage ? 0 : 1;
   const metal::StageResult& st = vertexStage ? shader->m_vs : shader->m_fs;
   void* encPtr = vertexStage ? shader->m_vsArgEncoder : shader->m_fsArgEncoder;
   const uint32_t encLen = vertexStage ? shader->m_vsArgEncodedLength : shader->m_fsArgEncodedLength;
   if (!encPtr) return true;  // no resources in this stage
-  id<MTLArgumentEncoder> enc = (__bridge id<MTLArgumentEncoder>)encPtr;
-  if (!argRing) return false;
-  void* cpu = nullptr;
-  MetalRingAlloc alloc = AllocateArgRing(encLen, &cpu);
-  if (!alloc.valid) return false;
-  [enc setArgumentBuffer:argRing offset:alloc.offset];
+  const FrameSlot& ringSlot = slots[ResourceSlotIndex()];
+  id<MTLBuffer> argRing = ringSlot.argRing;
+  id<MTLBuffer> constRing = ringSlot.constRing;
+  if (!argRing || !constRing) return false;
 
-  bool usedConstRing = false;
-  bool usedDummyBuffer = false;
-  for (const auto& m : st.args) {
-    switch (m.kind) {
-      case metal::ArgKind::UniformBuffer: {
-        int slot = (m.binding >= (uint32_t)MetalShader::kMaxTextureSlots)
-                     ? (int)m.binding - MetalShader::kMaxTextureSlots : (int)m.binding;
-        if (slot < 0 || slot >= MetalShader::kMaxCBufferSlots) slot = 0;
-        [enc setBuffer:constRing offset:pendingCBs[slot].offset atIndex:m.id];
-        usedConstRing = true;
+  MetalShader::StageArgCache& cache = shader->m_argCache[stage];
+  if (!cache.prepared) PrepareStageArgs(cache, st);
+  const size_t count = cache.args.size();
+  for (size_t i = 0; i < count; ++i) {
+    const MetalShader::PreparedArg& a = cache.args[i];
+    uint64_t value = 0;
+    switch (a.kind) {
+      case metal::ArgKind::UniformBuffer:
+        UseResource(constRing, MTLResourceUsageRead);
+        value = pendingCBs[a.slot].offset;
         break;
-      }
       case metal::ArgKind::ReadOnlyBuffer:
       case metal::ArgKind::ReadWriteBuffer:
-        [enc setBuffer:dummyBuffer offset:0 atIndex:m.id];
-        usedDummyBuffer = true;
+        UseResource(dummyBuffer, MTLResourceUsageRead);
         break;
       case metal::ArgKind::Texture: {
-        int slot = (int)m.binding;
-        id<MTLTexture> tex = nil;
-        if (slot >= 0 && slot < MetalShader::kMaxTextureSlots && pendingTextures[slot].bound)
-          tex = pendingTextures[slot].texture;
-        if (!tex) tex = m.isCube ? dummyCube : dummy2D;
-        [enc setTexture:tex atIndex:m.id];
-        MTLResourceUsage usage = m.writeAccess ? (MTLResourceUsageRead | MTLResourceUsageWrite) : MTLResourceUsageRead;
-        [encoder useResource:tex usage:usage];
+        __unsafe_unretained id<MTLTexture> tex = nil;
+        if (a.slot >= 0 && a.slot < MetalShader::kMaxTextureSlots && pendingTextures[a.slot].bound)
+          tex = pendingTextures[a.slot].texture;
+        if (!tex) tex = a.isCube ? dummyCube : dummy2D;
+        UseResource(tex, a.writeAccess ? (MTLResourceUsageRead | MTLResourceUsageWrite) : MTLResourceUsageRead);
+        value = (uint64_t)(uintptr_t)(__bridge const void*)tex;
         break;
       }
       case metal::ArgKind::Sampler: {
-        int pairedSlot = -1;
-        if (!m.pairedTexture.empty()) {
-          for (const auto& t : st.args) {
-            if (t.kind == metal::ArgKind::Texture && t.name == m.pairedTexture) { pairedSlot = (int)t.binding; break; }
-          }
-        }
-        const int reg = (m.binding < (uint32_t)kMaxSamplerRegisters) ? (int)m.binding : -1;
-        auto noteFallback = [&](const char* kind) {
-          if (!shader) return;
-          const char* vsName = shader->m_vsName.c_str();
-          const char* fsName = shader->m_fsName.c_str();
-          const char* stageName = vertexStage ? "VS" : "FS";
-          std::string key = std::string(stageName) + "|" + std::to_string((uintptr_t)shader) + "|" +
-                            vsName + "|" + fsName + "|" + std::to_string(m.binding) + "|" + kind;
-          if (!samplerFallbackLogged.insert(key).second) return;
-          T8_LOG_INFO("[Metal] Sampler fallback warning: stage=%s shader='%s'/'%s' register=%u kind=%s",
-                      stageName, vsName, fsName, m.binding, kind);
-        };
-        id<MTLSamplerState> smp = nil;
+        __unsafe_unretained id<MTLSamplerState> smp = nil;
         bool usedPaired = false;
-        if (m.depthCompare) {
-          if (!compareSampler) {
-            MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
-            sd.minFilter = MTLSamplerMinMagFilterLinear;
-            sd.magFilter = MTLSamplerMinMagFilterLinear;
-            sd.mipFilter = MTLSamplerMipFilterNearest;
-            sd.sAddressMode = sd.tAddressMode = sd.rAddressMode = MTLSamplerAddressModeClampToEdge;
-            sd.compareFunction = MTLCompareFunctionLessEqual;
-            sd.supportArgumentBuffers = YES;
-            compareSampler = [device newSamplerStateWithDescriptor:sd];
-          }
-          smp = compareSampler;
-        } else if (m.hlslSamplerRegister) {
+        if (a.depthCompare) {
+          smp = CompareSampler();
+        } else if (a.hlslSamplerRegister) {
           // Native graphics: binding is the HLSL sampler register sN; bind that register's
           // state (Set/SetSampler writes), never a stale/unpaired texture sampler.
-          if (reg >= 0) smp = pendingSamplers[reg];
+          if (a.slot >= 0 && a.slot < kMaxSamplerRegisters) smp = pendingSamplers[a.slot];
         } else {
-          // Translated graphics (and compute): sampler rides with its paired texture binding.
-          int slot = pairedSlot >= 0 ? pairedSlot : (int)m.binding;
+          // Translated graphics: the sampler rides with its paired texture binding.
+          const int slot = a.pairedSlot >= 0 ? a.pairedSlot : a.slot;
           if (slot >= 0 && slot < MetalShader::kMaxTextureSlots) {
             smp = pendingTextures[slot].sampler;
             usedPaired = true;
           }
         }
-        // Fallback safety net, logged once per (stage/shader, register, fallback kind).
         if (!smp) {
-          if (!usedPaired && pairedSlot >= 0 && pairedSlot < MetalShader::kMaxTextureSlots &&
-              pendingTextures[pairedSlot].sampler) {
-            smp = pendingTextures[pairedSlot].sampler;
-            noteFallback("paired-texture");
+          if (!usedPaired && a.pairedSlot >= 0 && a.pairedSlot < MetalShader::kMaxTextureSlots &&
+              pendingTextures[a.pairedSlot].sampler) {
+            smp = pendingTextures[a.pairedSlot].sampler;
+            LogSamplerFallback(shader, stage, a.slot, MetalShader::PairedTextureSampler);
           } else if (nearestSampler) {
             smp = nearestSampler;
-            noteFallback("nearest");
+            LogSamplerFallback(shader, stage, a.slot, MetalShader::NearestSampler);
           }
         }
-        if (smp) [enc setSamplerState:smp atIndex:m.id];
+        value = (uint64_t)(uintptr_t)(__bridge const void*)smp;
         break;
       }
       default:
         break;
     }
+    cache.next[i] = value;
   }
-  if (usedConstRing) [encoder useResource:constRing usage:MTLResourceUsageRead];
-  if (usedDummyBuffer) [encoder useResource:dummyBuffer usage:MTLResourceUsageRead];
-  if (vertexStage)
-    [encoder setVertexBuffer:argRing offset:alloc.offset atIndex:st.setBufferIndex];
-  else
-    [encoder setFragmentBuffer:argRing offset:alloc.offset atIndex:st.setBufferIndex];
+
+  const bool havePrevious = cache.epoch == bindingEpoch;
+  if (!havePrevious || cache.next != cache.values) {
+    void* cpu = nullptr;
+    MetalRingAlloc alloc = AllocateArgRing(encLen, &cpu);
+    if (!alloc.valid) return false;
+    if (havePrevious) std::memcpy(cpu, (const uint8_t*)argRing.contents + cache.offset, encLen);
+    id<MTLArgumentEncoder> enc = (__bridge id<MTLArgumentEncoder>)encPtr;
+    [enc setArgumentBuffer:argRing offset:alloc.offset];
+    for (size_t i = 0; i < count; ++i) {
+      const uint64_t value = cache.next[i];
+      if (havePrevious && value == cache.values[i]) continue;
+      const MetalShader::PreparedArg& a = cache.args[i];
+      switch (a.kind) {
+        case metal::ArgKind::UniformBuffer:
+          [enc setBuffer:constRing offset:(NSUInteger)value atIndex:a.id];
+          break;
+        case metal::ArgKind::ReadOnlyBuffer:
+        case metal::ArgKind::ReadWriteBuffer:
+          [enc setBuffer:dummyBuffer offset:0 atIndex:a.id];
+          break;
+        case metal::ArgKind::Texture:
+          [enc setTexture:(__bridge id<MTLTexture>)(void*)(uintptr_t)value atIndex:a.id];
+          break;
+        case metal::ArgKind::Sampler:
+          if (value) [enc setSamplerState:(__bridge id<MTLSamplerState>)(void*)(uintptr_t)value atIndex:a.id];
+          break;
+        default:
+          break;
+      }
+    }
+    cache.values.swap(cache.next);
+    cache.epoch = bindingEpoch;
+    cache.offset = alloc.offset;
+  }
+
+  const int index = (int)st.setBufferIndex;
+  if (encoderState.argIndex[stage] == index) {
+    if (encoderState.argOffset[stage] == cache.offset) return true;
+    if (vertexStage) [encoder setVertexBufferOffset:cache.offset atIndex:index];
+    else [encoder setFragmentBufferOffset:cache.offset atIndex:index];
+  } else {
+    if (vertexStage) [encoder setVertexBuffer:argRing offset:cache.offset atIndex:index];
+    else [encoder setFragmentBuffer:argRing offset:cache.offset atIndex:index];
+    encoderState.argIndex[stage] = index;
+  }
+  encoderState.argOffset[stage] = cache.offset;
   return true;
 }
 
@@ -3036,6 +3364,8 @@ void MetalDriver::InitDriver() {
     return;
   }
   im.activeTarget = target;
+  im.programTargetId = 0;
+  im.programTargetId = GetShaderProgramTargetId();
   im.availableLimits = available.limits;
   im.bcDirect = target.textureFormatPolicy.compressedTextures == ProfileCompressedTexturePolicy::BcWhenSupported &&
                 im.device.supportsBCTextureCompression && !MetalEnvFlag("T850_METAL_DISABLE_BC");
@@ -3059,22 +3389,34 @@ void MetalDriver::InitDriver() {
               target.targetShaders.empty() ? "shared" : "target");
 
   im.EnsureDepthTexture((uint32_t)width, (uint32_t)height);
-  im.constRing = [im.device newBufferWithLength:Impl::kConstRingSize options:MTLResourceStorageModeShared];
-  im.argRing = [im.device newBufferWithLength:Impl::kArgRingSize options:MTLResourceStorageModeShared];
-  // Offset 0..kDummyCBSliceSize-1 is the reserved dummy CB slice: zero it so unbound UBO
-  // superset members read 0 (the ring writes start after it).
-  if (im.constRing) memset(im.constRing.contents, 0, Impl::kDummyCBSliceSize);
-  if (!im.constRing || !im.argRing) {
+  im.framesInFlight = MetalEnvFramesInFlight();
+  bool ringAllocated = true;
+  for (uint32_t i = 0; i < im.framesInFlight; ++i) {
+    auto& slot = im.slots[i];
+    slot.constRing = [im.device newBufferWithLength:Impl::kConstRingSize options:MTLResourceStorageModeShared];
+    slot.argRing = [im.device newBufferWithLength:Impl::kArgRingSize options:MTLResourceStorageModeShared];
+    slot.constRingCapacity = slot.constRing ? Impl::kConstRingSize : 0;
+    slot.argRingCapacity = slot.argRing ? Impl::kArgRingSize : 0;
+    // Offset 0..kDummyCBSliceSize-1 is the reserved dummy CB slice: zero it so unbound UBO
+    // superset members read 0 (the ring writes start after it).
+    if (slot.constRing) memset(slot.constRing.contents, 0, Impl::kDummyCBSliceSize);
+    if (!slot.constRing || !slot.argRing) ringAllocated = false;
+  }
+  if (!ringAllocated) {
     storeInitFailure("Failed to allocate Metal ring buffers");
     T8_LOG_ERROR("[Metal] Ring buffer allocation failed");
     return;
   }
+  im.currentSlot = 0;
   im.ResetPendingForFrame();
   im.EnsureDummyResources();
   im.ResetViewportScissorToFull((uint32_t)width, (uint32_t)height);
   T8_LOG_INFO("[Metal] Driver initialized: device='%s' (%dx%d) layer=%s rgbs=%s target='%s'",
               deviceName.c_str(), width, height,
               im.layer ? "CAMetalLayer" : "none", "BGRA8Unorm", im.activeTarget.name.c_str());
+  T8_LOG_INFO("[Metal] Frames in flight=%u, per-slot rings const=%u arg=%u (total=%u bytes)",
+              im.framesInFlight, Impl::kConstRingSize, Impl::kArgRingSize,
+              im.framesInFlight * (Impl::kConstRingSize + Impl::kArgRingSize));
 }
 
 void MetalDriver::CreateSurfaces() {}
@@ -3091,7 +3433,11 @@ void MetalDriver::EndResourceUploadBatch() {
 bool MetalDriver::IsResourceUploadBatchActive() const { return m_impl->uploadBatchDepth > 0; }
 
 void MetalDriver::RetireBuffer(Buffer* buffer) {
-  if (buffer) m_impl->retiredBuffers.push_back(buffer);
+  if (!buffer) return;
+  Impl& im = *m_impl;
+  // Release only after the (upcoming) frame that may still reference the buffer completed.
+  if (im.frameStarted) im.slots[im.currentSlot].retired.push_back(buffer);
+  else im.preFrameRetired.push_back(buffer);
 }
 
 uint64_t MetalDriver::ProfilingAdapterId() const {
@@ -3100,6 +3446,7 @@ uint64_t MetalDriver::ProfilingAdapterId() const {
 }
 
 uint32_t MetalDriver::GetShaderProgramTargetId() const {
+  if (m_impl && m_impl->programTargetId) return m_impl->programTargetId;
   // Stable nonzero FNV-1a32 id for the active pipeline target; 0 is the non-Metal default.
   const ProfileTargetDesc& target = GetActiveProfileTarget();
   if (target.name.empty()) return 1u;
@@ -3135,13 +3482,9 @@ void MetalDriver::WaitForGPU() {
     }
     im.lastUploadCmd = nil;
   }
-  if (im.lastCommandBuffer) {
-    [im.lastCommandBuffer waitUntilCompleted];
-    if (im.lastCommandBuffer.status == MTLCommandBufferStatusError) {
-      im.RecordGpuError("WaitForGPU", im.lastCommandBuffer.error);
-    }
-    if (im.lastCommittedSerial > im.completedCbSerial) im.completedCbSerial = im.lastCommittedSerial;
-  }
+  im.WaitAllSlots("WaitForGPU");
+  im.ReleasePreFrameResources();
+  im.lastCommandBuffer = nil;
 }
 
 void MetalDriver::FlushGPUResources() {
@@ -3151,12 +3494,8 @@ void MetalDriver::FlushGPUResources() {
   if (im.frameStarted) CompleteFrame(FrameCompletionMode::SubmitNoPresent);
   WaitForGPU();
   im.EndEncoder();
-  for (Buffer* b : im.retiredBuffers) if (b) b->release();
-  im.retiredBuffers.clear();
-  for (void*& p : im.prevTransient) ReleaseObj(p);
-  im.prevTransient.clear();
-  for (void*& p : im.frameTransient) ReleaseObj(p);
-  im.frameTransient.clear();
+  for (auto& slot : im.slots) im.ReleaseSlotPayload(slot);
+  im.ReleasePreFrameResources();
   im.drawable = nil;
 }
 
@@ -3186,8 +3525,18 @@ void MetalDriver::DestroyDriver() {
     im.uploadStagingOffset = 0;
     im.cmd = nil;
     im.lastCommandBuffer = nil;
-    im.constRing = nil;
-    im.argRing = nil;
+    for (auto& slot : im.slots) {
+      slot.submittedCB = nil;
+      slot.submittedSerial = 0;
+      slot.constRing = nil;
+      slot.argRing = nil;
+      slot.constRingCapacity = 0;
+      slot.argRingCapacity = 0;
+      slot.constRingOffset = 0;
+      slot.argRingOffset = 0;
+    }
+    im.preFrameTransient.clear();
+    im.preFrameRetired.clear();
     im.queue = nil;
     if (im.metalView) { SDL_Metal_DestroyView(im.metalView); im.metalView = nullptr; }
     im.layer = nil;
@@ -3195,7 +3544,7 @@ void MetalDriver::DestroyDriver() {
   }
   if (T8Device) { T8Device->release(); delete T8Device; T8Device = nullptr; }
   if (T8DeviceContext) { T8DeviceContext->release(); delete T8DeviceContext; T8DeviceContext = nullptr; }
-  T8_LOG_INFO("[Metal] Driver destroyed");
+  T8_LOG_INFO("[Metal] Driver destroyed constRingPeak=%u argRingPeak=%u", im.constRingPeak, im.argRingPeak);
 }
 
 bool MetalDriver::ResizeSwapchain(int newW, int newH) {
@@ -3254,14 +3603,22 @@ void MetalDriver::BeginFrame(FrameTargetMode target) {
   if (!im.device) return;
   // Textures loaded between frames must be uploaded before this frame's GPU work.
   im.FlushTextureUploads();
-  im.WaitPreviousFrame();
-  for (Buffer* b : im.retiredBuffers) if (b) b->release();
-  im.retiredBuffers.clear();
+  // Reuse only the slot this frame will use (frames in flight): wait for its previous
+  // command buffer (frame N - framesInFlight), not for the frame just submitted.
+  const uint32_t slotIndex = (uint32_t)(im.frameCounter % im.framesInFlight);
+  im.currentSlot = slotIndex;
+  im.WaitSlotCompletion(slotIndex, "BeginFrame");
+  im.ReleaseSlotPayload(im.slots[slotIndex]);
+  for (void* p : im.preFrameTransient) im.slots[slotIndex].transients.push_back(p);
+  im.preFrameTransient.clear();
+  for (Buffer* b : im.preFrameRetired) im.slots[slotIndex].retired.push_back(b);
+  im.preFrameRetired.clear();
   im.ResetPendingForFrame();
   im.frameUsesSwapchain = (target == FrameTargetMode::Swapchain) && !IsOffscreenEnabled();
   im.drawable = nil;
   CurrentRT = -1;
   im.frameStarted = true;
+  im.lastCommandBuffer = nil;
   im.StartNewCmd();
 #if T850_ENABLE_GPU_PROFILING
   if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->BeginFrame();
@@ -3300,21 +3657,25 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
 #endif
     im.EndEncoder();
     if (im.cmd) {
-      if (im.drawable) [im.cmd presentDrawable:im.drawable];
+      id<MTLCommandBuffer> frameCB = im.cmd;
+      if (im.drawable) [frameCB presentDrawable:im.drawable];
       // Commit pending texture uploads first: same queue, so they execute before
       // this frame's draws. Never wait here.
       im.FlushTextureUploads();
-      im.lastCommandBuffer = im.cmd;
-      im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
-      im.AddFailureHandler(im.lastCommandBuffer, "Frame present");
+      im.lastCommandBuffer = frameCB;
+      im.lastCommittedSerial = im.cbSerial;
+      Impl::FrameSlot& slot = im.slots[im.currentSlot];
+      slot.submittedCB = frameCB;
+      slot.submittedSerial = im.cbSerial;
+      im.AddFailureHandler(frameCB, "Frame present");
 #if T850_ENABLE_GPU_PROFILING
       if (g_gpuTimestampProfiler) {
         if (auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend()))
-          backend->AttachCompletionHandler((__bridge void*)im.lastCommandBuffer);
+          backend->AttachCompletionHandler((__bridge void*)frameCB);
       }
 #endif
-      [im.lastCommandBuffer commit];
+      [frameCB commit];
     } else {
       im.FlushTextureUploads();
     }
@@ -3328,18 +3689,22 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
 #endif
     im.EndEncoder();
     if (im.cmd) {
+      id<MTLCommandBuffer> frameCB = im.cmd;
       im.FlushTextureUploads();
-      im.lastCommandBuffer = im.cmd;
-      im.lastCommittedSerial = im.cbSerial;
       im.cmd = nil;
-      im.AddFailureHandler(im.lastCommandBuffer, "Frame submit");
+      im.lastCommandBuffer = frameCB;
+      im.lastCommittedSerial = im.cbSerial;
+      Impl::FrameSlot& slot = im.slots[im.currentSlot];
+      slot.submittedCB = frameCB;
+      slot.submittedSerial = im.cbSerial;
+      im.AddFailureHandler(frameCB, "Frame submit");
 #if T850_ENABLE_GPU_PROFILING
       if (g_gpuTimestampProfiler) {
         if (auto* backend = dynamic_cast<MetalGpuTimestampBackend*>(g_gpuTimestampProfiler->Backend()))
-          backend->AttachCompletionHandler((__bridge void*)im.lastCommandBuffer);
+          backend->AttachCompletionHandler((__bridge void*)frameCB);
       }
 #endif
-      [im.lastCommandBuffer commit];
+      [frameCB commit];
     } else {
       im.FlushTextureUploads();
     }
@@ -3350,6 +3715,9 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
   }
   im.frameStarted = false;
   im.frameCounter++;
+  if (im.frameCounter % 30 == 0 && MetalEnvFlag("T850_METAL_LOG_RINGS"))
+    T8_LOG_INFO("[Metal][RingPeak] frame=%llu const=%u arg=%u",
+                (unsigned long long)im.frameCounter, im.constRingPeak, im.argRingPeak);
   if (offscreenMode) CompleteOffscreenFrame();
   else CurrentRT = -1;
 }
@@ -3383,6 +3751,11 @@ void* MetalDriver::CurrentCommandBuffer() const {
 
 uint64_t MetalDriver::CommandBufferSerial() const { return m_impl->cbSerial; }
 uint64_t MetalDriver::CompletedCommandBufferSerial() const { return m_impl->completedCbSerial; }
+uint32_t MetalDriver::CurrentFrameSlotIndex() const { return m_impl->currentSlot; }
+uint64_t MetalDriver::FrameSlotWaitSerial(uint32_t slot) const {
+  if (!m_impl || slot >= MetalDriver::Impl::kMaxFramesInFlight) return 0;
+  return m_impl->slots[slot].waitSerial;
+}
 
 bool MetalDriver::FlushCurrentFrameAndWait() {
   if (!m_impl->frameStarted) return false;
@@ -3405,6 +3778,7 @@ void* MetalDriver::GetMTLSamplerState(const Texture* texture) const {
 void* MetalDriver::CurrentRenderEncoder() {
   Impl& im = *m_impl;
   if (!im.encoder) im.EnsureRenderEncoder();
+  im.InvalidateEncoderState();  // the caller sets its own state on this encoder
   return (__bridge void*)im.encoder;
 }
 
@@ -3415,6 +3789,13 @@ void* MetalDriver::CurrentRenderPassDescriptor() {
 }
 
 void MetalDriver::EndCurrentEncoder() { m_impl->EndEncoder(); }
+
+void MetalDriver::InvalidateCachedBindings() {
+  if (!m_impl) return;
+  ++m_impl->bindingEpoch;
+  m_impl->InvalidateEncoderState();
+}
+
 bool MetalDriver::HasActiveEncoder() const { return m_impl->encoder != nil; }
 
 void MetalDriver::EnsureBackbufferRenderPass() {
@@ -3563,6 +3944,9 @@ void MetalDriver::OnShaderDestroying(ShaderBase& shader) {
     if (it->program == shader.programKey) it = im.psoFailures.erase(it);
     else ++it;
   }
+  // Released PSOs may dangle in the live encoder cache and a new PSO can reuse their address;
+  // clear it like ClearPipelineCache so DrawIndexed always rebinds.
+  im.encoderState.pipeline = nullptr;
 }
 
 void MetalDriver::ClearPipelineCache() { m_impl->ClearPipelineCache(); }
@@ -3590,12 +3974,24 @@ MetalRingAlloc MetalDriver::AllocateConstantRing(const void* data, uint32_t size
 MetalRingAlloc MetalDriver::AllocateArgRing(uint32_t size, void** outCpu) {
   return m_impl->AllocateArgRing(size, outCpu);
 }
-void* MetalDriver::GetConstantRingBuffer() const { return (__bridge void*)m_impl->constRing; }
-void* MetalDriver::GetArgRingBuffer() const { return (__bridge void*)m_impl->argRing; }
-uint32_t MetalDriver::ConstantRingUsed() const { return m_impl->constRingOffset; }
-uint32_t MetalDriver::ConstantRingCapacity() const { return Impl::kConstRingSize; }
-uint32_t MetalDriver::ArgRingUsed() const { return m_impl->argRingOffset; }
-uint32_t MetalDriver::ArgRingCapacity() const { return Impl::kArgRingSize; }
+void* MetalDriver::GetConstantRingBuffer() const {
+  return (__bridge void*)m_impl->slots[m_impl->ResourceSlotIndex()].constRing;
+}
+void* MetalDriver::GetArgRingBuffer() const {
+  return (__bridge void*)m_impl->slots[m_impl->ResourceSlotIndex()].argRing;
+}
+uint32_t MetalDriver::ConstantRingUsed() const {
+  return m_impl->slots[m_impl->ResourceSlotIndex()].constRingOffset;
+}
+uint32_t MetalDriver::ConstantRingCapacity() const {
+  return m_impl->slots[m_impl->ResourceSlotIndex()].constRingCapacity;
+}
+uint32_t MetalDriver::ArgRingUsed() const {
+  return m_impl->slots[m_impl->ResourceSlotIndex()].argRingOffset;
+}
+uint32_t MetalDriver::ArgRingCapacity() const {
+  return m_impl->slots[m_impl->ResourceSlotIndex()].argRingCapacity;
+}
 void* MetalDriver::CreateTransientBuffer(const void* data, uint32_t size) { return m_impl->CreateTransientBuffer(data, size); }
 
 BaseDriver::DepthStencilStates MetalDriver::GetCurrentDepthState() const { return m_impl->currentDepth; }

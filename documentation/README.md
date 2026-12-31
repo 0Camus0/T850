@@ -19,6 +19,7 @@ This tree documents the current T850 rendering/game engine, runtime hosts, edito
 | Steam Deck build/run/package/deploy | [Steam Deck](platform/steam-deck.md) |
 | macOS build/run (native Metal, MoltenVK fallback) | [macOS](platform/macos.md) |
 | iOS build (native Metal, translator-free app bundle) | [iOS](platform/ios.md) |
+| native Metal backend procedure (build/run, flows, validation, frames in flight, readback) | [T850 Metal backend skill](../.github/skills/t850-metal-backend/SKILL.md) |
 | CI jobs, release packaging and runner pins | [CI and release packaging](development/ci.md) |
 | find a subsystem owner | [Dependency map](dependency-map.md) |
 | local-agent workflow | [T850 engine router](../.github/skills/t850-engine/SKILL.md) |
@@ -44,7 +45,7 @@ This tree documents the current T850 rendering/game engine, runtime hosts, edito
 | Android | [platform/android.md](platform/android.md) | Build/package contract audited 2026-09-26; device runtime still required |
 | Steam Deck | [platform/steam-deck.md](platform/steam-deck.md) | Package contract audited 2026-09-26; device runtime still required |
 | macOS (native Metal default, Vulkan/MoltenVK fallback) | [platform/macos.md](platform/macos.md) | Verified 2026-12-29: scenes 0–8 on Metal, 78/78 self-tests, compute/fluid/backyard/backyard8 regressions, T8ditor dump, variant benchmark; MoltenVK fallback scene 8 caveat recorded; re-verified 2026-12-30 after native-only/iOS wiring |
-| iOS (native Metal, translator-free bundle) | [platform/ios.md](platform/ios.md) | Cross-compiled and bundle-verified 2026-12-30 (device + simulator, no Vulkan/glslang/SPIRV-Cross symbols, signed); launch on device/simulator pending (no CoreSimulator runtime on this host) |
+| iOS (native Metal, translator-free bundle) | [platform/ios.md](platform/ios.md) | Cross-compiled and bundle-verified 2026-12-30 (device + simulator, no Vulkan/glslang/SPIRV-Cross symbols, signed); iPhone 17e Simulator scenes 0, 1 and 4 draw undistorted; iPhone 17 Simulator scenes 0, 1 and 2 run (scene 0 also landscape and rotated while running); no physical iPhone or iPad tested |
 | Browser/WebGPU deployment | [platform/browser.md](platform/browser.md) | Current packaged browser/runtime state and historical releases |
 | Runtime host selection | [runtime/runtime-hosts.md](runtime/runtime-hosts.md) | Seven hosts verified 2026-09-26 |
 
@@ -77,7 +78,7 @@ This tree documents the current T850 rendering/game engine, runtime hosts, edito
 | WebGPU/compute/browser remediation backlog | [rendering/webgpu-compute-remediation-plan.md](rendering/webgpu-compute-remediation-plan.md) | R18 complete; R19 implementation complete with hardware gate pending; revised 2026-09-26 |
 | JSON render graph | [rendering/render-graph.md](rendering/render-graph.md) | Attachment lifetime/initialization verified 2026-09-26 |
 | Device profiles: data-driven per-platform tuning | [rendering/device-profiles.md](rendering/device-profiles.md) | Planned 2026-11-06; Android profile design, no code yet |
-| Native Metal backend (macOS + iOS) | [rendering/metal-backend-plan.md](rendering/metal-backend-plan.md) | Implemented 2026-12-29 (phases 0–4 + parity/benchmark), native shaders 2026-12-29, translator-free iOS wiring 2026-12-30; remaining: frames-in-flight, MSL precompile, GPU timestamps, device/simulator launch |
+| Native Metal backend (macOS + iOS) | [rendering/metal-backend-plan.md](rendering/metal-backend-plan.md) | Implemented 2026-12-29 (phases 0–4 + parity/benchmark), native shaders 2026-12-29, Metal GPU timestamps 2026-12-30, translator-free iOS wiring 2026-12-30; two frames in flight and strict slot-reuse readback delivery 2026-12-30; remaining: MSL precompile, full scene coverage on the iOS Simulator (no physical device tested) |
 | Native Metal shaders | [rendering/metal-shaders.md](rendering/metal-shaders.md) | 2026-12-29: 75 hand-written `.metal` twins, `--shaderFlow auto|metal|spirv` (native first, SPIR-V fallback), audit + strict-metal gates |
 | Cascaded shadow maps | [rendering/cascaded-shadow-maps.md](rendering/cascaded-shadow-maps.md) | Five-runtime-API scope refreshed 2026-09-26 |
 | Mesh draw path/state tracking | [rendering/geometry-rendering-flow.md](rendering/geometry-rendering-flow.md) | Skinned pre-pass ownership refreshed 2026-09-26 |

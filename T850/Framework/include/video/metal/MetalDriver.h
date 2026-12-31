@@ -84,6 +84,7 @@ public:
   void release() override;
 
   void* m_buffer = nullptr;  // id<MTLBuffer>, retained
+  void* m_ringBuffer = nullptr;  // transient id<MTLBuffer> for dynamic updates, retained
 private:
   friend class MetalDevice;
   void Create(const Device& device, BufferDesc desc, void* initialData = nullptr) override;
@@ -100,6 +101,10 @@ public:
 
   void* m_buffer = nullptr;  // id<MTLBuffer>, retained
   uint32_t m_alignedSize = 0;
+  // Ring copy of the current contents; valid while m_ringEpoch equals the driver's binding epoch.
+  uint64_t m_ringEpoch = 0;
+  uint32_t m_ringOffset = 0;
+  uint32_t m_ringSize = 0;
 private:
   friend class MetalDevice;
   void Create(const Device& device, BufferDesc desc, void* initialData = nullptr) override;
@@ -194,6 +199,33 @@ public:
 
   int vertexStride = 0;
   bool usesStageIn = false;
+
+  // Compact view of a stage's argument members for the draw path.
+  struct PreparedArg {
+    metal::ArgKind kind = metal::ArgKind::Unknown;
+    bool isCube = false;
+    bool writeAccess = false;
+    bool depthCompare = false;
+    bool hlslSamplerRegister = false;
+    int slot = -1;        // uniform: engine slot; texture/sampler: binding
+    int pairedSlot = -1;  // sampler: slot of the texture it samples
+    uint32_t id = 0;
+  };
+  // The last argument block encoded for a stage. It is bound again while every member resolves
+  // to the same value and the driver's binding epoch is unchanged.
+  struct StageArgCache {
+    std::vector<PreparedArg> args;
+    std::vector<uint64_t> values;
+    std::vector<uint64_t> next;
+    uint64_t epoch = 0;
+    uint32_t offset = 0;
+    bool prepared = false;
+  };
+  enum SamplerFallback { PairedTextureSampler = 0, NearestSampler = 1, SamplerFallbackCount = 2 };
+  StageArgCache m_argCache[2];                                // [0] vertex, [1] fragment
+  // Per shader instance and stage: bit N records that the fallback warning for sampler register N
+  // was logged. Registers are < 32 (the legal sampler register range; kMaxTextureSlots == 32).
+  uint32_t m_samplerFallbackLogged[2][SamplerFallbackCount] = {};
   // Logical engine slot -> index into m_vs.args / m_fs.args (-1 if absent).
   // Encoder index is args[i].id; engine slot is args[i].binding. srvBindings holds the
   // Texture arg index; samplerBindings the paired Sampler arg index (same slot).
@@ -318,11 +350,18 @@ public:
 
   // Monotonic serial of the current recording MTLCommandBuffer (bumped by BeginFrame,
   // CommitCurrentCommandBufferAndWait, FlushCurrentFrameAndWait and readback flushes) and
-  // the highest serial whose command buffer has been waited to completion. Compute can key
-  // per-CB state to CommandBufferSerial() and detect completion non-blockingly with
-  // CompletedCommandBufferSerial().
+  // the highest serial whose command buffer has been waited to completion (including mid-frame
+  // flushes). Compute keys per-CB state to CommandBufferSerial(); asynchronous readback tickets
+  // use CurrentFrameSlotIndex()/FrameSlotWaitSerial() so they are delivered only when their
+  // frame slot is reused, never by an unrelated waited command buffer.
   uint64_t CommandBufferSerial() const;
   uint64_t CompletedCommandBufferSerial() const;
+  // Frame slot of the frame currently being recorded (valid while IsFrameStarted()).
+  uint32_t CurrentFrameSlotIndex() const;
+  // Monotonic wait/reuse generation of `slot`, incremented only when WaitSlotCompletion retires
+  // that slot after waiting its submitted command buffer (BeginFrame, WaitAllSlots,
+  // EnsureRingSlotWritable), not by mid-frame CommitCurrentCommandBufferAndWait.
+  uint64_t FrameSlotWaitSerial(uint32_t slot) const;
 
   // Ends the active encoder, commits + waits the current frame command buffer, starts a
   // fresh one and reopens the current target pass with loadAction=Load (stored
@@ -343,6 +382,9 @@ public:
   void* CurrentRenderPassDescriptor();
   // Ends the active id<MTLRenderCommandEncoder> (if any). Safe to call when none is active.
   void EndCurrentEncoder();
+  // Must be called before a GPU resource or sampler that a draw may have bound is released:
+  // its address can be reused, and cached bindings compare addresses.
+  void InvalidateCachedBindings();
   bool HasActiveEncoder() const;
 
   // Ensures the backbuffer LOAD pass is active (ImGui overlay + late draws). Returns early

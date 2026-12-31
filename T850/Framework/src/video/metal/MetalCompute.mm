@@ -105,7 +105,10 @@ struct PendingReadbackSlot {
   __strong id<MTLCommandBuffer> commandBuffer = nil;
   __strong id<MTLBuffer> buffer = nil;
   size_t byteCount = 0;
-  uint64_t commandBufferSerial = 0;
+  // Frame slot that recorded the copy and its wait/reuse generation at request time. The ticket
+  // is delivered only once FrameSlotWaitSerial(frameSlot) has advanced past slotWaitSerial.
+  uint32_t frameSlot = 0;
+  uint64_t slotWaitSerial = 0;
   int ticket = 0;
   bool pending = false;
 };
@@ -644,6 +647,7 @@ bool MetalComputeBuffer::Create(MetalDriver* driver, const ComputeBufferDesc& de
 // ══════════════════════════════════════════════════════════════════════
 
 MetalComputeTexture3D::~MetalComputeTexture3D() {
+  if (owner && owner == g_pBaseDriver) owner->InvalidateCachedBindings();
   ReleaseObj(m_texture);
 }
 
@@ -1188,7 +1192,8 @@ int MetalDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteCo
   [blit endEncoding];
 
   slot.commandBuffer = cb;
-  slot.commandBufferSerial = CommandBufferSerial();
+  slot.frameSlot = CurrentFrameSlotIndex();
+  slot.slotWaitSerial = FrameSlotWaitSerial(slot.frameSlot);
   slot.pending = true;
   slot.ticket = ++state.ticketCounter;
   T8_LOG_DEBUG("[Metal][Compute] Readback ticket %d requested (%zu bytes)", slot.ticket, byteCount);
@@ -1203,11 +1208,6 @@ bool MetalDriver::ConsumeComputeReadback(int ticket, void* destination, size_t b
     if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount ||
         !slot.buffer || !slot.commandBuffer)
       continue;
-    // The copy completes only when the frame that recorded it has finished.
-    if (IsFrameStarted()) {
-      id<MTLCommandBuffer> current = (__bridge id<MTLCommandBuffer>)CurrentCommandBuffer();
-      if (current && current == slot.commandBuffer) return false;
-    }
     const MTLCommandBufferStatus status = slot.commandBuffer.status;
     if (status == MTLCommandBufferStatusError) {
       RecordDeviceFailure(
@@ -1217,12 +1217,12 @@ bool MetalDriver::ConsumeComputeReadback(int ticket, void* destination, size_t b
       slot.commandBuffer = nil;
       return false;
     }
-    // Completion evidence: the driver has waited that command-buffer serial (frame
-    // advance), or the retained command buffer itself reports Completed.
-    const bool serialCompleted = slot.commandBufferSerial != 0 &&
-                                 CompletedCommandBufferSerial() >= slot.commandBufferSerial;
-    const bool commandBufferCompleted = status == MTLCommandBufferStatusCompleted;
-    if (!serialCompleted && !commandBufferCompleted) return false;
+    // Strict delivery rule: an asynchronous compute readback is delivered when its frame slot is
+    // reused (WaitSlotCompletion advances that slot's wait serial), never earlier and never by
+    // waiting here. Mid-frame command-buffer waits and between-frame polls do not count, so the
+    // result arrives the same number of frames later regardless of GPU speed. Never wait here:
+    // that would make the CPU and the GPU take turns again.
+    if (FrameSlotWaitSerial(slot.frameSlot) <= slot.slotWaitSerial) return false;
     std::memcpy(destination, slot.buffer.contents, byteCount);
     slot.pending = false;
     slot.commandBuffer = nil;

@@ -33,6 +33,7 @@ Repository root contains `documentation/` and `LaunchSolution.bat`. Source root 
 | profiler scopes, telemetry counters, upload/streaming instrumentation, choosing built-in versus external tooling | `t850-profiling` skill |
 | runtime ImGui controls, scene/profile precedence, startup-vs-live settings | `t850-scene-runtime-controls` skill |
 | new compute kernel, `compute_kernels.json`, compute pass, `compute_buffers`, binding registers, constants builder, compute falling back to graphics | `t850-compute-kernel` skill |
+| native Metal backend, macOS/iOS Metal build/run, `--shaderFlow`, `MTL_DEBUG_LAYER`, frames in flight, readback delivery, Metal resource caches | `t850-metal-backend` skill |
 | GPU uploads, staging, fences, retirement, resource lifetime, memory | `t850-gpu-resource-lifetime` skill |
 | an `[ERROR]`, compute fallback, pipeline or dispatch failure, Dawn/MSBuild check failure, undefined symbols, native exit code | `t850-error-triage` skill, before any fix |
 | before committing; reviewing another agent's change | `t850-change-self-check` skill |
@@ -57,6 +58,7 @@ Use only the indexed documentation tree; superseded documents belong in Git hist
 | render passes/RTs | `rendering/render-graph.md` | `RenderGraph.*`, JSON graphs |
 | compute shaders/kernels/dispatch | `rendering/compute-shader-implementation.md` | `*Compute.cpp`, `ComputeKernelRegistry.*` |
 | WebGPU/Dawn backend, shader flows | `rendering/webgpu-runtime-summary.md`, `rendering/shader-management.md` | `Framework/*/video/webgpu/` |
+| native Metal backend, macOS/iOS | `rendering/metal-backend-plan.md`, `rendering/metal-shaders.md`, `platform/macos.md` | `Framework/*/video/metal/` |
 | browser/Emscripten target | `platform/browser.md` | `Framework/src/core/WebFramework.cpp`, `T850/web/` |
 | draw path | `rendering/geometry-rendering-flow.md` | `PrimitiveInst`, mesh/skinned draw |
 | textures/IBL | `rendering/textures-and-ibl.md` | textures, `IBLResources`, material slots |

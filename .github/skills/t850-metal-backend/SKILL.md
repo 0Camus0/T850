@@ -1,0 +1,227 @@
+---
+name: t850-metal-backend
+description: "Use when building, running, debugging or changing the T850 native Metal backend on macOS or iOS: --api metal vs --api vulkan, --shaderFlow metal|spirv, MTL_DEBUG_LAYER=1, frames in flight and ring env vars, asynchronous readback delivery, cached-binding invalidation, compute/threadgroup rules, --target ios, or --profileGpu."
+argument-hint: "State the platform (macOS or iOS target), backend/shader flow, scene or self-test, frames in flight, and whether the change is rendering, compute, resource lifetime or shader."
+---
+
+# T850 Native Metal Backend
+
+Use this for any work on `Framework/{include,src}/video/metal/`,
+`FrameworkImGui/src/ImGuiMetalBackend.mm`, `Assets/Shaders/**/*.metal`,
+`--api metal` / `--shaderFlow metal|spirv`, or the macOS/iOS Metal runtime.
+The Metal backend owns its own frame model, caches and readback timing; do not
+apply Vulkan/D3D12 assumptions to it without reading the code.
+
+Owners and documents to read first:
+
+```text
+Framework/include/video/metal/, Framework/src/video/metal/
+FrameworkImGui/src/ImGuiMetalBackend.mm
+documentation/platform/macos.md
+documentation/platform/ios.md
+documentation/rendering/metal-backend-plan.md
+documentation/rendering/metal-shaders.md
+```
+
+## 1. Build
+
+macOS Release build (CMake + Ninja, Apple Silicon/arm64 only):
+
+```bash
+cd T850
+cmake -S . -B build/perf-metal -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DT850_ENABLE_GPU_PROFILING=OFF
+cmake --build build/perf-metal --target DayScene T8ditor -j 4
+```
+
+Use a build directory name that identifies the work; do not reuse the Windows
+or Deck build directories. Outputs are in `T850/bin/macOS/Release/` and are
+staged with `config.json` and asset links. Run binaries from that directory.
+
+For `--profileGpu`, configure a separate build with
+`-DT850_ENABLE_GPU_PROFILING=ON` (default OFF); `--profileGpu` requires it and
+the Metal strategy is `MetalGpuTimestampBackend` (`MTLCommonCounterSetTimestamp`
+with `MTLCommandBuffer` whole-frame fallback). See
+`documentation/rendering/gpu-timestamp-profiling.md`. Profiling-ON and
+profiling-OFF binaries are different builds; do not mix them.
+
+Native-only build (no glslang/SPIRV-Cross translator; always on for iOS):
+
+```bash
+cmake -S . -B build/macos-native-only -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DT850_METAL_NATIVE_ONLY=ON -DT850_BUILD_EDITOR=OFF
+cmake --build build/macos-native-only --target DayScene -j 4
+```
+
+It writes to `bin/macOS-NativeOnly/Release`; `--shaderFlow spirv` is rejected.
+
+## 2. Run Rules
+
+Always pass `--unattended` and an explicit `--scene` (or `--sceneFile`) with an
+own time limit, for example:
+
+```bash
+cd T850/bin/macOS/Release
+MTL_DEBUG_LAYER=1 DYLD_INSERT_LIBRARIES="$PWD/../../../build/metal-port/crashstack-macos.dylib" \
+  timeout -k 10 120 ./DayScene --api metal --scene 1 --width 1280 --height 720 \
+  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+```
+
+- Serialise every DayScene/T8ditor GPU run on a host with
+  `lockf -k -t 1800 /private/tmp/t850-gpu.lock <command>` and keep the timeout
+  inside the lock. Do not run GPU work while someone measures performance.
+- `MTL_DEBUG_LAYER=1` enables Metal API validation; read its output before
+  trusting a silent exit. Zero `[ERROR]` lines and an exit code of 0 are both
+  required.
+- Crash helper: `DYLD_INSERT_LIBRARIES=<source-root>/build/metal-port/crashstack-macos.dylib`
+  prints a call stack and exits with 128+signal, without a macOS crash dialog
+  (`SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=<abs>/build/metal-port/crashstack-iossim.dylib`
+  for the Simulator). Missing helper: build `crashstack.c` as a dylib with the
+  macOS SDK, or see `t850-crash-debugging`.
+- Run T8ditor the same way (`--api metal --sceneFile Scenes/DayScene.t8scene
+  --dump-frame 30 --unattended`).
+- Remove generated `dumps_*`, `logs/`, `Shaders/.t8shadercache` from the
+  source tree after runs unless they are evidence being kept.
+
+### Backend and shader flow
+
+- `--api metal` is the native Metal backend and the macOS default; `--api vulkan`
+  selects MoltenVK (fallback/reference, reproduces through the Vulkan driver).
+  Scene 8 PBF does not initialise on MoltenVK; use Metal for scene 8.
+- `--shaderFlow auto` (default) loads the native `.metal` twin for the active
+  target and falls back per shader to HLSL -> SPIR-V -> MSL.
+- `--shaderFlow metal` is strict native MSL (0 `source=translated` expected);
+  `--shaderFlow spirv` is strict translation (0 `source=native` expected). Both
+  flows must be gated for shader changes; compare dumps with
+  `scripts/compare_dumps.py`.
+- iOS is translator-free: `--shaderFlow` is `auto` or `metal` only.
+- `--target ios` on macOS selects the 32-byte GBuffer layout and
+  `Shaders/targets/ios/` shaders; `--target macos` is the default. The target
+  limit check and texture policy are logged at startup.
+- `--profileGpu` requires the profiling-ON build; see
+  `t850-profiling` and `gpu-timestamp-profiling.md` for the measurement rules.
+
+### iOS simulator/device build
+
+From `T850/` with Xcode iOS SDKs installed:
+
+```bash
+cmake -S . -B build/ios-simulator-release -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphonesimulator \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DT850_BUILD_EDITOR=OFF
+cmake --build build/ios-simulator-release --target DayScene -j 4
+```
+
+Simulator runs use `xcrun simctl launch --console --terminate-running-process
+<udid> com.t850.dayscene --api metal --unattended --scene N ...`; pass
+environment variables with `SIMCTL_CHILD_<NAME>`. The simulator is not a
+device; record both separately. See `documentation/platform/ios.md`.
+
+## 3. Metal Runtime Invariants
+
+### Frames in flight and rings
+
+- Default **2** frames in flight; `T850_METAL_FRAMES=1|2|3` overrides at driver
+  start (values outside 1..3 are ignored). Startup logs
+  `Frames in flight=N, per-slot rings const=... arg=...`.
+- Each `FrameSlot` owns a **16 MiB constant ring** and a **4 MiB argument ring**,
+  plus its transient and retired buffers. `BeginFrame` waits only the slot it
+  reuses (`WaitSlotCompletion`); a ring write outside a frame targets the next
+  slot's ring (`EnsureRingSlotWritable`).
+- `T850_METAL_LOG_RINGS=1` logs the largest ring use (`[Metal][RingPeak]`) every
+  30 frames at `info`; a `Ring overflow` means the dummy slice is bound instead
+  of stale data. Measure peaks before shrinking either ring.
+- `MetalDriver::CommandBufferSerial()` advances for every new recording
+  command buffer (including mid-frame flushes); `CompletedCommandBufferSerial()`
+  only records that a command buffer was waited (including mid-frame flushes)
+  and is **not** the readback delivery gate.
+
+### Asynchronous compute readback (strict rule)
+
+An asynchronous compute readback ticket is delivered **when its frame slot is
+reused, never earlier and never by waiting**:
+
+- `RequestComputeReadback` records the requesting frame slot
+  (`CurrentFrameSlotIndex()`) and its wait/reuse generation
+  (`FrameSlotWaitSerial(slot)`).
+- `WaitSlotCompletion` advances that slot's generation only when the slot is
+  retired by `BeginFrame`, `WaitAllSlots` or `EnsureRingSlotWritable`.
+- `CommitCurrentCommandBufferAndWait` (mid-frame blocking `ReadComputeBuffer`,
+  `CorrectVolumeFraction`, flushes), `SaveRTToFile` flushes and between-frame
+  polls do **not** advance it. `ConsumeComputeReadback` returns false until the
+  generation advances (or reports a command-buffer error status).
+- Result: for a fixed readback schedule and log level the ticket arrives exactly
+  `framesInFlight` frames later; seeded scene 7 is repeatable, and its picture
+  depends on the frame count. Never fix a scene test by waiting in `Consume`.
+
+### Resource lifetime and address caches
+
+The draw path caches pointer addresses: pipeline (`encoderState.pipeline`),
+depth state, bound vertex buffer, stage argument blocks, and argument-block
+contents (textures/samplers/ring offsets) tagged with `bindingEpoch`. Therefore:
+
+- Before releasing a GPU resource a draw may have bound (texture, sampler,
+  render target, vertex or index buffer), call `InvalidateCachedBindings()` or
+  clear the matching pending/cached pointer. `MetalVertexBuffer`/
+  `MetalIndexBuffer::release()` clear `pendingVB`/`pendingIB` and invalidate;
+  `MetalTexture::DestroySamplers`, texture replacement, `MetalRT::DestroyAPIRT`
+  and `MetalComputeTexture3D::~` invalidate before freeing.
+- `OnShaderDestroying` clears `encoderState.pipeline` like `ClearPipelineCache`;
+  a destroyed PSO address must not be skipped by `DrawIndexed`.
+- New render encoders and `CurrentRenderEncoder` (ImGui overlays) invalidate the
+  full encoder state; compute -> render transitions reopen the pass with load
+  and reapply state.
+- Constants are copied to the slot's ring; `MetalConstantBuffer::Set` reuses a
+  slice only within one `bindingEpoch`, and `UpdateFromBuffer`/
+  `UpdateFromSystemCopy` start a new epoch. Argument blocks are re-encoded when
+  any member value or the epoch changes.
+- `MetalShader::DestroyAPIShader` clears `m_argCache` and the per-instance
+  sampler-fallback bitmask; the bitmask is per shader instance/stage and covers
+  sampler registers 0..31 (the legal register range).
+
+### Compute and shader conventions
+
+- HLSL is the source of truth; every engine shader has a hand-written `.metal`
+  twin (73 shared + 4 target-specific `FS_Mesh`/`FS_Quad`). Runtime argument
+  binding uses one Metal 3 argument buffer per stage with `[[id(i)]]` order from
+  the emitted `T850Args`; `--shaderFlow metal` must find the twin.
+- Compute kernels declare `// T850-THREADGROUP: x y z` in the raw `.metal`
+  source; the driver parses it. Member suffixes use `compute_kernels.json`
+  `binding_index`, not HLSL registers.
+- Native graphics samplers bind by HLSL register `sN` (`Set`/`SetSampler`
+  mirror D3D11/D3D12); unbound samplers fall back to the paired texture sampler
+  then nearest, logging once per shader instance, stage and register. The
+  translated `spirv` path keeps paired-texture bindings.
+- MSL is compiled at pipeline creation (`newLibraryWithSource`); there is no
+  precompiled `.metallib`/`MTLBinaryArchive` cache yet.
+
+## 4. Checks and Gates
+
+Run the smallest gate first, then the matching full gate:
+
+| Change | Gate |
+|---|---|
+| Driver frame/cache/readback | `--game-selftest --api metal --shaderFlow metal` (78 PASS), `--compute-selftest --api metal`, `--fluid-selftest --api metal`, scenes 0/1/7 (`--dump-frame 90`, `MTL_DEBUG_LAYER=1`), `T850_METAL_FRAMES=1/2/3` repeat |
+| Native shader `.metal` | `--shaderFlow metal` and `--shaderFlow spirv` on affected scenes; `python3 scripts/validation/check_shader_limits.py`; `python3 scripts/validation/check_sampler_registers.py` |
+| Compute kernel / twins | `python3 scripts/validation/check_gl_twins.py`; `python3 scripts/validation/check_fluid_constants.py`; compute selftest; affected scene |
+| Scene 7 water | `--scene 7 --backyard-selftest --api metal`; seeded repeatability (`--backyard-spawn-seed 1`); compare across `T850_METAL_FRAMES` |
+| Scene 8 water | `--scene 8 --backyard-no-hud --backyard-start water --postProcessMode compute`; `python3 scripts/validation/backyard8_regression.py --api metal` |
+| T8ditor | `--api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30 --unattended`, 0 `[ERROR]` |
+| iOS target | `--target ios` on macOS (scene 1 metal), or the iOS simulator/device build above |
+| Pre-commit | `python3 .github/skills/t850-change-self-check/scripts/check_change.py --base <base>` and `git diff --check` |
+
+Report packed-offset, blank-dump and validation-layer evidence separately from
+exit codes. State which platforms were not run (Windows/ARM64, Steam Deck,
+physical iOS device, interactive resize/suspend) rather than implying coverage.
+
+Related skills:
+
+- `t850-build-run`
+- `t850-gpu-resource-lifetime`
+- `t850-crash-debugging`
+- `t850-visual-regression`
+- `t850-compute-kernel`
+- `t850-profiling`
+- `t850-error-triage`
+- `t850-windows-remote-host`

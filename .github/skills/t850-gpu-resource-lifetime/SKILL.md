@@ -162,6 +162,17 @@ images/views. Verify teardown with validation enabled after changing texture par
 
 Treat validation-layer messages as primary evidence. Record object type/handle, command buffer, queue, and VUID before editing.
 
+## 7b. Metal Checks
+
+Validate:
+
+- `MTL_DEBUG_LAYER=1` is clean on the affected scene (API validation is the Metal equivalent of the Vulkan validation layer).
+- `BeginFrame` waits only the `FrameSlot` it reuses; each slot owns its 16 MiB constant ring, 4 MiB argument ring and transient/retired lists. `WaitSlotCompletion` is the only place a slot is retired and its wait/reuse generation advances.
+- Asynchronous compute readback tickets are delivered only when their frame slot is reused (`FrameSlotWaitSerial(slot) > recorded serial`), never by a mid-frame `CommitCurrentCommandBufferAndWait`, a between-frame status poll or a wait inside `ConsumeComputeReadback`.
+- Release paths invalidate address-comparing caches before freeing: textures/samplers/RTs/compute 3D textures call `InvalidateCachedBindings`; vertex/index buffer release clears `pendingVB`/`pendingIB` and invalidates; `OnShaderDestroying` clears `encoderState.pipeline` like `ClearPipelineCache`.
+- `--shaderFlow metal` and `--shaderFlow spirv` are separate gates; run both for shader or compute changes. `T850_METAL_FRAMES=1|2|3` must repeat for fixed schedules.
+- Use `t850-metal-backend` for the full native Metal build/run procedure and gates.
+
 ## 8. API-Neutral Design
 
 Shared code should ask capabilities or call virtual/strategy hooks:

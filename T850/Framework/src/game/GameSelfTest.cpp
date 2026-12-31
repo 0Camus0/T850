@@ -43,6 +43,7 @@
 #include <utils/ThreadPool.h>
 #include <utils/TextureMipmaps.h>
 #include <utils/ConfigRuntime.h>
+#include <utils/RuntimeProfile.h>
 #include <utils/ShaderPrecompiler.h>
 #include <utils/ShaderPermutationDump.h>
 #include <utils/ResourceLocator.h>
@@ -1992,6 +1993,81 @@ void TestShaderFlowConfiguration() {
       try { parse(gpuProfile, {"DayScene", "--profileGpuPasses", "draws"}); }
       catch (const std::invalid_argument&) { granularityRejected = true; }
       Require(granularityRejected, "Unknown GPU profile granularity was accepted");
+  {
+    Config targetConfig;
+    targetConfig.api = expectedApi;
+    parse(targetConfig, {"DayScene", "--target", "PC/X64", "--width", "640"});
+    Require(targetConfig.target == "PC/X64" && targetConfig.width == 640,
+            "--target option was not parsed or consumed another option");
+    Require(config::ValidateConfig(targetConfig) && targetConfig.target == "pc/x64",
+            "valid --target name was not normalized/accepted");
+    Config unknownTarget;
+    unknownTarget.api = expectedApi;
+    parse(unknownTarget, {"DayScene", "--target", "no_such_target"});
+    bool rejectedUnknownTarget = false;
+    std::string unknownTargetError;
+    try { config::ValidateConfig(unknownTarget); }
+    catch (const std::invalid_argument& error) {
+      rejectedUnknownTarget = true;
+      unknownTargetError = error.what();
+    }
+    Require(rejectedUnknownTarget &&
+            unknownTargetError.find("Unknown target") != std::string::npos &&
+            unknownTargetError.find("pc/x64") != std::string::npos,
+            "unknown --target was accepted or its diagnostic omitted valid targets");
+    Config targetJson;
+    targetJson.api = expectedApi;
+    config::RuntimeConfigJson targetJsonFields;
+    targetJsonFields.target = "pc/base";
+    config::ApplyConfigJson(targetJsonFields, targetJson);
+    Require(targetJson.target == "pc/base" && config::ValidateConfig(targetJson),
+            "target JSON setting was ignored or rejected");
+  }
+#if defined(OS_MAC)
+  {
+    Config iosTarget;
+    iosTarget.api = "metal";
+    parse(iosTarget, {"DayScene", "--target", "ios", "--shaderFlow", "metal"});
+    Require(config::ValidateConfig(iosTarget) && iosTarget.target == "ios" &&
+            iosTarget.metalShaderFlow == "metal",
+            "valid Apple target configuration was rejected");
+    Config iosSpirv;
+    iosSpirv.api = "metal";
+    parse(iosSpirv, {"DayScene", "--target", "ios", "--shaderFlow", "spirv"});
+    bool rejectedIosSpirv = false;
+    std::string iosSpirvError;
+    try { config::ValidateConfig(iosSpirv); }
+    catch (const std::invalid_argument& error) {
+      rejectedIosSpirv = true;
+      iosSpirvError = error.what();
+    }
+    Require(rejectedIosSpirv, "ios target accepted the spirv shader flow");
+#if !defined(T850_METAL_NATIVE_ONLY)
+    Require(iosSpirvError.find("target='ios'") != std::string::npos &&
+            iosSpirvError.find("flow='spirv'") != std::string::npos,
+            "ios spirv refusal diagnostic lost target or flow context");
+    Config iosVulkan;
+    iosVulkan.api = "vulkan";
+    parse(iosVulkan, {"DayScene", "--target", "ios", "--shaderFlow", "metal"});
+    bool rejectedIosVulkan = false;
+    std::string iosVulkanError;
+    try { config::ValidateConfig(iosVulkan); }
+    catch (const std::invalid_argument& error) {
+      rejectedIosVulkan = true;
+      iosVulkanError = error.what();
+    }
+    Require(rejectedIosVulkan &&
+            iosVulkanError.find("target='ios'") != std::string::npos &&
+            iosVulkanError.find("backend='vulkan'") != std::string::npos,
+            "ios target accepted the Vulkan backend or lost target/backend context");
+    Config macVulkan;
+    macVulkan.api = "vulkan";
+    parse(macVulkan, {"DayScene", "--target", "macos", "--shaderFlow", "spirv"});
+    Require(config::ValidateConfig(macVulkan) && macVulkan.target == "macos",
+            "macos target rejected the valid Vulkan/spirv combination");
+#endif
+  }
+#endif
 }
 
     void TestGpuTimestampBatchRing() {
@@ -2054,11 +2130,13 @@ public:
   bool depth16 = false;
   bool comparisonSamplers = false;
   ShaderProgramFlow shaderFlow = ShaderProgramFlow::Default;
+  uint32_t shaderTarget = 0;
   const char* ApiTag() const override { return apiTag; }
   bool SupportsRenderTargetMipGeneration() const override { return mipGeneration; }
   bool SupportsCubeRenderTargets() const override { return cubeTargets; }
   bool SupportsComparisonSamplers() const override { return comparisonSamplers; }
   ShaderProgramFlow GetShaderProgramFlow() const override { return shaderFlow; }
+  uint32_t GetShaderProgramTargetId() const override { return shaderTarget; }
   bool SupportsRenderTargetDepthFormat(int format) const override {
     return (format == BaseRT::FD16 && depth16) || BaseDriver::SupportsRenderTargetDepthFormat(format);
   }
@@ -2161,6 +2239,31 @@ void TestShaderProgramIdentity() {
       "different shader flows with equal family and permutation were aliased");
     Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(meshWgsl),
       "flow-qualified lookup did not resolve the selected shader program");
+    driver.shaderFlow = ShaderProgramFlow::Default;
+    driver.shaderTarget = 7;
+    const int meshTarget = driver.CreateShader("mesh vertex", "mesh fragment", permutation,
+                                               "Shaders/VS_Mesh.hlsl", "Shaders/FS_Mesh.hlsl");
+    Require(meshTarget >= 0 && meshTarget != mesh && meshTarget != meshWgsl &&
+            driver.GetShaderIdx(meshTarget)->programKey.target == 7,
+            "shader program cache ignored the target id");
+    Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(meshTarget),
+            "target-qualified lookup did not resolve the selected target program");
+    driver.shaderTarget = 0;
+    Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(mesh),
+            "target-qualified shader program aliased the default target");
+    const ShaderProgramKey defaultTargetKey = driver.GetShaderIdx(mesh)->programKey;
+    ShaderProgramKey targetKey = defaultTargetKey;
+    targetKey.target = 7;
+    Require(!(defaultTargetKey == targetKey) &&
+            ShaderProgramKeyHash()(defaultTargetKey) != ShaderProgramKeyHash()(targetKey),
+            "ShaderProgramKey equality or hash ignored the target id");
+    ShaderProgramKey sameTargetKey = targetKey;
+    Require(sameTargetKey == targetKey &&
+            ShaderProgramKeyHash()(sameTargetKey) == ShaderProgramKeyHash()(targetKey),
+            "ShaderProgramKey equality or hash is unstable for one target id");
+    Require(ShaderProgramKey{}.target == 0 &&
+            ShaderProgramKey{meshFamily, permutation.bits, ShaderProgramFlow::Default}.target == 0,
+            "ShaderProgramKey target default changed");
   driver.DestroyShader(mesh);
     Require(driver.GetShader(driver.GetShaderIdx(quad)->programKey) == driver.GetShaderIdx(quad) &&
       driver.GetShader(driver.GetShaderIdx(meshWgsl)->programKey) == driver.GetShaderIdx(meshWgsl),
@@ -2571,6 +2674,152 @@ void TestSceneRuntimeOwnership() {
   framework.pVideoDriver = &driver;
   framework.UnloadScene(runtime);
   Require(driver.events == std::vector<std::string>{"flush", "destroy"}, "GPU drain must precede scene destruction");
+  {
+    using t850::RuntimeProfileInfo;
+    using t850::SandboxProfileDesc;
+    const auto makeProfile = [](std::string name, std::string platform,
+                                std::string architecture = {}, std::string gpuFamily = {},
+                                std::string gpuContains = {}) {
+      SandboxProfileDesc profile;
+      profile.name = std::move(name);
+      profile.platform = std::move(platform);
+      profile.architecture = std::move(architecture);
+      profile.gpu_family = std::move(gpuFamily);
+      profile.gpu_name_contains = std::move(gpuContains);
+      return profile;
+    };
+    const auto makeRuntime = [](std::string platform, std::string architecture,
+                                std::string gpuName = {}, std::string gpuFamily = {}) {
+      RuntimeProfileInfo info;
+      info.platform = std::move(platform);
+      info.architecture = std::move(architecture);
+      info.gpuName = std::move(gpuName);
+      info.gpuFamily = std::move(gpuFamily);
+      return info;
+    };
+    struct SceneProfileGuard {
+      std::string saved = g_config.sceneProfile;
+      ~SceneProfileGuard() { g_config.sceneProfile = saved; }
+    } sceneProfileGuard;
+    g_config.sceneProfile.clear();
+
+    const auto windowsProfile = makeProfile("pc/windows", "windows");
+    const auto pcX64Profile = makeProfile("pc/x64", "windows", "x64");
+    const auto androidProfile = makeProfile("android/default", "android");
+    const auto sharedProfile = makeProfile("shared", "");
+    const auto macProfile = makeProfile("macos", "macos");
+    const auto iosProfile = makeProfile("ios", "ios");
+    const auto linuxProfile = makeProfile("linux/x64", "linux");
+
+    for (const std::string& platform : {std::string("macos"), std::string("ios")}) {
+      const auto runtime = makeRuntime(platform, "arm64", "Apple M5");
+      bool usedFallback = false;
+      Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime, "", &usedFallback) >= 0 && usedFallback,
+              platform + " did not accept the pc/windows fallback profile");
+      Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, runtime) == -1,
+              platform + " picked an android profile");
+      const SandboxProfileDesc& nativeProfile = platform == "macos" ? macProfile : iosProfile;
+      Require(t850::ScoreSceneProfileMatchForRuntime(nativeProfile, runtime) >
+              t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime),
+              platform + " native profile did not outrank the pc/windows fallback");
+      Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime) >
+              t850::ScoreSceneProfileMatchForRuntime(sharedProfile, runtime),
+              platform + " fallback profile did not outrank a no-platform profile");
+      Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, runtime) >= 0,
+              platform + " rejected the pc/x64 fallback because of architecture");
+      bool pcFallback = false;
+      Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, runtime, "", &pcFallback) >= 0 && pcFallback,
+              platform + " did not mark the pc/x64 fallback as fallback");
+      bool nativeFallback = true;
+      Require(t850::ScoreSceneProfileMatchForRuntime(nativeProfile, runtime, "", &nativeFallback) >= 0 && !nativeFallback,
+              platform + " marked its native profile as fallback");
+      Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "apple"), runtime) == -1 &&
+              t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "Apple"), runtime) == -1,
+              platform + " accepted a fallback profile with GPU selectors");
+    }
+
+    const auto appleGpuRuntime = makeRuntime("macos", "arm64", "Apple M5", "apple");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "apple"), appleGpuRuntime) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "M5"), appleGpuRuntime) == -1,
+            "fallback accepted GPU selectors that matched the runtime");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, appleGpuRuntime) >= 0,
+            "macOS rejected a GPU-less pc/windows fallback profile");
+
+    const auto linuxRuntime = makeRuntime("linux", "arm64", "Mesa");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime) >= 0,
+            "linux did not accept the pc/windows fallback profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(linuxProfile, linuxRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime),
+            "linux profile did not outrank the pc/windows fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, linuxRuntime) >= 0,
+            "linux rejected the pc/x64 fallback on arm64");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, linuxRuntime) == -1,
+            "linux picked an android profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(sharedProfile, linuxRuntime),
+            "linux fallback profile did not outrank a no-platform profile");
+    bool linuxFallback = false;
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime, "", &linuxFallback) >= 0 && linuxFallback,
+            "linux did not mark the pc/windows profile as fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("linux/arm64", "linux", "arm64"), makeRuntime("linux", "x64")) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("linux/arm64", "linux", "arm64"), linuxRuntime) >= 0,
+            "linux exact architecture matching changed");
+    const auto linuxGpuRuntime = makeRuntime("linux", "x64", "AMD Radeon", "amd");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "amd"), linuxGpuRuntime) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "Radeon"), linuxGpuRuntime) == -1,
+            "linux fallback accepted GPU selectors");
+
+    const auto windowsRuntime = makeRuntime("windows", "x64", "NVIDIA GeForce RTX 4090", "nvidia");
+    const auto windowsX64 = makeProfile("pc/x64", "windows", "x64");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime) >= 0,
+            "windows runtime rejected its exact profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, windowsRuntime) == -1,
+            "windows runtime picked an android profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(sharedProfile, windowsRuntime) >= 0,
+            "windows runtime rejected a no-platform profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(sharedProfile, windowsRuntime),
+            "windows platform profile did not outrank a no-platform profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/arm64", "windows", "arm64"), windowsRuntime) == -1,
+            "windows runtime accepted a mismatched architecture profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "nvidia"), windowsRuntime) >= 0 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "amd"), windowsRuntime) == -1,
+            "windows GPU family matching changed");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "", "RTX"), windowsRuntime) >= 0 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "", "Radeon"), windowsRuntime) == -1,
+            "windows GPU name matching changed");
+    bool windowsFallback = true;
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime, "", &windowsFallback) >= 0 && !windowsFallback,
+            "windows marked an exact profile as fallback");
+    auto windowsNamedRuntime = windowsRuntime;
+    windowsNamedRuntime.recommendedProfile = "pc/x64";
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsNamedRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/other", "windows", "x64"), windowsNamedRuntime),
+            "windows recommended-profile preference changed");
+
+    const auto androidRuntime = makeRuntime("android", "arm64", "Adreno (TM) 750", "adreno-700");
+    const auto androidAdreno700 = makeProfile("android/adreno-700", "android", "", "adreno-700");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidAdreno700, androidRuntime) >= 0,
+            "android runtime rejected its matching profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, androidRuntime) == -1,
+            "android runtime picked a windows profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("android/bad", "android", "", "mali-g700"), androidRuntime) == -1,
+            "android runtime accepted a mismatched GPU family profile");
+    bool androidFallback = true;
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidAdreno700, androidRuntime, "", &androidFallback) >= 0 && !androidFallback,
+            "android marked an exact profile as fallback");
+
+    g_config.sceneProfile = "pc/windows";
+    const auto sceneProfileRuntime = makeRuntime("macos", "arm64", "Apple M5");
+    bool sceneProfileFallback = false;
+    Require(t850::ScoreSceneProfileMatchForRuntime(
+              makeProfile("pc/windows", "android", "arm64", "adreno-800", "Adreno"),
+              sceneProfileRuntime, "", &sceneProfileFallback) > 0 && !sceneProfileFallback,
+            "--sceneProfile selection was not name-based or marked as fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("other", "windows"), sceneProfileRuntime) == -1,
+            "--sceneProfile selection accepted a different profile name");
+    g_config.sceneProfile.clear();
+  }
 }
 
 void TestAuthoredStreamedVoxels() {
@@ -2644,7 +2893,7 @@ void TestShaderPrecompilerContract() {
   }
   {
     std::ofstream output(manifest);
-    output << R"({"version":2,"permutations":{"0x0000000000000001":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"},"0x0000000000000002":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"}},"compute_permutations":{"CS_Arithmetic.hlsl:CS:base":{"key":"CS_Arithmetic.hlsl:CS:base","kind":"compute","computeShader":"CS_Arithmetic.hlsl","entryPoint":"CS","permutation":"base","defines":[]}}})";
+    output << R"({"version":2,"permutations":{"0x0000000000000001":{"vertexShader":"missing.vs","fragmentShader":"missing.fs","target":"ios"},"0x0000000000000002":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"}},"compute_permutations":{"CS_Arithmetic.hlsl:CS:base":{"key":"CS_Arithmetic.hlsl:CS:base","kind":"compute","computeShader":"CS_Arithmetic.hlsl","entryPoint":"CS","permutation":"base","defines":[],"target":"ios"}}})";
   }
   NullTestDriver driver;
   ShaderPrecompileRequest request;
@@ -2695,6 +2944,7 @@ void TestShaderPrecompilerContract() {
 
     const auto recorded = files.Add("_recorded.json").string();
     ShaderPermutationDump::Begin(recorded);
+    ShaderPermutationDump::SetTarget("");
     ShaderKey key;
     key.bits = 1;
     ShaderPermutationDump::Record(key, "quoted\"vertex.hlsl", "fragment.hlsl", "#define FORWARD_PASS\n");
@@ -2708,8 +2958,9 @@ void TestShaderPrecompilerContract() {
     std::string merged;
     Require(ResourceLocator::Instance().ReadText(recorded, merged) &&
       merged.find("0x0000000000000001") != std::string::npos &&
-      merged.find("0x0000000000000002") != std::string::npos,
-      "recording discarded earlier permutations");
+      merged.find("0x0000000000000002") != std::string::npos &&
+      merged.find("\"target\"") == std::string::npos,
+      "recording discarded earlier permutations or emitted an empty target");
     ShaderPermutationDump::Begin(recorded);
     ShaderPermutationDump::RecordCompute("Shaders/CS_Blur.hlsl", "CS", "horizontal", {"B", "A", "A"});
     ShaderPermutationDump::RecordCompute("CS_Blur.hlsl", "CS", "horizontal", {"A", "B"});
@@ -2729,6 +2980,46 @@ void TestShaderPrecompilerContract() {
     Require(ResourceLocator::Instance().WriteText(recorded, original) && ShaderPermutationDump::Flush(),
       "cannot recover recorder after failed merge");
     Require(rejectedMerge && preserved, "recorder overwrote malformed input");
+
+    const auto targetManifest = files.Add("_recorded_target.json").string();
+    ShaderPermutationDump::Begin(targetManifest);
+    ShaderPermutationDump::SetTarget("ios");
+    ShaderKey targetedKey;
+    targetedKey.bits = 3;
+    ShaderPermutationDump::Record(targetedKey, "targeted_vs.hlsl", "targeted_fs.hlsl", "#define FORWARD_PASS\n");
+    ShaderPermutationDump::RecordCompute("Shaders/CS_Blur.hlsl", "CS", "vertical", {"B"});
+    Require(ShaderPermutationDump::Flush(), "cannot flush target-qualified manifest");
+    const auto hasTargetIos = [](const std::string& text) {
+      return text.find("\"target\": \"ios\"") != std::string::npos ||
+             text.find("\"target\":\"ios\"") != std::string::npos;
+    };
+    std::string targetedText;
+    Require(ResourceLocator::Instance().ReadText(targetManifest, targetedText) &&
+      targetedText.find("\"0x0000000000000003\":") != std::string::npos &&
+      hasTargetIos(targetedText) &&
+      targetedText.find("@ios") == std::string::npos,
+      "target-qualified manifest lost its hex key or target field");
+    ShaderPermutationDump::Begin(targetManifest);
+    ShaderPermutationDump::SetTarget("");
+    ShaderKey untargetedKey;
+    untargetedKey.bits = 4;
+    ShaderPermutationDump::Record(untargetedKey, "plain_vs.hlsl", "plain_fs.hlsl", "");
+    Require(ShaderPermutationDump::Flush(), "cannot merge targeted and default manifest entries");
+    std::string targetedMerged;
+    Require(ResourceLocator::Instance().ReadText(targetManifest, targetedMerged) &&
+      targetedMerged.find("\"0x0000000000000003\":") != std::string::npos &&
+      targetedMerged.find("\"0x0000000000000004\":") != std::string::npos &&
+      hasTargetIos(targetedMerged),
+      "merging target-qualified manifest discarded target metadata or hex keys");
+    const auto countTargetFields = [](const std::string& text) {
+      size_t count = 0;
+      for (size_t pos = text.find("\"target\""); pos != std::string::npos;
+           pos = text.find("\"target\"", pos + 1)) ++count;
+      return count;
+    };
+    Require(countTargetFields(targetedMerged) == 2,
+      "target field was emitted for entries without a recorded target");
+    ShaderPermutationDump::SetTarget("");
   #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
     const auto packageRoot = files.Add("_web_packages");
     std::filesystem::create_directories(packageRoot);
@@ -3400,6 +3691,50 @@ void TestRenderTargetDescriptors() {
       R"({"name":"NegativeCount","color_count":-1,"depth_format":"F32","size":[8,8]})"}) {
     Require(!load(descriptor), std::string("malformed render target silently accepted: ") + descriptor);
   }
+  {
+    Require(load(R"({"name":"ExplicitLayout","color_count":2,"color_formats":["RGBA8","RGBA16F"],"depth_format":"NONE","size":[8,8]})"),
+            "explicit color_formats were rejected after named layouts were added");
+    const auto layoutPath = files.Add("_render_target_layout.json");
+    {
+      std::ofstream output(layoutPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","depth_format":"F32","size":[8,8],"linear_filter":true}],"passes":[]})";
+    }
+    RenderGraph layoutGraph;
+    Require(layoutGraph.Load(layoutPath.string()), "named gbuffer layout failed to load");
+    ProfileRenderTargetLayoutDesc resolvedLayout;
+    Require(ResolveProfileRenderTargetLayout(GetActiveProfileTarget(), "gbuffer", resolvedLayout, nullptr),
+            "active target has no gbuffer layout");
+    const auto& sourceRT = layoutGraph.GetSourceDescriptor().render_targets.front();
+    const auto& effectiveRT = layoutGraph.GetEffectiveDescriptor().render_targets.front();
+    Require(sourceRT.layout == "gbuffer" && sourceRT.color_formats.empty() &&
+            effectiveRT.color_count == (int)resolvedLayout.colorFormats.size() &&
+            effectiveRT.color_formats == resolvedLayout.colorFormats,
+            "named layout was not resolved into the effective descriptor only");
+
+    const auto unknownLayoutPath = files.Add("_render_target_layout_unknown.json");
+    {
+      std::ofstream output(unknownLayoutPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"no_such_layout","depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph unknownLayoutGraph;
+    Require(!unknownLayoutGraph.Load(unknownLayoutPath.string()), "unknown named layout was accepted");
+
+    const auto formatMismatchPath = files.Add("_render_target_layout_mismatch.json");
+    {
+      std::ofstream output(formatMismatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":7,"color_formats":["RGBA8","RGBA8","RGBA8","RGBA8","RGBA8","RGBA8","RGBA8"],"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph formatMismatchGraph;
+    Require(!formatMismatchGraph.Load(formatMismatchPath.string()), "named layout color_formats mismatch was accepted");
+
+    const auto countMismatchPath = files.Add("_render_target_layout_count.json");
+    {
+      std::ofstream output(countMismatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":3,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph countMismatchGraph;
+    Require(!countMismatchGraph.Load(countMismatchPath.string()), "named layout color_count mismatch was accepted");
+  }
 }
 
 void TestRenderTargetCapabilities() {
@@ -3519,6 +3854,217 @@ void TestRenderTargetLayout() {
   driver.CurrentRT = 2;
   Require(driver.GetRenderTargetLayout().colorCount == 0, "invalid target fabricated a surface layout");
   driver.RTs.clear();
+
+  {
+    const auto& targets = GetProfileTargets();
+    Require(targets.size() >= 10u, "profile target table lost existing or Apple targets");
+    Require(targets.front().name == "pc/base", "profile target table first row changed");
+    Require(FindProfileTargetIndexByName("macos") >= 0 &&
+            FindProfileTargetIndexByName("iOS") >= 0 &&
+            FindProfileTargetIndexByName("PC/X64") >= 0 &&
+            FindProfileTargetIndexByName("missing-target") == -1,
+            "FindProfileTargetIndexByName lookup or miss behavior is wrong");
+    Require(ProfileTargetIndexByName("missing-target") == 0, "legacy target lookup miss behavior changed");
+    for (const char* name : {"pc/base", "pc/x64", "pc/arm64", "android/default",
+                             "android/adreno-700", "android/adreno-800",
+                             "android/mali-g600", "android/mali-g700"}) {
+      const int index = FindProfileTargetIndexByName(name);
+      Require(index >= 0, std::string("existing profile target missing: ") + name);
+      const auto& target = targets[(size_t)index];
+      Require(target.layouts.empty() && target.backend.empty() && target.shaderFlows.empty() &&
+              target.targetShaders.empty() &&
+              target.requiredLimits.argumentBufferTier == 0 &&
+              target.requiredLimits.maxColorAttachments == 0 &&
+              target.requiredLimits.maxColorBytesPerPixel == 0 &&
+              target.requiredLimits.maxSamplersPerStage == 0 &&
+              target.requiredLimits.maxTexturesPerStage == 0 &&
+              target.requiredLimits.maxBuffersPerStage == 0 &&
+              target.requiredLimits.maxThreadgroupMemoryBytes == 0 &&
+              target.requiredLimits.maxBufferLengthBytes == 0,
+              std::string("existing profile target gained target policy fields: ") + name);
+    }
+    const int macIndex = FindProfileTargetIndexByName("macos");
+    const auto& macTarget = targets[(size_t)macIndex];
+    const auto validTargetShaders = [](const std::vector<std::string>& stems) {
+      return stems.empty() ||
+             std::all_of(stems.begin(), stems.end(), [](const std::string& stem) {
+               return stem == "FS_Mesh" || stem == "FS_Quad";
+             });
+    };
+    Require(macTarget.label == "macOS" && macTarget.name == "macos" &&
+            macTarget.platform == "macos" && macTarget.architecture.empty() &&
+            macTarget.gpuFamily.empty() && validTargetShaders(macTarget.targetShaders) &&
+            macTarget.backend.empty() &&
+            macTarget.shaderFlows == std::vector<std::string>({"auto", "metal", "spirv"}) &&
+            macTarget.requiredLimits.argumentBufferTier == 1 &&
+            macTarget.requiredLimits.maxColorAttachments == 7 &&
+            macTarget.requiredLimits.maxColorBytesPerPixel == 36 &&
+            macTarget.requiredLimits.maxSamplersPerStage == 16 &&
+            macTarget.requiredLimits.maxTexturesPerStage == 31 &&
+            macTarget.requiredLimits.maxBuffersPerStage == 31 &&
+            macTarget.requiredLimits.maxThreadgroupMemoryBytes == 16384 &&
+            macTarget.requiredLimits.maxBufferLengthBytes == 64ull * 1024ull * 1024ull &&
+            macTarget.textureFormatPolicy.compressedTextures == ProfileCompressedTexturePolicy::BcWhenSupported &&
+            macTarget.textureFormatPolicy.floatCubeMaps == ProfileFloatCubePolicy::Rgba16FWhenNotFilterable &&
+            macTarget.textureFormatPolicy.depthBorderColor == ProfileBorderColorPolicy::WhiteWhenSupported,
+            "macos target row values changed");
+    const int iosIndex = FindProfileTargetIndexByName("ios");
+    const auto& iosTarget = targets[(size_t)iosIndex];
+    Require(iosTarget.label == "iOS" && iosTarget.name == "ios" &&
+            iosTarget.platform == "ios" && iosTarget.architecture.empty() &&
+            iosTarget.gpuFamily.empty() && iosTarget.layouts.size() == 1 &&
+            iosTarget.layouts.front().name == "gbuffer" &&
+            iosTarget.layouts.front().colorFormats ==
+              std::vector<std::string>({"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}) &&
+            validTargetShaders(iosTarget.targetShaders) && iosTarget.backend == "metal" &&
+            iosTarget.shaderFlows == std::vector<std::string>({"auto", "metal"}) &&
+            iosTarget.requiredLimits.argumentBufferTier == 1 &&
+            iosTarget.requiredLimits.maxColorAttachments == 7 &&
+            iosTarget.requiredLimits.maxColorBytesPerPixel == 32 &&
+            iosTarget.requiredLimits.maxSamplersPerStage == 16 &&
+            iosTarget.requiredLimits.maxTexturesPerStage == 31 &&
+            iosTarget.requiredLimits.maxBuffersPerStage == 31 &&
+            iosTarget.requiredLimits.maxThreadgroupMemoryBytes == 16384 &&
+            iosTarget.requiredLimits.maxBufferLengthBytes == 64ull * 1024ull * 1024ull,
+            "ios target row values changed");
+
+    const auto& defaultLayouts = GetDefaultRenderTargetLayouts();
+    const std::vector<std::string> defaultGbufferFormats =
+      {"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA16F", "RGBA8", "RGBA8"};
+    Require(defaultLayouts.size() == 1 && defaultLayouts.front().name == "gbuffer" &&
+            defaultLayouts.front().colorFormats == defaultGbufferFormats,
+            "default render target layout table changed");
+    ProfileRenderTargetLayoutDesc layout;
+    std::string layoutDiagnostic;
+    Require(ResolveProfileRenderTargetLayout(macTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats == defaultGbufferFormats && layout.colorFormats.size() == 7,
+            "macos gbuffer layout did not resolve to the default 7-color layout");
+    uint32_t macBytes = 0;
+    for (const auto& format : layout.colorFormats) macBytes += (format == "RGBA16F") ? 8u : 4u;
+    Require(macBytes == 36, "macos gbuffer layout is not 36 bytes/pixel");
+    Require(ResolveProfileRenderTargetLayout(iosTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats ==
+              std::vector<std::string>({"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}) &&
+            layout.colorFormats.size() == 7,
+            "ios gbuffer layout did not resolve to the 7-color 32 B/px layout");
+    uint32_t iosBytes = 0;
+    for (const auto& format : layout.colorFormats) iosBytes += (format == "RGBA16F") ? 8u : 4u;
+    Require(iosBytes == 32, "ios gbuffer layout is not 32 bytes/pixel");
+    const auto& pcBaseTarget = targets[(size_t)FindProfileTargetIndexByName("pc/base")];
+    Require(ResolveProfileRenderTargetLayout(pcBaseTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats == defaultGbufferFormats &&
+            ResolveProfileRenderTargetLayout(pcBaseTarget, "GBUFFER", layout, &layoutDiagnostic),
+            "target without layouts did not fall back to the default gbuffer layout");
+    ProfileRenderTargetLayoutDesc unknownLayout;
+    layoutDiagnostic.clear();
+    Require(!ResolveProfileRenderTargetLayout(iosTarget, "no_such_layout", unknownLayout, &layoutDiagnostic) &&
+            layoutDiagnostic.find("no_such_layout") != std::string::npos &&
+            layoutDiagnostic.find("ios") != std::string::npos,
+            "unknown layout was accepted or lost its target/layout diagnostic");
+
+    ProfileGpuLimits available{};
+    available.argumentBufferTier = 1;
+    available.maxColorAttachments = 8;
+    available.maxColorBytesPerPixel = 32;
+    available.maxSamplersPerStage = 16;
+    available.maxTexturesPerStage = 31;
+    available.maxBuffersPerStage = 31;
+    available.maxThreadgroupMemoryBytes = 16384;
+    available.maxBufferLengthBytes = 64ull * 1024ull * 1024ull;
+    Require(CheckProfileGpuLimits(iosTarget.requiredLimits, available).empty(),
+            "adequate GPU limits were reported as failing");
+    Require(CheckProfileGpuLimits(macTarget.requiredLimits, available) ==
+            "limit=maxColorBytesPerPixel needed=36 available=32",
+            "macOS 36 B/px limit failure format changed");
+    ProfileGpuLimits textureRequirement;
+    textureRequirement.maxTexturesPerStage = 31;
+    ProfileGpuLimits textureAvailable;
+    textureAvailable.maxTexturesPerStage = 30;
+    Require(CheckProfileGpuLimits(textureRequirement, textureAvailable) ==
+            "limit=maxTexturesPerStage needed=31 available=30",
+            "texture-per-stage limit failure format changed");
+    ProfileGpuLimits bufferRequirement;
+    bufferRequirement.maxBuffersPerStage = 31;
+    ProfileGpuLimits bufferAvailable;
+    bufferAvailable.maxBuffersPerStage = 30;
+    Require(CheckProfileGpuLimits(bufferRequirement, bufferAvailable) ==
+            "limit=maxBuffersPerStage needed=31 available=30",
+            "buffer-per-stage limit failure format changed");
+    ProfileGpuLimits multiAvailable = available;
+    multiAvailable.maxSamplersPerStage = 8;
+    multiAvailable.maxTexturesPerStage = 24;
+    multiAvailable.maxBuffersPerStage = 8;
+    Require(CheckProfileGpuLimits(macTarget.requiredLimits, multiAvailable) ==
+            "limit=maxColorBytesPerPixel needed=36 available=32; "
+            "limit=maxSamplersPerStage needed=16 available=8; "
+            "limit=maxTexturesPerStage needed=31 available=24; "
+            "limit=maxBuffersPerStage needed=31 available=8",
+            "multiple GPU limit failures were not semicolon-separated in field order");
+
+    std::string validationDiagnostic;
+    Require(ValidateProfileTargetForBackend(macTarget, "macos", "metal", "metal", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "vulkan", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "metal", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "ios", "metal", "auto", &validationDiagnostic),
+            "macos target rejected a valid backend or shader flow");
+    Require(ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "metal", &validationDiagnostic),
+            "ios target rejected valid Metal backend/flows");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "ios", "vulkan", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos &&
+            validationDiagnostic.find("backend='vulkan'") != std::string::npos &&
+            validationDiagnostic.find("flow='auto'") != std::string::npos,
+            "ios target did not refuse the Vulkan backend with target/backend/flow context");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "spirv", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos &&
+            validationDiagnostic.find("backend='metal'") != std::string::npos &&
+            validationDiagnostic.find("flow='spirv'") != std::string::npos,
+            "ios target did not refuse the spirv shader flow with target/backend/flow context");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(macTarget, "linux", "metal", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='macos'") != std::string::npos &&
+            validationDiagnostic.find("platform 'linux'") != std::string::npos,
+            "macos target was accepted on a non-Apple host");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "windows", "metal", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos,
+            "ios target was accepted on a non-Apple host");
+    const auto& pcX64Target = targets[(size_t)FindProfileTargetIndexByName("pc/x64")];
+    Require(ValidateProfileTargetForBackend(pcX64Target, "linux", "vulkan", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "linux", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "windows", "d3d12", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "android", "vulkan", "auto", &validationDiagnostic),
+            "non-Apple target rejected a backend or shader flow");
+
+    struct TargetConfigGuard {
+      std::string saved = g_config.target;
+      ~TargetConfigGuard() { g_config.target = saved; }
+    } targetConfigGuard;
+    g_config.target.clear();
+    const auto& defaultTarget = GetActiveProfileTarget();
+    const std::string runtimePlatform = GetRuntimeProfileInfo().platform;
+    if (runtimePlatform == "macos")
+      Require(defaultTarget.name == "macos", "macOS default pipeline target changed");
+    else if (runtimePlatform == "ios")
+      Require(defaultTarget.name == "ios", "iOS default pipeline target changed");
+    else if (runtimePlatform == "android")
+      Require(defaultTarget.name.starts_with("android/"), "Android default pipeline target changed");
+    else if (runtimePlatform == "windows" || runtimePlatform == "linux")
+      Require(defaultTarget.name.starts_with("pc/"), "Desktop default pipeline target changed");
+    g_config.target = "ios";
+    Require(GetActiveProfileTarget().name == "ios",
+            "GetActiveProfileTarget did not honor an explicit target");
+    g_config.target = "MACOS";
+    Require(GetActiveProfileTarget().name == "macos",
+            "GetActiveProfileTarget did not resolve targets case-insensitively");
+    g_config.target = "no_such_target";
+    Require(GetActiveProfileTarget().name == "pc/base",
+            "GetActiveProfileTarget did not fall back to pc/base");
+    g_config.target.clear();
+  }
 }
 
 void TestTelemetryPublication() {

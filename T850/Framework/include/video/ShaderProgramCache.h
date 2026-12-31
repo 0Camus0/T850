@@ -28,6 +28,8 @@ struct ShaderProgramKey {
   ShaderFamilyId family;
   uint64_t permutation = 0;
   ShaderProgramFlow flow = ShaderProgramFlow::Default;
+  // Active pipeline target id (0 = default/non-Metal); keeps target-qualified programs distinct.
+  uint32_t target = 0;
   bool operator==(const ShaderProgramKey&) const = default;
 };
 

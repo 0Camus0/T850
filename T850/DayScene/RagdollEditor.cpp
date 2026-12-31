@@ -12556,6 +12556,7 @@ void RagdollEditor::LoadSandboxProfile(bool embeddedInScene) {
 
   const t850::SandboxProfileDesc* baseProfile = nullptr;
   const t850::SandboxProfileDesc* runtimeProfile = nullptr;
+  bool runtimeProfileFallback = false;
   int bestRuntimeScore = -1;
   for (const auto& profile : m_controlSetup.descriptor.profiles) {
     const bool modelSpecific = !profile.model.empty();
@@ -12571,10 +12572,12 @@ void RagdollEditor::LoadSandboxProfile(bool embeddedInScene) {
       continue;
     }
 
-    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey);
+    bool usedFallback = false;
+    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey, &usedFallback);
     if (score > bestRuntimeScore) {
       bestRuntimeScore = score;
       runtimeProfile = &profile;
+      runtimeProfileFallback = usedFallback;
     }
   }
 
@@ -12582,13 +12585,37 @@ void RagdollEditor::LoadSandboxProfile(bool embeddedInScene) {
   if (runtimeProfile && runtimeProfile != baseProfile) ApplySandboxProfileState(*runtimeProfile);
   CaptureSandboxProfileState(m_profileSavedState);
 
+  const t850::SandboxProfileDesc* appliedProfile = nullptr;
+  bool appliedFallback = false;
+  if (runtimeProfile && runtimeProfile != baseProfile) {
+    appliedProfile = runtimeProfile;
+    appliedFallback = runtimeProfileFallback;
+  } else if (baseProfile) {
+    appliedProfile = baseProfile;
+  }
+  const std::string profileScope = embeddedInScene ? m_loadedEditorScenePath : m_profileModelKey;
+  const char* appliedName = "";
+  if (appliedProfile) appliedName = appliedProfile->name.empty() ? "<unnamed>" : appliedProfile->name.c_str();
+
   const auto& runtime = t850::GetRuntimeProfileInfo();
-  T8_LOG_INFO("[RagdollEditor] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d",
-              embeddedInScene ? m_loadedEditorScenePath.c_str() : m_profileModelKey.c_str(),
+  T8_LOG_INFO("[RagdollEditor] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d applied='%s' fallback=%d",
+              profileScope.c_str(),
               runtime.recommendedProfile.c_str(),
               runtime.platform.c_str(),
               runtime.architecture.c_str(),
-              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0);
+              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0,
+              appliedName, appliedFallback ? 1 : 0);
+
+  const auto& profiles = m_controlSetup.descriptor.profiles;
+  if (!profiles.empty() && !baseProfile && !runtimeProfile) {
+    std::string names;
+    for (const auto& profile : profiles) {
+      if (!names.empty()) names += ", ";
+      names += profile.name.empty() ? std::string("<unnamed>") : profile.name;
+    }
+    T8_LOG_INFO("[RagdollEditor] WARNING: No scene profile applied for platform '%s' (scope='%s'); profiles: %s",
+                runtime.platform.c_str(), profileScope.c_str(), names.c_str());
+  }
 }
 
 void RagdollEditor::SaveSandboxProfile() {

@@ -187,11 +187,20 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
   if (extensionSelfTest) static_cast<t8ditor::EditorApp*>(g_pApp)->EnableExtensionSelfTest();
   pApp   = g_pApp;  // RenderMesh::Load() uses this global
 
+  bool deviceInitFailed = false;
 #if defined(OS_LINUX) || defined(OS_MAC)
   g_pFramework = new t850::LinuxFramework(g_pApp);
   g_pFramework->InitGlobalVars();
   g_pFramework->OnCreateApplication(desc);
-  g_pFramework->UpdateApplication();
+  if (g_pFramework->aplicationDescriptor.api == t850::GraphicsApi::METAL &&
+      g_pFramework->pVideoDriver) {
+    std::string deviceFailure;
+    if (g_pFramework->pVideoDriver->GetDeviceFailure(deviceFailure)) {
+      T8_LOG_ERROR("[T8ditor] Metal device initialization failed: %s", deviceFailure.c_str());
+      deviceInitFailed = true;
+    }
+  }
+  if (!deviceInitFailed) g_pFramework->UpdateApplication();
   g_pFramework->OnDestroyApplication();
 #elif defined(OS_WINDOWS)
   g_pFramework = new t850::Win32Framework(g_pApp);
@@ -202,7 +211,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
 #endif
 
   const auto* editor = static_cast<t8ditor::EditorApp*>(g_pApp);
-  const int result = editor->TerrainSelfTestResult() || editor->ExtensionSelfTestResult() ? 1 : 0;
+  const int result = deviceInitFailed || editor->TerrainSelfTestResult() || editor->ExtensionSelfTestResult() ? 1 : 0;
   delete g_pFramework;
   delete g_pApp;
 

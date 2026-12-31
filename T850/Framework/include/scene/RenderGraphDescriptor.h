@@ -12,6 +12,7 @@ namespace t850 {
 
   struct RTDesc {
     std::string name;
+    std::string layout;                    // named colour layout (e.g. "gbuffer"); supplies color_count/color_formats
     int color_count = 1;
     std::string color_format = "RGBA8";    // default for all (used when color_formats is empty)
     std::vector<std::string> color_formats; // per-attachment formats (overrides color_format if non-empty)

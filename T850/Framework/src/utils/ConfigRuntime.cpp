@@ -6,6 +6,7 @@
 
 #include <utils/ConfigRuntime.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -224,6 +225,7 @@ void ApplyConfigJson(const RuntimeConfigJson& json, Config& cfg) {
   if (json.api) cfg.api = *json.api;
   if (json.webgpuShaderFlow) cfg.webgpuShaderFlow = *json.webgpuShaderFlow;
   if (json.metalShaderFlow) cfg.metalShaderFlow = *json.metalShaderFlow;
+  if (json.target) cfg.target = StripQuotes(*json.target);
   if (json.webgpuDeviceRecoveryAttempts)
     cfg.webgpuDeviceRecoveryAttempts = *json.webgpuDeviceRecoveryAttempts;
   if (json.width) cfg.width = *json.width;
@@ -451,6 +453,30 @@ bool ValidateConfig(Config& cfg) {
     throw std::invalid_argument("Win32 D3D12 requires --shaderFlow legacyHLSL because DXC is packaged only for x64 and ARM64");
 #endif
 
+  if (!cfg.target.empty()) {
+    cfg.target = ToLower(StripQuotes(cfg.target));
+    const int targetIndex = t850::FindProfileTargetIndexByName(cfg.target);
+    if (targetIndex < 0) {
+      std::string expected;
+      for (const auto& target : t850::GetProfileTargets()) {
+        if (!expected.empty()) expected += ", ";
+        expected += target.name;
+      }
+      throw std::invalid_argument("Unknown target '" + cfg.target + "'; expected " + expected);
+    }
+    const auto& target = t850::GetProfileTargets()[(size_t)targetIndex];
+#if defined(OS_IOS) || defined(T850_METAL_NATIVE_ONLY)
+    const std::string effectiveBackend = "metal";
+#else
+    const std::string effectiveBackend = ApiTag(ParseGraphicsApi(cfg.api, GraphicsApi::D3D11));
+#endif
+    const std::string hostPlatform = t850::GetRuntimeProfileInfo().platform;
+    std::string diagnostic;
+    if (!t850::ValidateProfileTargetForBackend(target, hostPlatform, effectiveBackend, cfg.metalShaderFlow, &diagnostic)) {
+      throw std::invalid_argument(diagnostic);
+    }
+  }
+
   if (cfg.width <= 0) {
     WarnConfigAdjusted("width", "must be positive, using " + std::to_string(defaults.width));
     cfg.width = defaults.width;
@@ -660,6 +686,9 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     }
     else if (arg == "--api" && i + 1 < argc) {
       cfg.api = argv[++i];
+    }
+    else if (arg == "--target" && i + 1 < argc) {
+      cfg.target = StripQuotes(argv[++i]);
     }
     else if (arg == "--shaderFlow") {
       if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("-"))
@@ -962,6 +991,7 @@ void PrintHelp() {
   #endif
     << "  --shaderFlow <auto|metal|spirv|wgsl|legacyHLSL>\n"
     << "                                      auto prefers native .metal on Metal (DXC on D3D12); metal/spirv force the Metal flow; legacyHLSL selects FXC/D3DCompile\n"
+    << "  --target <name>                    Select pipeline target (macos, ios, pc/x64, ...)\n"
     << "  --webgpuRecoveryAttempts <1..10>  Consecutive device recreation budget\n"
     << "  --width <pixels>                   Window width\n"
     << "  --height <pixels>                  Window height\n"
@@ -984,8 +1014,8 @@ void PrintHelp() {
     << "  --replaySnapshot <path>            Replay a snapshot JSON\n"
     << "  --keepRunning                      Keep running after dump\n"
     << "  --dumpMatrices <frames>            Write matrix_dump.csv for N frames\n"
-    << "  --benchmark                        Run DayScene tour, write benchmark JSON, then exit\n"
-    << "  --benchmarkMatrix                  Run DayScene API/resolution/onscreen-offscreen matrix in process\n"
+    << "  --benchmark                        Run DayScene tour, write benchmark JSON; exits on Apple hosts, stays in the app on Windows/Linux/Android/Web\n"
+    << "  --benchmarkMatrix                  Run DayScene API/resolution/onscreen-offscreen matrix in process; exits on Apple hosts, stays in the app on Windows/Linux/Android/Web\n"
     << "  --benchmarkOutput <path>            Benchmark JSON output path\n"
     << "  --benchmarkReport <path>            Benchmark matrix Markdown report path\n"
     << "  --benchmarkFinalFrameDump           Save the final offscreen benchmark output RT as PPM\n"

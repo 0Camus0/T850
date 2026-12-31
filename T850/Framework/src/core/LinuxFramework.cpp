@@ -13,6 +13,8 @@
 #include <utils/ResourceLocator.h>
 #include <utils/ThreadPool.h>
 #include <utils/ConfigRuntime.h>
+#include <utils/RuntimeProfile.h>
+#include <utils/ShaderPermutationDump.h>
 #include <utils/DeviceInfo.h>
 #include <debug/RuntimeTelemetry.h>
 #include <navigation/NavigationSystem.h>
@@ -152,7 +154,7 @@ namespace t850 {
     pBaseApp->InitVars();
     InitializeGamepads();
     ChangeAPI(aplicationDescriptor.api);
-    m_inited = pVideoDriver != nullptr;
+    m_inited = pVideoDriver != nullptr && m_alive;
     // As on Windows, main() runs the loop (or a self-test) and then OnDestroyApplication.
     if (!m_inited) m_alive = false;
   }
@@ -165,7 +167,7 @@ namespace t850 {
     ShutdownGamepads();
     if (pVideoDriver) {
       pVideoDriver->FlushGPUResources();
-      if (pBaseApp) {
+      if (pBaseApp && m_inited) {
         pBaseApp->DestroyAssets();
       }
       pVideoDriver->DestroyDriver();
@@ -484,6 +486,12 @@ namespace t850 {
     api = GraphicsApi::VULKAN;
 #endif
 
+#if defined(OS_MAC)
+    if (api == GraphicsApi::METAL) {
+      // Record the selected pipeline target in shader permutation manifests.
+      ShaderPermutationDump::SetTarget(GetActiveProfileTarget().name);
+    }
+#endif
     if (m_inited && pVideoDriver) {
       pVideoDriver->FlushGPUResources();
       pBaseApp->DestroyAssets();
@@ -577,6 +585,17 @@ namespace t850 {
     Log::SetSessionTag(config::ApiTag(pVideoDriver->m_currentAPI));
     pVideoDriver->SetWindowHandle(WindowHandle::FromSDL(m_pWindow));
     pVideoDriver->InitDriver();
+    if (api == GraphicsApi::METAL) {
+      std::string failure;
+      if (pVideoDriver->GetDeviceFailure(failure)) {
+        // Device/target limit failure: skip CreateAssets/CreateRT with a null device and
+        // stop the loop; main() reports the latched failure and exits non-zero.
+        T8_LOG_ERROR("[LinuxFramework] metal device initialization failed: %s", failure.c_str());
+        m_inited = false;
+        m_alive = false;
+        return;
+      }
+    }
     RefreshEngineContextFromGlobals();
     pBaseApp->CreateAssets();
     pVideoDriver->BuildPipelineObjects();

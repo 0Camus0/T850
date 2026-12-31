@@ -14,6 +14,7 @@ size_t ShaderProgramKeyHash::operator()(const ShaderProgramKey& key) const noexc
   combine(key.family.fragment);
   combine(key.permutation);
   combine(static_cast<uint64_t>(key.flow));
+  combine(static_cast<uint64_t>(key.target));
   return hash;
 }
 

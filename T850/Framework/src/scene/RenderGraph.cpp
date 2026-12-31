@@ -13,6 +13,7 @@
 #include <Descriptors.h>
 #include <utils/Log.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 #include <utils/ComputeKernelRegistry.h>
 #include <core/Config.h>
 
@@ -290,6 +291,55 @@ RenderGraph::ResolvedTexture RenderGraph::ResolveTextureInput(const std::string&
 
 // ---- Load & Build ----
 
+namespace {
+
+// Copies `source` into `resolved` and expands every RT that names a target-owned colour
+// layout into concrete color_count/color_formats. The source descriptor keeps the layout
+// name only, so GetSourceDescriptor() exposes the parsed JSON and GetEffectiveDescriptor()
+// exposes the resolved attachment list.
+bool ResolveLayouts(const RenderGraphDesc& source, RenderGraphDesc& resolved, std::string* diagnostic) {
+  resolved = source;
+  for (RTDesc& rt : resolved.render_targets) {
+    if (rt.layout.empty()) continue;
+    ProfileRenderTargetLayoutDesc resolvedLayout;
+    std::string layoutDiag;
+    if (!ResolveProfileRenderTargetLayout(GetActiveProfileTarget(), rt.layout, resolvedLayout, &layoutDiag)) {
+      T8_LOG_ERROR("[RenderGraph][InvalidRenderTarget] target='%s' feature='layout=%s'",
+                   rt.name.c_str(), rt.layout.c_str());
+      if (!layoutDiag.empty()) {
+        T8_LOG_ERROR("[RenderGraph] Target '%s' layout '%s': %s",
+                     rt.name.c_str(), rt.layout.c_str(), layoutDiag.c_str());
+      }
+      if (diagnostic)
+        *diagnostic = layoutDiag.empty()
+          ? ("unknown render target layout '" + rt.layout + "'")
+          : layoutDiag;
+      return false;
+    }
+    const size_t resolvedCount = resolvedLayout.colorFormats.size();
+    if (!rt.color_formats.empty() && rt.color_formats != resolvedLayout.colorFormats) {
+      T8_LOG_ERROR("[RenderGraph][InvalidRenderTarget] target='%s' feature='layout=%s' layout mismatch: authored color_formats differ from resolved layout",
+                   rt.name.c_str(), rt.layout.c_str());
+      if (diagnostic)
+        *diagnostic = "render target '" + rt.name + "' authored color_formats differ from layout '" + rt.layout + "'";
+      return false;
+    }
+    if (rt.color_count > 0 && rt.color_count != 1 &&
+        static_cast<size_t>(rt.color_count) != resolvedCount) {
+      T8_LOG_ERROR("[RenderGraph][InvalidRenderTarget] target='%s' feature='layout=%s' layout mismatch: authored color_count=%d differs from resolved %zu",
+                   rt.name.c_str(), rt.layout.c_str(), rt.color_count, resolvedCount);
+      if (diagnostic)
+        *diagnostic = "render target '" + rt.name + "' authored color_count differs from layout '" + rt.layout + "'";
+      return false;
+    }
+    rt.color_count = static_cast<int>(resolvedCount);
+    rt.color_formats = resolvedLayout.colorFormats;
+  }
+  return true;
+}
+
+} // namespace
+
 bool RenderGraph::Load(const std::string& path) {
   m_disabledPasses.clear();
   m_sourceDesc = RenderGraphDesc{};
@@ -412,10 +462,17 @@ bool RenderGraph::Load(const std::string& path) {
   for (const ComputeBufferDescJson& b : particleBuffers)
     m_sourceDesc.compute_buffers.push_back(b);
 
+  // Expand named RT colour layouts into a resolved copy. Everything validated and created
+  // downstream uses this copy; m_sourceDesc keeps the parsed layout name only.
+  RenderGraphDesc resolvedDesc;
+  std::string layoutDiagnostic;
+  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &layoutDiagnostic))
+    return false;
+
   // Named compute buffers: names must be unique and non-empty, and every buffer needs a
   // positive element count and a 4-byte-multiple stride (the driver rejects anything else).
   std::unordered_set<std::string> computeBufferNames;
-  for (const ComputeBufferDescJson& buffer : m_sourceDesc.compute_buffers) {
+  for (const ComputeBufferDescJson& buffer : resolvedDesc.compute_buffers) {
     if (buffer.name.empty() || !computeBufferNames.insert(buffer.name).second) {
       T8_LOG_ERROR("[RenderGraph] Compute buffer names must be nonempty and unique: '%s'",
                    buffer.name.c_str());
@@ -440,7 +497,7 @@ bool RenderGraph::Load(const std::string& path) {
   }
 
   std::unordered_map<std::string, const RTDesc*> renderTargets;
-  for (const RTDesc& renderTarget : m_sourceDesc.render_targets) {
+  for (const RTDesc& renderTarget : resolvedDesc.render_targets) {
     if (renderTarget.name.empty() ||
         !renderTargets.emplace(renderTarget.name, &renderTarget).second) {
       T8_LOG_ERROR("[RenderGraph] Render target names must be nonempty and unique: '%s'",
@@ -474,7 +531,7 @@ bool RenderGraph::Load(const std::string& path) {
       return invalid("negative extent");
   }
 
-  for (const auto& pass : m_sourceDesc.passes) {
+  for (const auto& pass : resolvedDesc.passes) {
     if (pass.cube_faces != 0 && (pass.cube_faces != 6 || !renderTargets.contains(pass.target) ||
         renderTargets.at(pass.target)->depth_format != "CUBE_F32")) {
       T8_LOG_ERROR("[RenderGraph][InvalidRenderTarget] pass='%s' target='%s' feature=cube_faces requires six faces and CUBE_F32",
@@ -534,7 +591,7 @@ bool RenderGraph::Load(const std::string& path) {
         // particle kernel in this engine wants.
         bool extentIsBuffer = false;
         const ComputeBufferDescJson* extentBuffer = nullptr;
-        for (const ComputeBufferDescJson& candidate : m_sourceDesc.compute_buffers)
+        for (const ComputeBufferDescJson& candidate : resolvedDesc.compute_buffers)
           if (candidate.name == pass.compute_extent_from) extentBuffer = &candidate;
         bool extentIsExternal = false;
         for (const ParticleSystemDesc& sys : ParticleSystemRegistry::Instance().Systems())
@@ -582,9 +639,9 @@ bool RenderGraph::Load(const std::string& path) {
         // distinguished from RT references by prefix-free lookup: if the string names a
         // declared buffer, it is a buffer, otherwise it must parse as RT:ATTACHMENT.
         if (*type == ComputeBindingType::ReadOnlyBuffer || *type == ComputeBindingType::ReadWriteBuffer) {
-          const auto bufferIt = m_sourceDesc.compute_buffers.end();
+          const auto bufferIt = resolvedDesc.compute_buffers.end();
           const ComputeBufferDescJson* declared = nullptr;
-          for (const ComputeBufferDescJson& candidate : m_sourceDesc.compute_buffers)
+          for (const ComputeBufferDescJson& candidate : resolvedDesc.compute_buffers)
             if (candidate.name == resource.resource) declared = &candidate;
           (void)bufferIt;
           // A buffer published by a subsystem (ParticleBufferRegistry) is valid even though
@@ -767,9 +824,9 @@ bool RenderGraph::Load(const std::string& path) {
       }
     }
   }
-  if (!ValidateResourceLifetimes(m_sourceDesc))
+  if (!ValidateResourceLifetimes(resolvedDesc))
     return false;
-  m_effectiveDesc = m_sourceDesc;
+  m_effectiveDesc = std::move(resolvedDesc);
 
   // Graph is built after CreateRenderTargets (needs RT handle map)
   return true;
@@ -914,8 +971,15 @@ bool RenderGraph::Configure(
   const std::vector<ShadowProjectionOverrideDesc>& baseOverrides,
   const std::vector<ShadowProjectionOverrideDesc>& runtimeOverrides,
   std::string* error) {
-  // Always restart from the source descriptor.
-  m_effectiveDesc = m_sourceDesc;
+  // Always restart from the source descriptor, resolving named RT colour layouts again.
+  RenderGraphDesc resolvedDesc;
+  std::string layoutDiagnostic;
+  if (!ResolveLayouts(m_sourceDesc, resolvedDesc, &layoutDiagnostic)) {
+    if (error) *error = layoutDiagnostic.empty()
+      ? "render target layout resolution failed" : layoutDiagnostic;
+    return false;
+  }
+  m_effectiveDesc = std::move(resolvedDesc);
 
   // Merge typed shadow overrides into projection baselines.
   MergeShadowOverrides(baseOverrides, runtimeOverrides);

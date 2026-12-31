@@ -17,6 +17,7 @@
 #include <utils/Log.h>
 #include <utils/ShaderPermutationDump.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 #include <debug/RenderTrace.h>
 #include <debug/LoadingProgress.h>
 #include <core/Config.h>
@@ -783,25 +784,27 @@ namespace t850 {
   }
   ShaderBase* BaseDriver::GetShader(ShaderKey key, ShaderFamilyId family)
   {
-    const ShaderProgramKey programKey{family, key.bits, GetShaderProgramFlow()};
+    const ShaderProgramKey programKey{family, key.bits, GetShaderProgramFlow(), GetShaderProgramTargetId()};
     return GetShader(programKey);
   }
   ShaderBase* BaseDriver::GetShader(const ShaderProgramKey& programKey)
   {
     if (ShaderBase* shader = m_shaderPrograms.Find(programKey))
       return shader;
-    fprintf(stderr, "[ShaderProgramKey] GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu\n",
+    fprintf(stderr, "[ShaderProgramKey] GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu target=%u\n",
             static_cast<unsigned long long>(programKey.family.vertex),
             static_cast<unsigned long long>(programKey.family.fragment),
             static_cast<unsigned long long>(programKey.permutation),
             ShaderKey(programKey.permutation).getPass(),
-            static_cast<unsigned long long>(programKey.flow));
-    T8_LOG_ERROR("GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu",
+            static_cast<unsigned long long>(programKey.flow),
+            programKey.target);
+    T8_LOG_ERROR("GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu target=%u",
                  static_cast<unsigned long long>(programKey.family.vertex),
                  static_cast<unsigned long long>(programKey.family.fragment),
                  static_cast<unsigned long long>(programKey.permutation),
                  ShaderKey(programKey.permutation).getPass(),
-                 static_cast<unsigned long long>(programKey.flow));
+                 static_cast<unsigned long long>(programKey.flow),
+                 programKey.target);
     return nullptr;
   }
   ShaderBase * BaseDriver::GetShaderIdx(int id)
@@ -1084,8 +1087,13 @@ namespace t850 {
   }
   int BaseDriver::CreateShader(std::string src_vs, std::string src_fs, ShaderKey key, const std::string& vs_name, const std::string& fs_name)
   {
+    const uint32_t targetId = GetShaderProgramTargetId();
+    if (targetId != 0) {
+      // Target-qualified programs record the active target in permutation manifests.
+      ShaderPermutationDump::SetTarget(GetActiveProfileTarget().name);
+    }
     const ShaderProgramKey programKey{
-      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, GetShaderProgramFlow()};
+      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, GetShaderProgramFlow(), targetId};
     if (key.isValid()) {
       if (ShaderBase* cached = m_shaderPrograms.Find(programKey)) {
         // Already compiled — find its index

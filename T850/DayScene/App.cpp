@@ -553,6 +553,24 @@ int DaySceneMain(int arg, char** args) try {
 #endif
   pFrameWork->InitGlobalVars();
   pFrameWork->OnCreateApplication(desc);
+  // Metal target/device-init failure: ChangeAPI skipped CreateAssets and stopped the loop.
+  // Report the latched failure and exit non-zero without running scene/self-test paths.
+  if (pFrameWork->aplicationDescriptor.api == t850::GraphicsApi::METAL &&
+      pFrameWork->pVideoDriver) {
+    std::string deviceFailure;
+    if (pFrameWork->pVideoDriver->GetDeviceFailure(deviceFailure)) {
+      T8_LOG_ERROR("[App] Metal device initialization failed: %s", deviceFailure.c_str());
+      pFrameWork->OnDestroyApplication();
+      delete pFrameWork;
+      delete pApp;
+      if (!t850::ShaderPermutationDump::Flush()) {
+        t850::Log::Shutdown();
+        return 1;
+      }
+      t850::Log::Shutdown();
+      return 1;
+    }
+  }
   if (computeSelfTest) {
     T8_LOG_INFO("[ComputeSelfTest] Starting standalone arithmetic validation on API=%s",
           pFrameWork->pVideoDriver->ApiTag());    if (computeSelfTestWaitSeconds > 0) {

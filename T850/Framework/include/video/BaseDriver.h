@@ -600,6 +600,9 @@ namespace t850 {
   protected:
     virtual void OnShaderDestroying(ShaderBase&) {}
     virtual ShaderProgramFlow GetShaderProgramFlow() const { return ShaderProgramFlow::Default; }
+    // Stable id of the active pipeline target (0 = default/non-Metal). Qualifies
+    // ShaderProgramKey so target-specific shader programs never alias each other.
+    virtual uint32_t GetShaderProgramTargetId() const { return 0; }
 
   private:
     ShaderProgramCache m_shaderPrograms;

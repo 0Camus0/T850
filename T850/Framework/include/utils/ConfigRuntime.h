@@ -79,6 +79,7 @@ struct RuntimeConfigJson {
   std::optional<std::string> api;
   std::optional<std::string> webgpuShaderFlow;
   std::optional<std::string> metalShaderFlow;
+  std::optional<std::string> target;
   std::optional<int> webgpuDeviceRecoveryAttempts;
   std::optional<int> width;
   std::optional<int> height;

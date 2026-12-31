@@ -64,6 +64,8 @@ public:
   // Metal backend shader source flow: "auto" (native .metal then translator fallback),
   // "metal" (strict native) or "spirv" (strict HLSL->SPIR-V->MSL translator).
   std::string metalShaderFlow = "auto";
+  // Pipeline target id ("macos", "ios", "pc/x64", ...); empty = platform default.
+  std::string target;
   int webgpuDeviceRecoveryAttempts = 3;
   int width = 1280;
   int height = 720;

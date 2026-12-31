@@ -209,6 +209,7 @@ Root fields accepted by `RuntimeConfigJson` include:
   "model": "Models/DamagedHelmet.glb",
   "sceneFile": "",
   "sceneProfile": "",
+  "target": "",
   "postProcessMode": "raster",
   "gui": false,
   "logLevel": "verbose",
@@ -280,6 +281,50 @@ Launcher-only fields such as `targetPlatform`, `configuration`, `architecture`, 
 
 If both `model` and `sceneFile` are supplied, a non-empty scene file wins and clears the model path. CLI `--model` clears the scene file; CLI `--sceneFile` clears the model.
 
+## Pipeline target (`target` / `--target`)
+
+B1 adds a pipeline **target** — the Apple `macos`/`ios` rows plus the
+existing `pc/*` and `android/*` rows — that decides the named render-graph
+layouts (see [render graph](../rendering/render-graph.md#named-colour-layouts)),
+the GPU limits checked at Metal startup, and the texture-format policy
+(BC direct upload, float cube format, border colour). It is distinct from
+`sceneProfile`: `--sceneProfile` selects a scene sandbox profile and never
+changes the pipeline target.
+
+- JSON: top-level optional `"target"` in `RuntimeConfigJson` (strict schema,
+  so existing configs stay valid and unknown keys are still rejected; the
+  checked-in desktop `T850/config.json` is not edited for this). CLI:
+  `--target <name>`, normalised/validated against the target table in
+  `ValidateConfig` (unknown values fail with
+  `Unknown target '<v>'; expected <list>`).
+- Defaults when unset: `macos` on macOS, `ios` on iOS, and on every other
+  platform the existing recommended target computed without `sceneProfile`
+  (Windows/Linux `pc/x64`/`pc/arm64`, Android `android/*`, Web `pc/base`
+  or `pc/arm64`). Selection is logged once, e.g.
+  `[Profile] target='ios' requested='auto' platform=ios arch=arm64
+  gbuffer='gbuffer'(7 colors, 32 B/px) shaders=shared backend=metal
+  flows=auto,metal limits=...` (B1 uses the shared `.metal` files;
+  `shaders=target` arrives with target-specific files in B2).
+- Refusal rules (errors name target, backend and flow, checked against the
+  effective backend after platform forcing and the normalised shader flow):
+  `ios` requires the Metal backend and refuses `spirv` (flows `auto`/`metal`
+  only — HLSL does not pack emissive); `macos` accepts any backend including
+  `--api vulkan` and accepts `spirv`; Apple targets (`macos`/`ios`) are
+  refused on non-Apple platforms; non-Apple targets accept any backend/flow.
+- Limits: `macos` and `ios` require argument-buffer tier 1, 7 colour
+  attachments, 16 samplers/stage, 31 textures/stage, 31 buffers/stage,
+  16384 bytes threadgroup memory and 64 MiB buffer length, plus
+  `maxColorBytesPerPixel` 36 (`macos`) / 32 (`ios`). The Metal driver checks
+  these once at startup against the Apple GPU-family table; a failure logs
+  `[Metal] Target '<name>' limit check failed ...: limit=<field>
+  needed=<n> available=<n>` (for example
+  `limit=maxColorBytesPerPixel needed=36 available=32` for `--target macos`
+  on the Simulator) and reports the device failure before creating targets.
+  On success it logs the limits and the resolved texture policy once, e.g.
+  `... texture policy bcDirect=0 floatCube=RGBA16F border=edge; shaders=shared`
+  (B1 still uses the shared `.metal` files; `shaders=target` arrives with
+  target-specific files in B2).
+
 ## API, Logging, and Culling Aliases
 
 Graphics API:
@@ -320,6 +365,7 @@ Always prefer the binary's own help for the current list:
 --model PATH
 --sceneFile PATH | --t8scene PATH
 --sceneProfile NAME
+--target NAME
 --postProcessMode compute|raster
 --orbitYaw RADIANS
 --gui
@@ -378,7 +424,7 @@ D3D11 and D3D12 take their swap-chain window from the SDL window they are given,
 ```
 
 Benchmark matrix mode forces DayScene, D3D11 startup, 1920x1080, and onscreen start settings before the internal matrix runs.
-`--benchmark` and `--benchmarkMatrix` are batch modes: once the JSON (and matrix report) has been written, DayScene logs `[Benchmark] Complete; exiting` (or `Matrix complete; exiting`) and exits with code 0 instead of staying on the final frame.
+`--benchmark` and `--benchmarkMatrix` are batch modes on Apple hosts: once the JSON (and matrix report) has been written, DayScene logs `[Benchmark] Complete; requesting normal quit` (or `Matrix complete; requesting normal quit`) and leaves through the normal quit path (so `OnDestroyApplication` still runs, flushing runtime telemetry and logs) with code 0 instead of staying on the final frame. On Windows, Linux, Android and Web it logs `... staying in the app` and stays on the final frame (on Windows the Benchmark Matrix results screen remains).
 `--benchmarkHoldFrame N` freezes simulation and physics at runtime frame `N` by
 setting their effective delta to zero while rendering and presentation continue
 without the fixed-delta wall-clock pacer. The runtime logs the held frame, uncapped

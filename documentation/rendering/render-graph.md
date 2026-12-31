@@ -196,6 +196,7 @@ Top-level shape:
 | `storage` | bool | Requests storage/UAV creation usage on D3D11, D3D12, Vulkan, WebGPU, and desktop OpenGL 4.3+. |
 | `initialized` | bool | Requests a deterministic one-time zero clear before the first graph execution after allocation/recreation; defaults to false. |
 | `size_ref` | string | Named dynamic size such as `$shadow_resolution` or `$god_rays_resolution`. |
+| `layout` | string | Named colour layout (for example `"gbuffer"`). Supplies `color_count` and `color_formats` from the active pipeline target; see [Named colour layouts](#named-colour-layouts). |
 
 Supported color format strings:
 
@@ -214,6 +215,46 @@ Supported depth format strings:
 - `FD16` (requires backend support; currently D3D11)
 - `F32`
 - `CUBE_F32`
+
+### Named colour layouts
+
+B1 adds the optional `layout` field to `RTDesc`. A layout is a target-defined
+named set of colour formats, defined alongside the pipeline target table
+(`macos`, `ios`, and the existing `pc/*`/`android/*` targets) rather than as
+separate user-editable JSON. The only named layout used today is `"gbuffer"`,
+and the nine scene render graphs use it for their GBuffer target:
+
+```json
+{ "name": "GBuffer", "layout": "gbuffer", "depth_format": "F32", "size": [0,0], "linear_filter": true }
+```
+
+- `layout` supplies `color_count` and `color_formats` (the full ordered
+  colour-attachment list) for the **active** target, resolved before graph
+  validation and target creation. `macos` and every non-Apple target resolve
+  `gbuffer` to the historic 7 attachments / 36 bytes per pixel
+  (`RGBA8, RGBA16F, RGBA8, RGBA8, RGBA16F, RGBA8, RGBA8`); `ios` resolves it
+  to 7 attachments / 32 bytes per pixel (only COLOR4 differs, `RGBA8` packed
+  emissive instead of `RGBA16F`).
+- `depth_format`, `size`, `linear_filter`, `generate_mips`, `storage`,
+  `initialized` and `size_ref` stay explicit per target — all nine GBuffer
+  entries keep `"depth_format": "F32"` and `"size": [0,0]`.
+- Explicit `color_format` / `color_formats` / `color_count` remain valid for
+  any target and any scene without `layout`; `ForwardScene_RenderGraph.json`
+  uses no layout and is unchanged.
+- The source descriptor stays exactly as parsed (it keeps
+  `"layout": "gbuffer"` and no derived fields are written into it). Layout
+  resolution works on a resolved copy, so `GetSourceDescriptor()` exposes the
+  layout name while `GetEffectiveDescriptor()` exposes concrete
+  `color_count`/`color_formats`; validation, resource-lifetime checks,
+  `CreateRenderTargets` and compute storage-format checks all see the
+  resolved copy.
+- Diagnostics: an unknown layout fails with
+  `[InvalidRenderTarget] target='<name>' feature='layout=<value>'`; a
+  non-empty authored `color_formats` (or non-default `color_count`) that
+  differs from the resolved layout is a layout mismatch error. A Metal
+  render-target creation whose summed colour bytes exceed the active
+  target's budget also fails with
+  `limit=maxColorBytesPerPixel needed=<sum> available=<target limit>`.
 
 ### Validation and capabilities
 

@@ -339,6 +339,31 @@ Common selector names:
 
 Profiles use the same `name` strings as slider/checkbox/selector metadata. Scene code computes sparse profile diffs by comparing current state to a baseline profile state, then stores only changed overrides.
 
+### Profile selection and the Windows fallback
+
+`ScoreSceneProfileMatch` ranks the scene's `profiles[]` for the running
+platform. `--sceneProfile <name>` is unchanged: it matches by profile name
+only and outranks every platform rule.
+
+Without `--sceneProfile`, a profile matches when its `platform`,
+`architecture`, `gpu_family` and `gpu_name_contains` filters are empty or
+match the runtime (score: platform +16, architecture +8, `gpu_family` +32,
+`gpu_name_contains` +24, name/recommended-target bonuses on top). B1
+adds a fallback on top of this: on `macos`, `ios` and `linux` a saved
+**Windows** profile (`platform="windows"`) is also eligible when it has no
+`gpu_family` and no `gpu_name_contains` — its `architecture` is ignored,
+since Windows x64/ARM64 saves must not block other architectures. A Windows
+fallback scores **below** a profile written for the running platform and
+**above** a no-platform/shared profile, so it fills the gap left by Apple
+targets having no saved profiles of their own without ever beating a native
+one. Android and Web keep today's matching (no Windows fallback).
+
+The `<scene>` profile log names the applied profile and whether it came
+through the fallback, e.g. fields `applied='...' fallback=...` alongside
+the runtime/platform/arch/gpu line. If a scene file has profiles but none
+matches (no platform, fallback or shared profile), a warning is logged
+instead of silently leaving scene defaults in place.
+
 ## SceneTemplate and `.t8scene` composition
 
 SceneTemplate combines two systems:

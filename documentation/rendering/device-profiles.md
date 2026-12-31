@@ -1,6 +1,7 @@
 # Device profiles: data-driven per-platform tuning
 
-Status: **planned, not started.** Scope: Android first (tablet and phone); Steam Deck, desktop and
+Status: **planned, not started** (B1 platform targets landed separately —
+see below). Scope: Android first (tablet and phone); Steam Deck, desktop and
 web keep today's values until a measurement says otherwise. Everything is driven by JSON; a profile
 carries only the values that differ from the scene/water JSON, so those files stay the single source
 of truth for desktop.
@@ -29,6 +30,28 @@ also reached Android Thermal Status 2 (MODERATE, AP 46.8 °C) after ~40 minutes,
 
 The desktop preset is being used unchanged on all platforms. Android needs its own numbers, and those
 numbers belong in data, not in compiled constants.
+
+## Platform targets (B1) vs device profiles
+
+B1 added **platform targets** (`macos`, `ios`, plus the existing `pc/*` /
+`android/*` rows) via `GetActiveProfileTarget()` and `--target`. A target
+fixes the named render-graph layouts, the Metal GPU limits checked at
+startup, the texture-format policy (BC, float cubes, border colour) and
+which Metal flows are allowed. That is pipeline/backend selection, not
+quality tuning: the `macos`/`ios` rows carry no shadow, light-volume or
+water values.
+
+The device profiles planned in this document are a separate, later layer:
+per-platform quality overrides (screen scale, shadow cascades, light
+volume steps, water iterations) selected by `DeviceProfiles.json` rules.
+The two meet at `RecommendedProfile()`: it stays the scene-sandbox
+profile selector (now returning `macos`/`ios` on Apple unless
+`--sceneProfile` is set) and does not become the device-profile
+selector; the target selection uses the platform default computed
+without `sceneProfile`, so setting a sandbox profile never changes the
+pipeline target. Scene-profile matching also gains a Windows fallback
+on `macos`/`ios`/`linux` (see
+[scene setup descriptors](../scenes/scene-setup-descriptors.md#profile-selection-and-the-windows-fallback)).
 
 ## 2. Current state
 

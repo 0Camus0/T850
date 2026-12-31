@@ -98,15 +98,36 @@ Member names encode the engine binding: `<prefix><N>`.
 | `device T* rw<N> [[id(i)]]` | read-write buffer | `N` | `N` (`read_write_buffer`) |
 | `texture2d<float> tex<N>` | texture | `N` = HLSL `register(tN)` (slot N 0..31) | `N` (`sampled_texture`) |
 | `texturecube<float>`, `depth2d<float>`, `depthcube<float>`, `texture3d<float>`, `texture2d<float, access::write|read_write>`, `texture3d<…>` | texture | same | same (`storage_texture` when access is write/read-write) |
-| `sampler smp<N> [[id(i)]]` | sampler | paired with `tex<N>` (texture slot N) | `N` (`sampler`) |
+| `sampler smp<N> [[id(i)]]` | sampler | HLSL sampler register `sN` | `N` (manifest binding index) |
 
-- Graphics samplers are paired to the texture slot they sample (the engine
-  binds one sampler per texture slot through `SetTextureParams`), not the HLSL
-  `sN` register when they differ; `Load()`/`read()`-only textures need no
-  `smpN`. A depth texture (`depth2d<float>`/`depthcube<float>`) paired with a
-  sampler marks it as the comparison sampler (`sample_compare`), like
+- **Graphics sampler convention (B1): `sampler smpN` is HLSL sampler
+  register `sN`, not texture slot N.** A shared sampler is declared once and
+  every texture sampled with that HLSL register uses the same `args.smpN`
+  (e.g. `FS_Mesh` samples `tex16`–`tex23` with `args.smp0` for `MaterialSS`
+  and `tex25` with `args.smp7` for `LightmapSS`). Compute `smpN` still
+  means the `compute_kernels.json` manifest binding index. Native graphics
+  sampler counts after B1: `FS_Mesh` 14 (`smp0, smp2, smp3, smp5, smp6,
+  smp7, smp8, smp9, smp10`–`smp15`), `FS_Quad` 16 (`smp0`–`smp15`),
+  `FS_WireMesh`/`FS_EditorLine` 1 (`smp0` shared by both textures); max is
+  16/stage, inside the Apple2/Apple5 per-stage argument-buffer limit.
+  `Load()`/`read()`-only textures need no sampler. A depth texture
+  (`depth2d<float>`/`depthcube<float>`) paired with a sampler marks it as
+  the comparison sampler (`sample_compare`), like
   `SampleCmpLevelZero`. `textureDimension` (2D/Cube/3D) is carried on
   `ArgMember` for the compute encoder.
+- **Engine sampler registers (B1).** Native graphics samplers bind by HLSL
+  register, not by the paired texture: `MetalTexture::Set(slot)` stores the
+  texture's own sampler in register `slot` (for `slot < 16`) and
+  `SetSampler(slot)` overwrites register `slot`, mirroring D3D11
+  `PSSetSamplers(slot)` / D3D12 `samplerSlots[slot]`. Material binds call
+  `Set` then `SetSampler` with the HLSL register, so register state matches
+  Windows (material textures all land in `s0` in bind order; IBL in
+  `s10`–`s15`, lightmap in `s7`). Text and line draws call only `Set(0)`
+  and never `SetSampler`, so they keep their own texture's sampler — there
+  is no previous-draw inheritance. Register state is cleared per frame;
+  an unbound sampler falls back once to the paired texture's sampler, then
+  to the nearest sampler, logging the fallback once. The translated path
+  keeps its paired-texture binding, so `spirv` output is unchanged.
 - Compute suffixes are the `binding_index` values from
   `Assets/Shaders/compute_kernels.json` (not the HLSL register, not the member
   position).
@@ -191,6 +212,54 @@ buffer argument fills `ArgMember::uniformSize` so the declared constant count
 is validated against the real struct size (the arithmetic self-test's
 mismatched-count case fails as on the translator path).
 
+## Pipeline targets and texture policy (B1)
+
+`--target` (JSON `"target"`) selects the pipeline target; the default is
+`macos` on macOS and `ios` on iOS (see
+[runtime configuration](../development/runtime-configuration.md#pipeline-target-target--target)).
+B1 target table:
+
+| target | backend / flows | GBuffer `gbuffer` | required limits (Metal) |
+|---|---|---|---|
+| `macos` | any backend, `auto`/`metal`/`spirv` | 7 attachments, 36 B/px | tier 1, 7 attachments, 16 samplers, 31 textures, 31 buffers/stage, 16384 threadgroup, 64 MiB buffers |
+| `ios` | Metal only, `auto`/`metal` (no `spirv`) | 7 attachments, 32 B/px (COLOR4 `RGBA8`) | same as `macos` except 32 B/px |
+
+Apple targets are refused on non-Apple platforms. In B1 both targets still
+use the top-level shared `Shaders/<Stem>.metal` files; target-specific
+`Shaders/targets/<target>/<Stem>.metal` files (`FS_Mesh`, `FS_Quad`) arrive
+in B2, when a missing target file becomes a hard error with no shared-file
+fallback. `--target ios` on the Mac therefore already selects the 32-byte
+layout in B1, but the shared `FS_Mesh` still writes `float4(emissive, 0)`
+to COLOR4, so emissive values above 1.0 are clipped until the B2 packing
+shaders land — no temporary packing is added in B1.
+
+The texture-format policy is resolved once at Metal startup from the target
+plus device capabilities and logged once with the limits:
+`texture policy bcDirect=... floatCube=... border=white|edge`. BC1/2/3
+upload directly when the device supports BC compression (else CPU
+decompress to RGBA8); float cube maps are `RGBA32F` when 32-bit float
+filtering is supported, else `RGBA16F`. Test overrides:
+`T850_METAL_DISABLE_BC=1`, `T850_METAL_FORCE_HALF_CUBE=1`, and
+`T850_METAL_FORCE_BORDER_EDGE=1` (forces `border=edge` on the Mac).
+
+**Border colour.** `MTLSamplerBorderColorOpaqueWhite` exists from Apple7
+on; Apple5/6 devices and the Simulator do not have it, and the Simulator
+with `MTL_DEBUG_LAYER=1` aborts on it. Only depth render targets ask for a
+border. So `CLAMP_TO_BORDER` depth samplers use opaque-white only when
+Apple7+ is supported, otherwise clamp-to-edge (as WebGPU) with filtering
+unchanged — no border-colour descriptor is created in edge mode, so the
+debug layer stays clean. Set `T850_METAL_FORCE_BORDER_EDGE=1` on the Mac
+to measure the white-border vs edge shadow delta; the startup log then
+reports `border=edge` instead of `border=white`.
+
+**Fast-math note for B2.** Metal compiles with fast math, where `isnan()`
+may be optimized away. The B2 emissive packing (`ios` COLOR4, `RGBA8` with
+a shared exponent) must therefore detect NaN by inspecting the bits
+(`(as_type<uint>(v) & 0x7fffffffu) > 0x7f800000u`) and clamp channels to
+65504. The packing test must be built with the engine's compile options so
+it exercises the same fast-math path; B2 implementation is not claimed by
+this B1 note.
+
 ## Coverage and validation
 
 `Assets/Shaders/` holds 75 `.metal` files next to the 75 `.hlsl` sources:
@@ -225,10 +294,15 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
   `[ERROR]` on scenes 1/7/8; logs show `source=native` for every named shader
   and kernel.
 - Pixel parity: running scenes 1/7/8 with `--api metal --shaderFlow metal` and
-  comparing the dumps (with `scripts/compare_dumps.py`) matches the Vulkan
-  baselines like the `spirv` flow (scene 1 ~0.0%, scene 7 ~0.5%) and the
-  strict-metal dumps match strict-`spirv` dumps; scene 8's
-  `backyard8_regression` passes with the native PBF kernels.
+  comparing scene 1/7 dumps (with `scripts/compare_dumps.py`) matches the Vulkan
+  baselines like the `spirv` flow (scene 1 ~0.0%, scene 7 ~0.5%), and the
+  strict-metal scene 1 dumps match strict-`spirv` dumps. Scene 8's reference is
+  `scripts/validation/backyard8_regression.py` (passes with the native PBF
+  kernels); native and translated Metal differ by 0.3%, the same as two runs of
+  one build, and on macOS Vulkan/MoltenVK is not a valid reference for scene 8
+  (MoltenVK rejects the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear`
+  pipelines with `vkCreateComputePipelines` result -3 and the engine draws the
+  graphics fallback with 627 errors in its log).
 - `--shaderFlow auto` resolves every named shader/kernel to native; inline
   shaders and `--shaderFlow spirv` exercise the translator fallback.
 - `MTL_DEBUG_LAYER=1` runs are clean.

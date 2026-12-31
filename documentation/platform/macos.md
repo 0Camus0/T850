@@ -61,7 +61,10 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - Scenes 0–8 (`--dump-frame`, 0 `[ERROR]` lines): scene 1 backbuffer 0.00–0.05%
   different from the Vulkan baseline at tolerance 8, scene 7 ~0.4–0.5% (same
   outlier population as Vulkan-vs-itself), scene 8 renders the PBF water
-  (`RT_Dump_FluidParticles` non-black; MoltenVK baseline is black).
+  (`RT_Dump_FluidParticles` non-black; MoltenVK baseline is black). Scene 8's
+  reference is `scripts/validation/backyard8_regression.py`: native and
+  translated Metal differ by 0.3%, the same as two runs of one build; on macOS
+  Vulkan/MoltenVK is not a valid reference for scene 8 (see Known limitations).
 - `scripts/validation/backyard8_regression.py --api metal`: PASS — 9/9 captures
   (pixel diff 0.000%–0.874% vs the D3D12 references) and both water-level
   checks (lake −0.0434 m, water −0.1683 m) pass.
@@ -77,8 +80,11 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
   `compute_kernels.json` across 286 recorded graphics permutations, base/extra
   mesh/quad families and every compute kernel). Strict `--shaderFlow metal`
   (100% native, 0 `source=translated`): scenes 0–8 rc 0 with 0 `[ERROR]`,
-  scene 1 backbuffer 0.00% (max 8) vs the Vulkan baseline, scene 7 0.50%, scene 8
-  51.10%; strict-metal vs strict-`spirv` scene 1 dumps match (0.00%, max ≤2);
+  scene 1 backbuffer 0.00% (max 8) vs the Vulkan baseline, scene 7 0.50%
+  (scene 8's reference is `scripts/validation/backyard8_regression.py`; native
+  and translated Metal differ by 0.3%, the same as two runs of one build —
+  Vulkan is not a valid scene-8 reference on macOS, see Known limitations);
+  strict-metal vs strict-`spirv` scene 1 dumps match (0.00%, max ≤2);
   `--game-selftest` 78 PASS, `--compute-selftest` PASS, `--fluid-selftest` PASS,
   scene 7 `--backyard-selftest` PASS, `backyard8_regression.py --shader-flow metal`
   PASS (9/9 captures + lake −0.0434 m / water −0.1687 m), T8ditor
@@ -120,12 +126,72 @@ are created there).
 Verified on 2026-12-30 (Release, Apple M5): `--game-selftest --shaderFlow
 metal` 78 PASS / 0 FAIL; `--compute-selftest` and `--fluid-selftest` PASS;
 strict-metal scenes 1/7/8 PASS (0 `[ERROR]`, 0 `source=translated`,
-88/112/121 native shaders; diffs 0.00% / 0.48–0.50% / 51.5–51.9% vs the Vulkan
-baselines); `--shaderFlow spirv` exits 1 with
+88/112/121 native shaders; scene 1/7 diffs 0.00% / 0.48–0.50% vs the Vulkan
+baselines, and scene 8 verified with `scripts/validation/backyard8_regression.py`
+— native vs translated Metal 0.3%, same as run-to-run; Vulkan is not a valid
+scene-8 reference on macOS); `--shaderFlow spirv` exits 1 with
 `Metal shader flow 'spirv' requires the SPIR-V translator, which is not
 compiled into this native-only (T850_METAL_NATIVE_ONLY) build; use auto or
 metal` (for any `api`, including `--config config.json`, which requests
 `vulkan`).
+
+## Pipeline target (B1)
+
+The default target on macOS is **`macos`**, selected when no `--target` /
+JSON `"target"` is given. It keeps today's layout and behaviour:
+
+- GBuffer `gbuffer`: 7 attachments, **36 bytes/pixel** (COLOR4 `RGBA16F`
+  emissive), any backend (including `--api vulkan`) and all Metal flows
+  `auto`/`metal`/`spirv`.
+- Metal startup checks the target limits once (argument-buffer tier 1,
+  7 colour attachments, 36 B/px, 16 samplers/stage, 31 textures/stage,
+  31 buffers/stage, 16384-byte threadgroup, 64 MiB buffer length) and logs
+  the active target and resolved texture policy once, e.g.
+  `texture policy bcDirect=1 floatCube=RGBA32F border=white` on an
+  Apple7+ Mac. `--target ios` on the Mac is also accepted and selects the
+  32-byte `ios` layout; in B1 the shared `FS_Mesh` still clips emissive
+  above 1.0 in COLOR4 until the B2 packing shaders land.
+- `--api vulkan` is unchanged with the default `macos` target: the target
+  has no required backend, so the MoltenVK path uses the default layout
+  exactly as before. `--target ios --api vulkan` / `--target ios
+  --shaderFlow spirv` are refused at validation.
+- Border policy: opaque-white border colour needs Apple7+; older Apple
+  families and the Simulator clamp depth borders to the edge (filtering
+  unchanged). `T850_METAL_FORCE_BORDER_EDGE=1` forces edge mode on the
+  Mac and the startup log reports `border=edge`.
+
+### Scene-profile fallback on macOS
+
+Scene sandbox profiles saved on Windows are reused on macOS: when no
+`macos`-platform profile exists, `ScoreSceneProfileMatch` also considers
+Windows profiles that have no `gpu_family` and no `gpu_name_contains`
+(architecture is ignored, so x64 and ARM64 saves both apply). A Windows
+fallback scores below a true `macos` profile and above a no-platform/shared
+profile. The `<scene>` profile log names the applied profile and whether
+it came through the fallback; if a scene file has profiles but none
+applies, a warning is logged. `--sceneProfile` still forces a profile by
+name and bypasses the fallback.
+
+### B1 verification notes
+
+Verified on the B1 build (Release, 2026-12-30): `--game-selftest
+--shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7 self-tests
+PASS; `check_shader_limits.py` (tracked manifest and batch/meta) and
+`check_sampler_registers.py` PASS; native audit 363/0/0. Scenes 0–8 with
+`--shaderFlow metal` under `MTL_DEBUG_LAYER=1` (`--regressionFixedDt`)
+exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; GBuffer and
+ShadowMap dumps are byte-identical to the pre-B1 build (except scene 7's
+random AO noise), and other RTs stay within the run-to-run `rand()`
+noise variation (the same build produces two noise sequence positions on
+Mac). Scene 2 (Q3) and scene 4 Q3-jolt/Nexus without `--sceneProfile`
+match the pre-B1 `--sceneProfile` dumps (frame 30 and 300). Scene 1/6/7
+with `--shaderFlow spirv` exit 0 with `source=translated` counts
+unchanged. `T850_METAL_FORCE_BORDER_EDGE=1` logs `border=edge`; with the
+same AO noise position its shadow delta is 13.10% of `ShadowAccum`
+pixels (max 41) and 4.00% of the backbuffer (max 6), with GBuffer and
+ShadowMap identical. `--target ios` on the Mac renders with the 32 B/px
+layout (emissive clipped until B2); `--api vulkan` with the default
+`macos` target is unchanged.
 
 ## Roots and prerequisites
 
@@ -277,6 +343,8 @@ macOS-specific environment variables and switches:
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
+| `--target NAME` | Pipeline target (`macos` default on Mac, `ios` also accepted). See Pipeline target (B1) above. |
+| `T850_METAL_FORCE_BORDER_EDGE=1` | Force clamp-to-edge depth borders on Apple7+ Macs (startup log reports `border=edge`). |
 | `T850_METAL_DISABLE_BC=1` | Test only: force DXT textures through CPU decompression to RGBA8 instead of direct BC1/BC2/BC3 upload. |
 | `T850_METAL_FORCE_HALF_CUBE=1` | Test only: force float cube maps to RGBA16F even on devices with 32-bit float filtering. |
 | `VK_LOADER_DEBUG=error,warn` | Loader diagnostics when no Vulkan device is found on the fallback path. |
@@ -293,7 +361,9 @@ macOS-specific environment variables and switches:
   (mean ~44), the backbuffer shows the pool water surface; the MoltenVK
   fallback leaves particles/water black. (`RT_Dump_WaterDepth` in scene 8 is
   the Deferred depth attachment and is black on both APIs; the screen-space
-  water uses `FluidParticles`/depth buffers.)
+  water uses `FluidParticles`/depth buffers.) `scripts/validation/backyard8_regression.py`
+  is the scene 8 reference; a dump comparison against the Vulkan/MoltenVK
+  baseline is not meaningful on macOS (see Known limitations).
 - `--game-selftest`: 78 `PASS` lines and exit 0.
 - `--compute-selftest --api metal`: `[ComputeSelfTest] PASS` and exit 0.
 - `--fluid-selftest --api metal`: `[FluidSelfTest] PASS`, exit 0.
@@ -373,9 +443,14 @@ macOS-specific environment variables and switches:
 - MoltenVK fallback (`--api vulkan`): scene 8's PBF solver does not initialise
   (MoltenVK's Metal3 argument-buffer MSL names the block struct after its first
   SSBO member, e.g. `struct Positions` + member `Positions`, so
-  `vkCreateComputePipelines` fails for the PBF/fluid kernels); scene 7 is the
-  working water path on the fallback. The native Metal translator fixes the
-  naming with its type-name rename pass.
+  `vkCreateComputePipelines` fails for the PBF/fluid kernels); MoltenVK rejects
+  the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` pipelines with
+  `vkCreateComputePipelines` result -3, and the engine draws the graphics
+  fallback with 627 errors in the log. Vulkan is therefore not a valid reference
+  for scene 8 on macOS; use `scripts/validation/backyard8_regression.py` (native
+  and translated Metal differ by 0.3%, the same as two runs of one build).
+  Scene 7 is the working water path on the fallback. The native Metal translator
+  fixes the naming with its type-name rename pass.
 - `GetProcessRAM_MB()` in `Log.cpp` still reads Linux `/proc/self/status`, so
   macOS log lines show `[0MB]`.
 - The window does not request `SDL_WINDOW_HIGH_PIXEL_DENSITY`; on Retina

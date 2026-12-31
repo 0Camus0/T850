@@ -138,6 +138,22 @@ The wrapper:
 
 Asset download worker count uses `T850_CLOUD_DOWNLOAD_THREADS` (default 7).
 
+## Scene-profile fallback on Linux / Steam Deck
+
+Scene sandbox profiles saved on Windows also apply on Linux and Steam
+Deck: when no `linux`-platform profile exists, `ScoreSceneProfileMatch`
+considers Windows profiles that have no `gpu_family` and no
+`gpu_name_contains` (architecture ignored, so x64 and ARM64 Windows saves
+both apply). A Windows fallback scores below a profile written for the
+running platform and above a no-platform/shared profile — the same rule
+as macOS/iOS. There is no separate `linux` pipeline-target row:
+`RecommendedProfile` stays `pc/x64` (or `pc/arm64` by architecture), the
+default `gbuffer` layout and limits are unchanged, and Windows/Android/Web
+selection is unchanged. `--sceneProfile` still forces a profile by name.
+The `<scene>` profile log names the applied profile and whether it came
+through the fallback, and warns when a scene file has profiles but none
+applies.
+
 ## Windows-to-Deck Orchestrator
 
 `LaunchSteamDeckSolution.bat` prepares a Windows host and a remote Deck over SSH.

@@ -6,10 +6,12 @@ submodule). Both the device (`arm64-ios`) and simulator (`arm64-ios-simulator`)
 targets build from empty build directories, link, stage and sign, and the
 simulator app was launched on an iPhone 17e Simulator device.
 Argument forwarding, the bundled `cmake/ios/config.json` load and
-`Application Support` dump/log paths were confirmed by run; scene 3/4
-rendering on the simulator is still blocked by simulator pipeline limits
-(see Verification and Known limitations). No physical device has been run
-yet.
+`Application Support` dump/log paths were confirmed by run. With the B1
+`ios` target (32-byte GBuffer and edge depth borders) scene 4
+(`Scenes/HeightmapExample.t8scene`) renders on the Simulator with
+`MTL_DEBUG_LAYER=1` and dumps; full scene 0–8 simulator verification is
+B3 (see Verification and Known limitations). No physical device has been
+run yet.
 
 DayScene on iOS is **100% native Metal**: the app bundle contains the
 hand-written `Assets/Shaders/*.metal` files and a Metal-only engine build
@@ -70,10 +72,15 @@ Verified for the macOS native-only build (`build/macos-native-only`, outputs in
 --shaderFlow metal` 78 PASS / 0 FAIL;
 `--compute-selftest --api metal --shaderFlow metal` PASS; `--fluid-selftest
 --api metal --shaderFlow metal` PASS; strict-metal scenes 1/7/8 (`--api metal
---shaderFlow metal`, dumps compared with `scripts/compare_dumps.py`) PASS
-(0 `[ERROR]`, 0 `source=translated`; scene 1 88 native, scene 7 112, scene 8
-121; diffs vs Vulkan baselines 0.00% / 0.48% / 51.85%); `--shaderFlow spirv`
-exits 1 with the validation message above (also with `--config config.json`).
+--shaderFlow metal`) PASS (0 `[ERROR]`, 0 `source=translated`; scene 1 88
+native, scene 7 112, scene 8 121; scene 1/7 dump diffs vs Vulkan baselines
+0.00% / 0.48%). Scene 8's reference is `scripts/validation/backyard8_regression.py`:
+native and translated Metal differ by 0.3%, the same as two runs of one build;
+on macOS Vulkan/MoltenVK is not a valid reference for scene 8 (MoltenVK rejects
+the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` pipelines with
+`vkCreateComputePipelines` result -3, and the engine draws the graphics fallback
+with 627 errors in its log). `--shaderFlow spirv` exits 1 with the validation
+message above (also with `--config config.json`).
 
 ## Roots and prerequisites
 
@@ -342,7 +349,8 @@ SDL3, imgui, Jolt, Recast, Detour). `T850_AUTO_INSTALL_VCPKG_DEPS=ON`
 configure was exercised for the iOS device build; it installs from the binary
 cache without removing the `arm64-osx` or simulator packages.
 
-Simulator run (iPhone 17e, 2026-12-30): both iOS targets built from empty
+Simulator run (iPhone 17e, 2026-12-30, pre-B1 build — B1 results are in
+Pipeline target and B1 verification status below): both iOS targets built from empty
 build directories, rc 0; each bundle's `config.json` was byte-identical to
 `cmake/ios/config.json`, `plutil -lint` OK, `codesign --verify --deep
 --strict` OK, `vtool` showed platform IOS / IOSSIMULATOR, minos 17.0, sdk
@@ -365,16 +373,85 @@ com.t850.dayscene --api metal ...`:
   scene (`[SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1
   cameras, 1 lights)`) from the bundle path, then simulator pipeline limits
   block rendering.
-- With `MTL_DEBUG_LAYER=1` on the simulator the app aborts earlier, on
+- With `MTL_DEBUG_LAYER=1` on the simulator the app aborted earlier, on
   `MTLSamplerBorderColorOpaqueWhite is not supported on this device` when
-  creating RT sampler states — an observed simulator/debug-layer note, not a
-  pass/fail.
+  creating RT sampler states — an observed simulator/debug-layer note from
+  the pre-B1 run, not a pass/fail. B1 resolves this: Apple5/6 and the
+  Simulator clamp depth borders to the edge (no border-colour descriptor),
+  so the debug layer should be clean after B1 (see Pipeline target (B1)
+  below).
 
 Not run: a physical iPhone (the environment block is lifted for the
 Simulator; device verification is still open). The macOS-hosted Metal driver,
 compute and native shader paths shared by iOS were re-verified in the same
 tree with the default macOS self-tests and strict-metal scene gates (PASS)
 and with the translator-free macOS build (see Native Metal mode above).
+
+## Pipeline target (B1)
+
+The default target on iOS is **`ios`**, selected when no `--target` / JSON
+`"target"` is given:
+
+- Metal only (`--api metal` is forced), flows `auto`/`metal` only — `spirv`
+  is refused because the native-only build has no translator and HLSL does
+  not pack emissive. Apple targets are refused on non-Apple platforms.
+- GBuffer `gbuffer`: **7 attachments, 32 bytes/pixel** — the only change
+  from the 36-byte default layout is COLOR4 (`RGBA8` packed emissive
+  instead of `RGBA16F`); depth stays `F32`.
+- Required limits, checked once at Metal startup against the Apple
+  GPU-family table: argument-buffer tier 1, 7 colour attachments,
+  **32 B/px**, **16 samplers/stage**, **31 textures/stage**, **31
+  buffers/stage**, 16384-byte threadgroup memory, 64 MiB buffer length.
+  A failure logs
+  `[Metal] Target '<name>' limit check failed ...: limit=<field>
+  needed=<n> available=<n>` and exits before creating targets; forcing
+  `--target macos` on the Simulator therefore fails with
+  `limit=maxColorBytesPerPixel needed=36 available=32`.
+- Texture policy is resolved once at startup (BC direct when supported,
+  float cubes `RGBA16F` when 32-bit float filtering is absent, border
+  colour below) and logged once with the limits.
+- Border policy: `MTLSamplerBorderColorOpaqueWhite` needs Apple7+, so
+  Apple5/6 devices and the Simulator clamp depth borders to the edge with
+  filtering unchanged and no border-colour descriptor — `MTL_DEBUG_LAYER=1`
+  runs clean after B1. `T850_METAL_FORCE_BORDER_EDGE=1` is a Mac-side test
+  override and does not change the iOS edge default.
+- In B1 the `ios` layout is in place but the shared `FS_Mesh` still clips
+  emissive values above 1.0 in COLOR4; HDR packing arrives in B2. Do not
+  treat B1 `ios` emissive as bit-identical to `macos` until B2.
+
+### Scene-profile fallback on iOS
+
+As on macOS, Windows-saved scene profiles apply on iOS when no
+`ios`-platform profile exists: Windows profiles with no `gpu_family` and
+no `gpu_name_contains` are eligible (architecture ignored), scoring below
+an `ios` profile and above a no-platform/shared profile. The `<scene>`
+profile log names the applied profile and the fallback; a warning is
+logged when a scene file has profiles but none applies. `--sceneProfile`
+is unchanged.
+
+### B1 verification status
+
+Verified for B1 (Release, 2026-12-30): both iOS targets build from empty
+build directories (`arm64-ios`, `arm64-ios-simulator`) and stage/sign
+with a bundle byte-identical `config.json`; on the iPhone 17e Simulator
+with `MTL_DEBUG_LAYER=1` (crash helper passed through `SIMCTL_CHILD_`),
+`--api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene
+--logLevel info --dump-frame 5` selects `target='ios'` (32 B/px,
+`shaders=shared`), logs `texture policy bcDirect=0 floatCube=RGBA16F
+border=edge`, dumps 17 files (16 PPM + `snapshot.json`) to the container
+and exits 0 with 0 `[ERROR]` lines and no validation assertion. Forcing
+`--target macos` on the Simulator fails the startup limit check with
+`limit=maxColorBytesPerPixel needed=36 available=32`, logs the device
+failure and stops before creating assets/targets. No physical iPhone is
+claimed yet — this remains Simulator-only evidence; full scene 0–8
+coverage is B3.
+
+Simulator commands use the derived device variable from the available
+devices list (no literal UDID):
+
+```bash
+UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
+```
 
 ## Stop conditions and failure classification
 
@@ -392,13 +469,17 @@ and with the translator-free macOS build (see Native Metal mode above).
 
 ## Known limitations
 
-- Simulator rendering limits (iPhone 17e, observed 2026-12-30): the 36-byte
-  GBuffer render-target set exceeds the simulator's 32-byte device limit, so
-  scene 3 aborts at its first mesh draw; scene 4 loads its bundled scene but
-  pipeline limits block rendering. With `MTL_DEBUG_LAYER=1` the simulator
-  aborts earlier on `MTLSamplerBorderColorOpaqueWhite`. Launch, CLI override,
-  config load and dump/log paths are verified; full scene rendering on the
-  simulator and physical devices remain open.
+- Simulator rendering limits (iPhone 17e, observed 2026-12-30, pre-B1):
+  the then-current 36-byte GBuffer set exceeded the simulator's 32-byte
+  device limit, so scene 3 aborted at its first mesh draw; scene 4 loaded
+  its bundled scene but pipeline limits blocked rendering, and with
+  `MTL_DEBUG_LAYER=1` the simulator aborted earlier on
+  `MTLSamplerBorderColorOpaqueWhite`. B1 supersedes both points: the `ios`
+  target uses the 32-byte layout and Apple5/6/Simulator depth borders clamp
+  to the edge; with B1, scene 4 (`HeightmapExample.t8scene`) renders and
+  dumps cleanly on the Simulator under `MTL_DEBUG_LAYER=1` (see B1
+  verification status above). Full scene 0–8 simulator rendering is B3;
+  physical devices remain untested.
 - Minimum iOS 17.0 (MSL 3.0 / Metal 3 argument buffers; vcpkg triplets pinned
   to 17.0). `T850_METAL_NATIVE_ONLY` builds have no `--shaderFlow spirv`.
 - The bundle copies every asset directory (about 1.7 GB); no on-demand or
@@ -417,10 +498,13 @@ and with the translator-free macOS build (see Native Metal mode above).
   means editing `T850/cmake/ios/config.json` and rebuilding (or replacing the
   bundle copy and re-signing); the bundled default startup scene is 7
   (Backyard).
-- Some debug-only relative write paths (benchmark output/report, runtime
-  telemetry, `matrix_dump.csv`/`Logs` dumps, ImGui layout seed) still resolve
-  against the process cwd on iOS rather than the writable cache directory;
-  the main log, frame dumps and caches do use `Application Support/T850/DayScene`.
+- Some debug-only relative write paths still resolve against the process cwd on
+  iOS rather than the writable cache directory: benchmark output/report paths,
+  runtime telemetry, the ImGui layout seed, and the `matrix_dump.csv` / F5
+  `Logs/` dumps for scenes 0 (Sandbox), 2 (Quake3Mock) and 3 (RagdollEditor).
+  Scene 4 (SceneTemplate) already writes `matrix_dump.csv` and its F5 `Logs/`
+  under the writable cache directory. The main log, frame dumps and caches use
+  `Application Support/T850/DayScene`.
 
 ## Cleanup
 

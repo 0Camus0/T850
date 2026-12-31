@@ -1,7 +1,9 @@
 # Native Metal Backend (macOS) — Plan
 
 Status: implemented 2026-12-29 (phases 0–4 and the parity/benchmark/doc part of
-phase 5). Native Metal is the macOS default (`--api metal`); `--api vulkan`
+phase 5); B1 targets/samplers/border landed next (see B1 targets, samplers
+and border below), with B2 `ios` packing and B3 Simulator scenes still to
+follow. Native Metal is the macOS default (`--api metal`); `--api vulkan`
 keeps the MoltenVK fallback. See "Implementation status" below and the
 verification record in [macOS build and run](../platform/macos.md).
 
@@ -33,8 +35,13 @@ Landed files:
 
 Verified (Release, Apple M5): scenes 0–8 with 0 `[ERROR]`; scene 1 backbuffer
 0.00–0.05% vs the Vulkan baseline at tolerance 8; scene 7 ~0.4–0.5%; scene 8
-PBF water renders and `backyard8_regression.py --api metal` passes 9/9 captures
-+ 2 levels; `--game-selftest` 78 PASS; `--compute-selftest --api metal` PASS;
+PBF water renders and `scripts/validation/backyard8_regression.py --api metal`
+is its reference (passes 9/9 captures + 2 levels; native and translated Metal
+differ by 0.3%, the same as two runs of one build, while on macOS Vulkan/MoltenVK
+is not a valid scene-8 reference — it rejects the `CS_FluidSplat`,
+`CS_FluidResolve` and `CS_FluidClear` pipelines with `vkCreateComputePipelines`
+result -3 and the engine draws the graphics fallback with 627 errors in the log);
+`--game-selftest` 78 PASS; `--compute-selftest --api metal` PASS;
 `--fluid-selftest --api metal` PASS; scene 7 `--backyard-selftest --api metal`
 13 gates PASS; `MTL_DEBUG_LAYER=1` clean; T8ditor `--api metal --dump-frame 30`
 exit 0 with full editor UI. On-screen `--benchmark --benchmarkFrames 600`
@@ -96,6 +103,52 @@ SPIRV-Cross symbols; `vtool` platform IOS / IOSSIMULATOR, minos 17.0); the
 macOS native-only build passes `--game-selftest` (78), compute/fluid self-tests
 and strict-metal scenes 1/7/8. Launch on a device/simulator was not possible on
 this host (no CoreSimulator runtime). Details: [iOS build and run](../platform/ios.md).
+
+## B1 targets, samplers and border (2026-12-30 design)
+
+B1 turns the single Apple layout into explicit pipeline targets (`macos`
+default on Mac, `ios` default on iOS, selected with `--target` / JSON
+`"target"`), with named render-graph layouts resolving through the active
+target: `gbuffer` is 7 attachments / 36 B/px on `macos` and every
+non-Apple target, and 7 / 32 B/px on `ios` (COLOR4 `RGBA8` packed
+emissive). `macos` accepts any backend and all flows; `ios` is Metal-only
+with `auto`/`metal` (no `spirv`). Metal checks the target limits once at
+startup (tier 1, 7 attachments, 16 samplers / 31 textures / 31 buffers
+per stage, 16384 threadgroup, 64 MiB buffers, 36/32 B/px) and resolves
+the BC / float-cube / border policy once, logging it with the limits.
+
+Samplers follow HLSL's own assignment: native `smpN` is sampler register
+`sN`. `FS_Mesh` drops from 24 to 14 samplers (shared `smp0` for
+`tex16`–`tex23`, `smp7` for the lightmap), `FS_Quad` from 18 to 16,
+`FS_WireMesh`/`FS_EditorLine` from 2 to 1 — max 16/stage, inside the
+Apple2/Apple5 argument-buffer limit. Engine binding mirrors Windows:
+`Set(slot)` and `SetSampler(slot)` write HLSL sampler registers (text and
+lines keep their own sampler via `Set(0)`, no previous-draw inheritance);
+the translated path keeps paired-texture binding. Border colour uses
+opaque white only on Apple7+; Apple5/6 and the Simulator clamp depth
+borders to the edge (filtering unchanged), so `MTL_DEBUG_LAYER=1` is
+clean, with `T850_METAL_FORCE_BORDER_EDGE=1` forcing edge mode on the
+Mac. In B1 the `ios` layout is present but shared `FS_Mesh` still clips
+emissive above 1.0 — HDR packing is B2.
+
+Rollout: **B1** targets/samplers/border/layout (shared `.metal` files);
+**B2** `ios` GBuffer packing with target-specific
+`Shaders/targets/{macos,ios}/FS_Mesh.metal` and `FS_Quad.metal` plus the
+shared includes and fast-math NaN handling; **B3** every scene 0–8 in the
+Simulator under `MTL_DEBUG_LAYER=1`. `ShaderProgramKey` carries the
+target id (0 for non-Metal backends) so `macos`/`ios` programs never
+collide, and permutation dumps gain an optional `"target"` field with no
+manifest version bump. Verified on the B1 build (Release, 2026-12-30):
+tools/native audit PASS, self-tests 78 PASS, scenes 0–8 clean under
+`MTL_DEBUG_LAYER=1`, GBuffer/ShadowMap dumps byte-identical to pre-B1
+(scene 7's random AO noise excepted) with other RTs within run-to-run
+`rand()` variation, `--shaderFlow spirv` scenes 1/6/7 translated counts
+unchanged, border override measured, and both iOS builds + Simulator
+scene 4 with `MTL_DEBUG_LAYER=1` verified; full scene 0–8 Simulator
+coverage is B3. Linux is covered by the Mac self-test and was not run
+on a Linux machine; WebGPU was not rebuilt/run for B1 (its framework
+path is untouched).
+until those dumps are compared.
 
 ## Purpose
 

@@ -2919,6 +2919,13 @@ int SceneTemplate::RenderViewportHeight() const {
 }
 
 void SceneTemplate::UpdateCameraProjectionForRenderViewport() {
+  const bool explicitSize = m_renderWidth > 0 && m_renderHeight > 0;
+  const bool driverSize = g_pBaseDriver && g_pBaseDriver->width > 1 && g_pBaseDriver->height > 1;
+  // Keep the authored aspect until a real viewport exists (not the 1x1 fallback
+  // used before the device is created); CreateAssets() applies the real size.
+  if (!explicitSize && !driverSize) {
+    return;
+  }
   const int width = RenderViewportWidth();
   const int height = RenderViewportHeight();
   if (width <= 0 || height <= 0) {
@@ -5360,6 +5367,9 @@ void SceneTemplate::UpdateNavTestAgents(float dtSecs) {
 
 void SceneTemplate::CreateAssets() {
   m_assetsCreated = false;
+  // The device now exists: apply the real viewport aspect before any map or
+  // profile camera is loaded so those camera selections still win.
+  UpdateCameraProjectionForRenderViewport();
   if (!m_sceneDocument || !m_sceneDocumentError.empty()) {
     T8_LOG_ERROR("[SceneTemplate] %s", m_sceneDocumentError.c_str());
     return;

@@ -3275,6 +3275,13 @@ int Quake3Mock::RenderViewportHeight() const {
 }
 
 void Quake3Mock::UpdateCameraProjectionForRenderViewport() {
+  const bool explicitSize = m_renderWidth > 0 && m_renderHeight > 0;
+  const bool driverSize = g_pBaseDriver && g_pBaseDriver->width > 1 && g_pBaseDriver->height > 1;
+  // Keep the authored aspect until a real viewport exists (not the 1x1 fallback
+  // used before the device is created); CreateAssets() applies the real size.
+  if (!explicitSize && !driverSize) {
+    return;
+  }
   const int width = RenderViewportWidth();
   const int height = RenderViewportHeight();
   if (width <= 0 || height <= 0) {
@@ -5715,6 +5722,9 @@ void Quake3Mock::UpdateNavTestAgents(float dtSecs) {
 }
 
 void Quake3Mock::CreateAssets() {
+  // The device now exists: apply the real viewport aspect before any map or
+  // profile camera is loaded so those camera selections still win.
+  UpdateCameraProjectionForRenderViewport();
   if (!m_renderGraph.Load("Scenes/Quake3Mock_RenderGraph.json")) {
     T8_LOG_ERROR("[Quake3Mock] Failed to load render graph");
     return;

@@ -243,6 +243,7 @@ public:
   bool SupportsComparisonSamplers() const override { return true; }
   unsigned MaxRenderTargetColorAttachments() const override { return 8; }
   uint64_t ProfilingAdapterId() const override;
+  uint32_t GetShaderProgramTargetId() const override;
   bool GetDeviceFailure(std::string& diagnostic) const override;
   // Records a GPU/device failure so GetDeviceFailure() reports it (first reason retained),
   // logging only the first failure.

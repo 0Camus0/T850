@@ -41,6 +41,7 @@ struct ArgMember {
   bool writeAccess = false;      // device pointer / texture with write access
   uint32_t uniformSize = 0;      // UniformBuffer: byte size from reflection (0 if unknown)
   std::string pairedTexture;     // Sampler: name of the Texture member it samples (name minus "Smplr")
+  bool hlslSamplerRegister = false; // Native graphics Sampler: binding is the HLSL sampler register sN
 };
 
 struct VertexInput {
@@ -103,7 +104,8 @@ bool ParseNativeThreadgroup(const std::string& rawSource, std::array<uint32_t, 3
 
 // Parse preprocessed native MSL for a VS/FS pair (no #ifdefs left in the text).
 // Fills StageResult for both stages: valid, msl (= input text), entryPoint, setBufferIndex,
-// args (graphics binding: uboN -> 32+N, texN/smpN/roN/rwN -> N; ids dense 0..K-1),
+// args (graphics binding: uboN -> 32+N, texN/smpN/roN/rwN -> N; ids dense 0..K-1;
+// native graphics samplers set hlslSamplerRegister with smpN = HLSL sampler register sN),
 // inputs/vertexStride/usesStageIn (VS stage_in struct), usesDepthCompare.
 bool ParseNativeGraphicsStages(const std::string& vsMsl, const std::string& fsMsl,
                                const std::string& vsName, const std::string& fsName,

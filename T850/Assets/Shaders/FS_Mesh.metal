@@ -159,62 +159,55 @@ struct MeshFrameCB {
 
 // ── Superset argument buffer ──
 // ubo0 = MeshFrameCB/ConstantBuffer (b0), ubo2 = MeshMaterialCB (b2).
-// tex<N> = HLSL register(tN) (engine slot N); smp<N> is the sampler paired with tex<N>.
-// Unbound slots are filled with the driver's dummy texture/sampler; unused members are
-// never referenced. ids are dense ascending 0..51 in every permutation.
+// tex<N> = HLSL register(tN) (engine slot N); smp<N> is HLSL sampler register sN,
+// not the texture slot it samples. Textures sampled with MaterialSS (s0) use smp0
+// (tex0, tex16..tex23); tex25 (lightmap) uses smp7 (LightmapSS); tex7/tex24 are
+// Load()-only and tex1/tex4 are unused, so they have no sampler. Unbound slots are
+// filled with the driver's dummy texture/sampler; unused members are never
+// referenced. ids are dense ascending 0..41 in every permutation.
 struct T850Args {
     constant MeshFrameCB* ubo0 [[id(0)]];
     constant MeshMaterialCB* ubo2 [[id(1)]];
     texture2d<float> tex0 [[id(2)]];
     sampler smp0 [[id(3)]];
     texture2d<float> tex1 [[id(4)]];
-    sampler smp1 [[id(5)]];
-    texture2d<float> tex2 [[id(6)]];
-    sampler smp2 [[id(7)]];
-    texture2d<float> tex3 [[id(8)]];
-    sampler smp3 [[id(9)]];
-    texturecube<float> tex4 [[id(10)]];
-    sampler smp4 [[id(11)]];
-    texture2d<float> tex5 [[id(12)]];
-    sampler smp5 [[id(13)]];
-    texture2d<float> tex6 [[id(14)]];
-    sampler smp6 [[id(15)]];
-    texture2d<float> tex7 [[id(16)]];
-    texture2d<float> tex8 [[id(17)]];
-    sampler smp8 [[id(18)]];
-    texture2d<float> tex9 [[id(19)]];
-    sampler smp9 [[id(20)]];
-    texturecube<float> tex10 [[id(21)]];
-    sampler smp10 [[id(22)]];
-    texturecube<float> tex11 [[id(23)]];
-    sampler smp11 [[id(24)]];
-    texture2d<float> tex12 [[id(25)]];
-    sampler smp12 [[id(26)]];
-    texturecube<float> tex13 [[id(27)]];
-    sampler smp13 [[id(28)]];
-    texture2d<float> tex14 [[id(29)]];
-    sampler smp14 [[id(30)]];
-    texture2d<float> tex15 [[id(31)]];
-    sampler smp15 [[id(32)]];
-    texture2d<float> tex16 [[id(33)]];
-    sampler smp16 [[id(34)]];
-    texture2d<float> tex17 [[id(35)]];
-    sampler smp17 [[id(36)]];
-    texture2d<float> tex18 [[id(37)]];
-    sampler smp18 [[id(38)]];
-    texture2d<float> tex19 [[id(39)]];
-    sampler smp19 [[id(40)]];
-    texture2d<float> tex20 [[id(41)]];
-    sampler smp20 [[id(42)]];
-    texture2d<float> tex21 [[id(43)]];
-    sampler smp21 [[id(44)]];
-    texture2d<float> tex22 [[id(45)]];
-    sampler smp22 [[id(46)]];
-    texture2d<float> tex23 [[id(47)]];
-    sampler smp23 [[id(48)]];
-    texture2d<float> tex24 [[id(49)]];
-    texture2d<float> tex25 [[id(50)]];
-    sampler smp25 [[id(51)]];
+    texture2d<float> tex2 [[id(5)]];
+    sampler smp2 [[id(6)]];
+    texture2d<float> tex3 [[id(7)]];
+    sampler smp3 [[id(8)]];
+    texturecube<float> tex4 [[id(9)]];
+    texture2d<float> tex5 [[id(10)]];
+    sampler smp5 [[id(11)]];
+    texture2d<float> tex6 [[id(12)]];
+    sampler smp6 [[id(13)]];
+    texture2d<float> tex7 [[id(14)]];
+    texture2d<float> tex8 [[id(15)]];
+    sampler smp8 [[id(16)]];
+    texture2d<float> tex9 [[id(17)]];
+    sampler smp9 [[id(18)]];
+    texturecube<float> tex10 [[id(19)]];
+    sampler smp10 [[id(20)]];
+    texturecube<float> tex11 [[id(21)]];
+    sampler smp11 [[id(22)]];
+    texture2d<float> tex12 [[id(23)]];
+    sampler smp12 [[id(24)]];
+    texturecube<float> tex13 [[id(25)]];
+    sampler smp13 [[id(26)]];
+    texture2d<float> tex14 [[id(27)]];
+    sampler smp14 [[id(28)]];
+    texture2d<float> tex15 [[id(29)]];
+    sampler smp15 [[id(30)]];
+    texture2d<float> tex16 [[id(31)]];
+    texture2d<float> tex17 [[id(32)]];
+    texture2d<float> tex18 [[id(33)]];
+    texture2d<float> tex19 [[id(34)]];
+    texture2d<float> tex20 [[id(35)]];
+    texture2d<float> tex21 [[id(36)]];
+    texture2d<float> tex22 [[id(37)]];
+    texture2d<float> tex23 [[id(38)]];
+    texture2d<float> tex24 [[id(39)]];
+    texture2d<float> tex25 [[id(40)]];
+    sampler smp7 [[id(41)]];
 };
 
 // Uniform access: skinned permutations keep frame + material fields in ubo0.
@@ -557,8 +550,8 @@ float WaterFoamNoise(float2 p, float timeSeconds, float viewDistance, constant T
 float2 WaterNormalMapGradient(float2 uv, float timeSeconds, constant T850Args& args) {
     float2 uvA = uv * T8_MAT(WaterWaves1).xy + T8_MAT(WaterWaves1).zw * timeSeconds;
     float2 uvB = uv * T8_MAT(WaterWaves2).xy + T8_MAT(WaterWaves2).zw * timeSeconds;
-    float3 a = args.tex22.sample(args.smp22, uvA, gradient2d(dfdx(uvA), dfdy(uvA))).xyz;
-    float3 b = args.tex22.sample(args.smp22, uvB, gradient2d(dfdx(uvB), dfdy(uvB))).xyz;
+    float3 a = args.tex22.sample(args.smp0, uvA, gradient2d(dfdx(uvA), dfdy(uvA))).xyz;
+    float3 b = args.tex22.sample(args.smp0, uvB, gradient2d(dfdx(uvB), dfdy(uvB))).xyz;
     a = (dot(a, a) < 0.01f) ? float3(0.0f, 0.0f, 1.0f) : a * 2.0f - 1.0f;
     b = (dot(b, b) < 0.01f) ? float3(0.0f, 0.0f, 1.0f) : b * 2.0f - 1.0f;
     a.y = -a.y;
@@ -887,7 +880,7 @@ float SampleLightmap(thread const VSOutput& input, constant T850Args& args) {
 #ifdef LIGHTMAP_MAP
     float2 lightmapUV = GetTexCoord(input, T8_MAT(MaterialParams9).z);
     lightmapUV = ApplyUVTransform(lightmapUV, T8_MAT(LightmapUVTransform0), T8_MAT(LightmapUVTransform1));
-    float3 lightmap = args.tex25.sample(args.smp25, lightmapUV).xyz;
+    float3 lightmap = args.tex25.sample(args.smp7, lightmapUV).xyz;
     float luminance = dot(lightmap, float3(0.2126f, 0.7152f, 0.0722f));
     return max(luminance * T8_MAT(MaterialParams9).w, 0.0f);
 #else
@@ -1037,14 +1030,14 @@ Surface BuildSurface(thread const VSOutput& input, bool isFrontFace, constant T8
     if (T8_MAT(MaterialParams8).y > 0.5f) {
         float2 specularFactorUV = MapShareBaseSet(T8_MAT(MaterialParams8).z, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams8).z);
         specularFactorUV = ApplyUVTransform(specularFactorUV, T8_MAT(SpecularFactorUVTransform0), T8_MAT(SpecularFactorUVTransform1));
-        specularWeight *= args.tex21.sample(args.smp21, specularFactorUV).w;
+        specularWeight *= args.tex21.sample(args.smp0, specularFactorUV).w;
     }
 #endif
 #ifdef SPECULAR_COLOR_MAP
     if (T8_MAT(MaterialParams8).w > 0.5f) {
         float2 specularColorUV = MapShareBaseSet(T8_MAT(MaterialParams9).x, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams9).x);
         specularColorUV = ApplyUVTransform(specularColorUV, T8_MAT(SpecularColorUVTransform0), T8_MAT(SpecularColorUVTransform1));
-        dielectricF0 = min(dielectricF0 * StoredSRGBToLinear(args.tex22.sample(args.smp22, specularColorUV).xyz), float3(1.0f, 1.0f, 1.0f));
+        dielectricF0 = min(dielectricF0 * StoredSRGBToLinear(args.tex22.sample(args.smp0, specularColorUV).xyz), float3(1.0f, 1.0f, 1.0f));
     }
 #endif
     specularWeight = saturate(specularWeight);
@@ -1053,7 +1046,7 @@ Surface BuildSurface(thread const VSOutput& input, bool isFrontFace, constant T8
     if (T8_MAT(MaterialParams7).x > 0.5f) {
         float2 occlusionUV = MapShareBaseSet(T8_MAT(MaterialParams7).z, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams7).z);
         occlusionUV = ApplyUVTransform(occlusionUV, T8_MAT(OcclusionUVTransform0), T8_MAT(OcclusionUVTransform1));
-        float ao = args.tex20.sample(args.smp20, occlusionUV).x;
+        float ao = args.tex20.sample(args.smp0, occlusionUV).x;
         occlusion = saturate(1.0f + T8_MAT(MaterialParams7).y * (ao - 1.0f));
     }
 #endif
@@ -1062,7 +1055,7 @@ Surface BuildSurface(thread const VSOutput& input, bool isFrontFace, constant T8
     if (T8_MAT(MaterialParams7).w > 0.5f) {
         float2 transmissionUV = MapShareBaseSet(T8_MAT(MaterialParams8).x, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams8).x);
         transmissionUV = ApplyUVTransform(transmissionUV, T8_MAT(TransmissionUVTransform0), T8_MAT(TransmissionUVTransform1));
-        transmissionFactor *= args.tex23.sample(args.smp23, transmissionUV).x;
+        transmissionFactor *= args.tex23.sample(args.smp0, transmissionUV).x;
     }
 #endif
     transmissionFactor = saturate(transmissionFactor);
@@ -1071,14 +1064,14 @@ Surface BuildSurface(thread const VSOutput& input, bool isFrontFace, constant T8
     if (T8_MAT(MaterialParams5).x > 0.5f) {
         float2 sheenColorUV = MapShareBaseSet(T8_MAT(MaterialParams5).z, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams5).z);
         sheenColorUV = ApplyUVTransform(sheenColorUV, T8_MAT(SheenColorUVTransform0), T8_MAT(SheenColorUVTransform1));
-        sheenColor *= pow(max(args.tex16.sample(args.smp16, sheenColorUV).xyz, float3(0.0f, 0.0f, 0.0f)), float3(2.2f, 2.2f, 2.2f));
+        sheenColor *= pow(max(args.tex16.sample(args.smp0, sheenColorUV).xyz, float3(0.0f, 0.0f, 0.0f)), float3(2.2f, 2.2f, 2.2f));
     }
 #endif
 #ifdef SHEEN_ROUGHNESS_MAP
     if (T8_MAT(MaterialParams5).y > 0.5f) {
         float2 sheenRoughnessUV = MapShareBaseSet(T8_MAT(MaterialParams5).w, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams5).w);
         sheenRoughnessUV = ApplyUVTransform(sheenRoughnessUV, T8_MAT(SheenRoughnessUVTransform0), T8_MAT(SheenRoughnessUVTransform1));
-        sheenRoughness *= args.tex17.sample(args.smp17, sheenRoughnessUV).w;
+        sheenRoughness *= args.tex17.sample(args.smp0, sheenRoughnessUV).w;
     }
 #endif
     sheenColor = saturate(sheenColor);
@@ -1088,14 +1081,14 @@ Surface BuildSurface(thread const VSOutput& input, bool isFrontFace, constant T8
     if (T8_MAT(MaterialParams6).x > 0.5f) {
         float2 clearcoatUV = MapShareBaseSet(T8_MAT(MaterialParams6).z, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams6).z);
         clearcoatUV = ApplyUVTransform(clearcoatUV, T8_MAT(ClearcoatUVTransform0), T8_MAT(ClearcoatUVTransform1));
-        clearcoatFactor *= args.tex18.sample(args.smp18, clearcoatUV).x;
+        clearcoatFactor *= args.tex18.sample(args.smp0, clearcoatUV).x;
     }
 #endif
 #ifdef CLEARCOAT_ROUGHNESS_MAP
     if (T8_MAT(MaterialParams6).y > 0.5f) {
         float2 clearcoatRoughnessUV = MapShareBaseSet(T8_MAT(MaterialParams6).w, args) ? uv : GetTexCoord(input, T8_MAT(MaterialParams6).w);
         clearcoatRoughnessUV = ApplyUVTransform(clearcoatRoughnessUV, T8_MAT(ClearcoatRoughnessUVTransform0), T8_MAT(ClearcoatRoughnessUVTransform1));
-        clearcoatRoughness *= args.tex19.sample(args.smp19, clearcoatRoughnessUV).y;
+        clearcoatRoughness *= args.tex19.sample(args.smp0, clearcoatRoughnessUV).y;
     }
 #endif
     clearcoatFactor = saturate(clearcoatFactor);

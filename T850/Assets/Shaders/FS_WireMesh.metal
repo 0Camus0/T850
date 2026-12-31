@@ -24,13 +24,13 @@ struct WireMeshCB {
     float4 Light0Direction;
 };
 
-// tex0/tex1 = depthTex/depthTex2 (t0/t1), smp0/smp1 = depthSampler (s0) for each texture.
+// tex0/tex1 = depthTex/depthTex2 (t0/t1); smp0 is HLSL sampler register s0
+// (depthSampler), shared by both textures.
 struct T850Args {
     constant WireMeshCB* ubo0 [[id(0)]];
     texture2d<float> tex0 [[id(1)]];
     sampler smp0 [[id(2)]];
     texture2d<float> tex1 [[id(3)]];
-    sampler smp1 [[id(4)]];
 };
 
 // Varying location numbers match the translated reference (sequential in VS_OUTPUT
@@ -149,7 +149,7 @@ fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]]) {
     // Manual depth test against the composed scene depth.
     float2 screenUV = in.hposition.xy * float2(1.0f / args.ubo0->CameraInfo.z, 1.0f / args.ubo0->CameraInfo.w);
     float sceneDepth = max(args.tex0.sample(args.smp0, screenUV).x,
-                           args.tex1.sample(args.smp1, screenUV).x);
+                           args.tex1.sample(args.smp0, screenUV).x);
     float wireDepth = in.hposition.z;
     if (sceneDepth > 0.0001f && wireDepth < sceneDepth * 0.995f)
         discard_fragment();

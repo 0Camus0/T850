@@ -1355,6 +1355,10 @@ bool ParseNativeArgsStruct(const std::vector<std::string>& tok, bool compute,
         arg.depthCompare = depthCompare;
         arg.writeAccess = writeAccess;
         arg.uniformSize = 0;
+        // Native graphics samplers follow the HLSL sampler register convention (smpN = sN).
+        // Translated graphics samplers stay paired per texture and compute samplers keep their
+        // manifest binding index.
+        arg.hlslSamplerRegister = (!compute && kind == ArgKind::Sampler);
         args.push_back(std::move(arg));
         suffixes.push_back(suffix);
         ++expectedId;
@@ -1362,7 +1366,8 @@ bool ParseNativeArgsStruct(const std::vector<std::string>& tok, bool compute,
     }
     stmtStart = i + 1;
   }
-  // Pair samplers with tex<N>.
+  // Pair samplers with tex<N> (for native graphics smpN is HLSL register sN; the pair is
+  // retained as a fallback hint when register N is unbound).
   for (size_t idx = 0; idx < args.size(); ++idx) {
     if (args[idx].kind != ArgKind::Sampler) continue;
     const std::string texName = "tex" + std::to_string(suffixes[idx]);

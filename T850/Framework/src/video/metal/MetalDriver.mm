@@ -17,6 +17,7 @@
 #include <utils/Log.h>
 #include <utils/cil.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 #include <core/Config.h>
 #include <debug/Profiler.h>
 #include <debug/RuntimeTelemetry.h>
@@ -283,6 +284,86 @@ static const char* MTLFormatName(uint32_t pf) {
   }
 }
 
+// Bytes per pixel of one colour attachment (same table as the target design §2.4;
+// depth is not counted).
+static uint32_t ColorBytesPerPixelForBaseRT(int fmt) {
+  switch (fmt) {
+    case BaseRT::R8:      return 1;
+    case BaseRT::F16:     return 2;
+    case BaseRT::F32:     return 4;
+    case BaseRT::RGB8:    return 4;   // Metal has no RGB8 format; maps to RGBA8
+    case BaseRT::BGR8:    return 4;
+    case BaseRT::RGBA8:   return 4;
+    case BaseRT::BGRA8:   return 4;
+    case BaseRT::RGBA16F: return 8;
+    case BaseRT::RGBA32F: return 16;
+    default:              return 0;
+  }
+}
+
+// Device capability snapshot from the Apple GPU-family table + MTLDevice properties.
+// Filled once in QueryMetalDeviceLimits() and used for the target limit check and the
+// one-time texture-format policy resolution in InitDriver.
+struct MetalDeviceLimits {
+  ProfileGpuLimits limits;  // available limits (Apple family table + device properties)
+  uint32_t appleFamily = 1; // highest supported MTLGPUFamilyAppleN (1 = Apple1/unknown)
+  bool supportsApple7 = false;
+  bool supportsBCTextureCompression = false;
+  bool supports32BitFloatFiltering = false;
+};
+
+static MetalDeviceLimits QueryMetalDeviceLimits(id<MTLDevice> device) {
+  MetalDeviceLimits out;
+  if (!device) return out;
+  uint32_t family = 1;
+  if ([device supportsFamily:MTLGPUFamilyApple9]) family = 9;
+  else if ([device supportsFamily:MTLGPUFamilyApple8]) family = 8;
+  else if ([device supportsFamily:MTLGPUFamilyApple7]) family = 7;
+  else if ([device supportsFamily:MTLGPUFamilyApple6]) family = 6;
+  else if ([device supportsFamily:MTLGPUFamilyApple5]) family = 5;
+  else if ([device supportsFamily:MTLGPUFamilyApple4]) family = 4;
+  else if ([device supportsFamily:MTLGPUFamilyApple3]) family = 3;
+  else if ([device supportsFamily:MTLGPUFamilyApple2]) family = 2;
+  out.appleFamily = family;
+
+  // Metal Feature Set Tables (23 Oct 2026, pp. 7-8). Apple1 uses the Apple2 row;
+  // "no limit" buffers per stage is UINT32_MAX. maxArgumentBufferSamplerCount is NOT
+  // the per-stage limit and is not used.
+  uint32_t samplers = 16;
+  uint32_t textures = 31;
+  uint32_t buffers = 31;
+  uint32_t colorBytesPerPixel = 32;
+  switch (family) {
+    case 6:
+      samplers = 128; textures = 1048576; buffers = UINT32_MAX; colorBytesPerPixel = 64; break;
+    case 7:
+    case 8:
+      samplers = 996; textures = 1048576; buffers = UINT32_MAX; colorBytesPerPixel = 128; break;
+    case 9:
+      samplers = 500000; textures = 1048576; buffers = UINT32_MAX; colorBytesPerPixel = 128; break;
+    case 4:
+    case 5:
+      samplers = 16; textures = 96; buffers = 96; colorBytesPerPixel = 64; break;
+    case 1:
+    case 2:
+    case 3:
+    default:
+      break;  // Apple2/3 row (and Apple1): 16 / 31 / 31 / 32
+  }
+  out.limits.argumentBufferTier = (device.argumentBuffersSupport == MTLArgumentBuffersTier2) ? 2u : 1u;
+  out.limits.maxColorAttachments = 8;
+  out.limits.maxColorBytesPerPixel = colorBytesPerPixel;
+  out.limits.maxSamplersPerStage = samplers;
+  out.limits.maxTexturesPerStage = textures;
+  out.limits.maxBuffersPerStage = buffers;
+  out.limits.maxThreadgroupMemoryBytes = (uint32_t)device.maxThreadgroupMemoryLength;
+  out.limits.maxBufferLengthBytes = (uint64_t)device.maxBufferLength;
+  out.supportsApple7 = family >= 7 || [device supportsFamily:MTLGPUFamilyApple7];
+  out.supportsBCTextureCompression = device.supportsBCTextureCompression ? true : false;
+  out.supports32BitFloatFiltering = device.supports32BitFloatFiltering ? true : false;
+  return out;
+}
+
 // Build the PSO cache key (mirrors VulkanPipelineKey: program + state + layout).
 struct MetalPSOKey {
   ShaderProgramKey program;
@@ -407,6 +488,13 @@ struct MetalDriver::Impl {
   bool argEncodeFailureLogged = false;
   bool shaderMissingLogged = false;
 
+  // Active pipeline target and resolved Metal policy (set once in InitDriver).
+  ProfileTargetDesc activeTarget;
+  ProfileGpuLimits availableLimits;   // device-available limits (Apple family table)
+  bool bcDirect = false;              // BC1/2/3 uploaded directly (no CPU decompress)
+  bool floatCubeHalf = false;         // IBL float cube maps use RGBA16F instead of RGBA32F
+  bool whiteBorder = false;           // CLAMP_TO_BORDER uses ClampToBorderColor+OpaqueWhite
+
   // Retained until the frame's GPU work completed (void* = __bridge_retained).
   std::vector<void*> frameTransient;
   std::vector<void*> prevTransient;
@@ -433,6 +521,12 @@ struct MetalDriver::Impl {
     bool bound = false;
   };
   PendingTex pendingTextures[MetalShader::kMaxTextureSlots];
+  // HLSL sampler register state s0..s15 (graphics): Set(slot N) / SetSampler(M) write here;
+  // cleared per frame. Native graphics sampler args bind these registers.
+  static constexpr int kMaxSamplerRegisters = 16;
+  __strong id<MTLSamplerState> pendingSamplers[kMaxSamplerRegisters] = {};
+  // Bounded "log once" keys (stage/shader + register + fallback kind) for sampler fallbacks.
+  std::unordered_set<std::string> samplerFallbackLogged;
   __strong id<MTLBuffer> pendingVB = nil;
   uint32_t pendingVBOffset = 0;
   uint32_t pendingVBStride = 0;
@@ -905,6 +999,7 @@ struct MetalDriver::Impl {
       pendingTextures[i].sampler = nil;
       pendingTextures[i].bound = false;
     }
+    for (int i = 0; i < kMaxSamplerRegisters; ++i) pendingSamplers[i] = nil;
     pendingVB = nil; pendingVBOffset = 0; pendingVBStride = 0;
     pendingIB = nil; pendingIBOffset = 0; pendingIB16 = false;
     currentTopology = MTLPrimitiveTypeTriangle;
@@ -928,11 +1023,22 @@ struct MetalDriver::Impl {
 //  Samplers
 // ══════════════════════════════════════════════════════
 
-static id<MTLSamplerState> CreateSamplerState(id<MTLDevice> dev, unsigned params, unsigned cilProps, float& outMaxAniso) {
+static id<MTLSamplerState> CreateSamplerState(id<MTLDevice> dev, unsigned params, unsigned cilProps,
+                                              bool whiteBorder, float& outMaxAniso) {
   MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
   MTLSamplerAddressMode address = MTLSamplerAddressModeClampToEdge;
   if (params & TILED) address = MTLSamplerAddressModeRepeat;
-  if (params & CLAMP_TO_BORDER) address = MTLSamplerAddressModeClampToBorderColor;
+  sd.borderColor = MTLSamplerBorderColorTransparentBlack;
+  if (params & CLAMP_TO_BORDER) {
+    // Apple7+ supports border colours; older Apple GPUs and the Simulator use clamp-to-edge
+    // as WebGPU does (MTLSamplerBorderColorOpaqueWhite aborts the Simulator with debug layer).
+    if (whiteBorder) {
+      address = MTLSamplerAddressModeClampToBorderColor;
+      sd.borderColor = MTLSamplerBorderColorOpaqueWhite;
+    } else {
+      address = MTLSamplerAddressModeClampToEdge;
+    }
+  }
   sd.sAddressMode = address;
   sd.tAddressMode = address;
   sd.rAddressMode = address;
@@ -946,7 +1052,6 @@ static id<MTLSamplerState> CreateSamplerState(id<MTLDevice> dev, unsigned params
                           !(params & LINEAR_FILTER) && !(params & CLAMP_TO_BORDER);
   sd.maxAnisotropy = allowAniso ? 16 : 1;
   outMaxAniso = (float)sd.maxAnisotropy;
-  sd.borderColor = (params & CLAMP_TO_BORDER) ? MTLSamplerBorderColorOpaqueWhite : MTLSamplerBorderColorTransparentBlack;
   sd.lodMinClamp = 0.0f;
   sd.lodMaxClamp = (params & (NEAREST_FILTER | LINEAR_FILTER)) ? 0.0f : FLT_MAX;
   sd.supportArgumentBuffers = YES;
@@ -993,7 +1098,7 @@ void MetalTexture::SetTextureParams() {
       return;
     }
   }
-  MTLSamplerStateRef sampler = CreateSamplerState(impl->device, params, cil_props, m_samplerMaxAnisotropy);
+  MTLSamplerStateRef sampler = CreateSamplerState(impl->device, params, cil_props, impl->whiteBorder, m_samplerMaxAnisotropy);
   if (!sampler) { T8_LOG_ERROR("[Metal] Sampler creation failed"); return; }
   void* retained = RetainObj(sampler);
   m_samplerVariants.emplace_back(variantKey, retained);
@@ -1131,8 +1236,7 @@ void MetalTexture::LoadAPITextureCompressed(unsigned char* buffer) {
   if (dxtFormat == CIL_DXT1) { bcFormat = MTLPixelFormatBC1_RGBA; blockBytes = 8; }
   else if (dxtFormat == CIL_DXT3) { bcFormat = MTLPixelFormatBC2_RGBA; blockBytes = 16; }
   else if (dxtFormat == CIL_DXT5) { bcFormat = MTLPixelFormatBC3_RGBA; blockBytes = 16; }
-  if (impl && impl->device && bcFormat != MTLPixelFormatInvalid &&
-      impl->device.supportsBCTextureCompression && !MetalEnvFlag("T850_METAL_DISABLE_BC") &&
+  if (impl && impl->device && bcFormat != MTLPixelFormatInvalid && impl->bcDirect &&
       ValidateBCPayload(buffer, (size_t)size, x, y, mipCount, numFaces, cil_props)) {
     MTLTextureDescriptor* d = isCube
       ? [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:bcFormat size:x mipmapped:(mipCount > 1)]
@@ -1208,6 +1312,11 @@ void MetalTexture::Set(const DeviceContext& deviceContext, unsigned int slot, st
   impl->pendingTextures[slot].texture = AsTex(m_texture);
   impl->pendingTextures[slot].sampler = AsSampler(m_sampler);
   impl->pendingTextures[slot].bound = (m_texture != nullptr);
+  // Set(slot N) also participates in HLSL sampler register state (N < 16), so draws that
+  // never call SetSampler (text, lines) bind their own texture's sampler instead of
+  // inheriting the previous draw's register.
+  if (slot < (unsigned)MetalDriver::Impl::kMaxSamplerRegisters)
+    impl->pendingSamplers[slot] = AsSampler(m_sampler);
   T8_LOG_TRACE("[Metal] Texture::Set slot=%u tex=%p sampler=%p name=%s", slot, m_texture, m_sampler, shaderTextureName.c_str());
 }
 
@@ -1216,10 +1325,13 @@ void MetalTexture::SetVS(const DeviceContext& deviceContext, unsigned int slot, 
 }
 
 void MetalTexture::SetSampler(const DeviceContext& deviceContext, unsigned int slot) {
-  // Mirror VulkanTexture::SetSampler: a no-op. The sampler rides with the texture's own
-  // pending binding (recorded by Set/SetVS); callers pass unrelated sampler slot indices.
+  // D3D11 PSSetSamplers(slot) / D3D12 samplerSlots[slot] analogue: the texture's own sampler
+  // becomes the state of HLSL sampler register s<slot> (callers pass the HLSL register 0..15).
   (void)deviceContext;
-  (void)slot;
+  if (slot >= (unsigned)MetalDriver::Impl::kMaxSamplerRegisters) return;
+  MetalDriver::Impl* impl = DriverImpl();
+  if (!impl) return;
+  impl->pendingSamplers[slot] = AsSampler(m_sampler);
 }
 
 void MetalTexture::UpdateFloatData(const DeviceContext& deviceContext, int w, int h, const float* data) {
@@ -1257,6 +1369,24 @@ bool MetalRT::LoadAPIRT() {
   if (!drv->ValidateRenderTarget(number_RT, color_format, depth_format, w, h, GenMips, perColorFormats, diagnostic)) {
     T8_LOG_ERROR("%s", diagnostic.c_str());
     return false;
+  }
+  // Per-RT colour budget against the active target's maxColorBytesPerPixel (depth excluded).
+  // Target required limit is the budget; fall back to the device limit when the target has
+  // no requirement (e.g. non-Apple target rows).
+  {
+    uint32_t requestedBytes = 0;
+    for (int i = 0; i < number_RT; ++i) {
+      const int fmt = perColorFormats.empty() ? color_format
+                                              : (i < (int)perColorFormats.size() ? perColorFormats[i] : color_format);
+      requestedBytes += ColorBytesPerPixelForBaseRT(fmt);
+    }
+    const uint32_t targetBudget = impl->activeTarget.requiredLimits.maxColorBytesPerPixel;
+    const uint32_t budget = targetBudget ? targetBudget : impl->availableLimits.maxColorBytesPerPixel;
+    if (budget != 0 && requestedBytes > budget) {
+      T8_LOG_ERROR("[Metal] Target '%s' render target limit check failed: limit=maxColorBytesPerPixel needed=%u available=%u",
+                   impl->activeTarget.name.c_str(), requestedBytes, budget);
+      return false;
+    }
   }
   vColorTextures.assign(number_RT, nullptr);
   vColorTexturesMTL.assign(number_RT, nullptr);
@@ -1935,8 +2065,8 @@ Texture* MetalDevice::CreateFloatCubeMap(int size, int mipCount, const float* da
   if (!impl || !impl->device || size <= 0 || mipCount <= 0) return nullptr;
   // RGBA32F linear filtering is not supported on every Apple GPU; use RGBA16F there.
   // IBL cubes are sampled with linear filtering, so 16F is both filterable everywhere
-  // and half the memory. Mac (supports32BitFloatFiltering) keeps RGBA32F.
-  const bool useHalf = !impl->device.supports32BitFloatFiltering || MetalEnvFlag("T850_METAL_FORCE_HALF_CUBE");
+  // and half the memory. The policy is resolved once in InitDriver (impl->floatCubeHalf).
+  const bool useHalf = impl->floatCubeHalf;
   const MTLPixelFormat pf = useHalf ? MTLPixelFormatRGBA16Float : MTLPixelFormatRGBA32Float;
   const uint32_t bytesPerPixel = useHalf ? 8u : 16u;
   T8_UPLOAD_SOURCE(RuntimeTelemetry::CurrentUploadSource() == RuntimeTelemetry::UploadSource::Streaming ? RuntimeTelemetry::UploadSource::Streaming : RuntimeTelemetry::UploadSource::AssetLoad);
@@ -2215,8 +2345,9 @@ static void ConfigureBlend(MTLRenderPipelineColorAttachmentDescriptor* att, Base
 bool MetalDriver::Impl::CreatePipelineFor(MetalShader* shader, id<MTLRenderPipelineState>* outPSO, const MetalPSOKey& key) {
   *outPSO = nil;
   MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
-  pd.label = [NSString stringWithFormat:@"T850 PSO blend=%u depth=%u cull=%u topo=%u stride=%u",
-              key.blend, key.depth, key.cull, key.topology, key.vertexStride];
+  const unsigned targetId = drv ? drv->GetShaderProgramTargetId() : 0u;
+  pd.label = [NSString stringWithFormat:@"T850 PSO target=%u blend=%u depth=%u cull=%u topo=%u stride=%u",
+              targetId, key.blend, key.depth, key.cull, key.topology, key.vertexStride];
   pd.vertexFunction = (__bridge id<MTLFunction>)shader->m_vsFunction;
   pd.fragmentFunction = (__bridge id<MTLFunction>)shader->m_fsFunction;
   if (!pd.vertexFunction || !pd.fragmentFunction) {
@@ -2347,15 +2478,26 @@ bool MetalDriver::Impl::EncodeStageArgs(MetalShader* shader, bool vertexStage) {
         break;
       }
       case metal::ArgKind::Sampler: {
-        int slot = -1;
+        int pairedSlot = -1;
         if (!m.pairedTexture.empty()) {
           for (const auto& t : st.args) {
-            if (t.kind == metal::ArgKind::Texture && t.name == m.pairedTexture) { slot = (int)t.binding; break; }
+            if (t.kind == metal::ArgKind::Texture && t.name == m.pairedTexture) { pairedSlot = (int)t.binding; break; }
           }
         }
-        if (slot < 0) slot = (int)m.binding;
+        const int reg = (m.binding < (uint32_t)kMaxSamplerRegisters) ? (int)m.binding : -1;
+        auto noteFallback = [&](const char* kind) {
+          if (!shader) return;
+          const char* vsName = shader->m_vsName.c_str();
+          const char* fsName = shader->m_fsName.c_str();
+          const char* stageName = vertexStage ? "VS" : "FS";
+          std::string key = std::string(stageName) + "|" + std::to_string((uintptr_t)shader) + "|" +
+                            vsName + "|" + fsName + "|" + std::to_string(m.binding) + "|" + kind;
+          if (!samplerFallbackLogged.insert(key).second) return;
+          T8_LOG_INFO("[Metal] Sampler fallback warning: stage=%s shader='%s'/'%s' register=%u kind=%s",
+                      stageName, vsName, fsName, m.binding, kind);
+        };
         id<MTLSamplerState> smp = nil;
-        if (slot >= 0 && slot < MetalShader::kMaxTextureSlots) smp = pendingTextures[slot].sampler;
+        bool usedPaired = false;
         if (m.depthCompare) {
           if (!compareSampler) {
             MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
@@ -2368,8 +2510,29 @@ bool MetalDriver::Impl::EncodeStageArgs(MetalShader* shader, bool vertexStage) {
             compareSampler = [device newSamplerStateWithDescriptor:sd];
           }
           smp = compareSampler;
+        } else if (m.hlslSamplerRegister) {
+          // Native graphics: binding is the HLSL sampler register sN; bind that register's
+          // state (Set/SetSampler writes), never a stale/unpaired texture sampler.
+          if (reg >= 0) smp = pendingSamplers[reg];
+        } else {
+          // Translated graphics (and compute): sampler rides with its paired texture binding.
+          int slot = pairedSlot >= 0 ? pairedSlot : (int)m.binding;
+          if (slot >= 0 && slot < MetalShader::kMaxTextureSlots) {
+            smp = pendingTextures[slot].sampler;
+            usedPaired = true;
+          }
         }
-        if (!smp) smp = nearestSampler;
+        // Fallback safety net, logged once per (stage/shader, register, fallback kind).
+        if (!smp) {
+          if (!usedPaired && pairedSlot >= 0 && pairedSlot < MetalShader::kMaxTextureSlots &&
+              pendingTextures[pairedSlot].sampler) {
+            smp = pendingTextures[pairedSlot].sampler;
+            noteFallback("paired-texture");
+          } else if (nearestSampler) {
+            smp = nearestSampler;
+            noteFallback("nearest");
+          }
+        }
         if (smp) [enc setSamplerState:smp atIndex:m.id];
         break;
       }
@@ -2486,6 +2649,43 @@ void MetalDriver::InitDriver() {
     return;
   }
   SetupMetalViewFor(&im, im.window, width, height);
+
+  // Target limit check + one-time texture-format policy resolution. Failure returns before
+  // allocating the constant/arg rings, depth texture fallback and dummy resources.
+  const std::string deviceName = im.device.name ? [im.device.name UTF8String] : "unknown";
+  const MetalDeviceLimits available = QueryMetalDeviceLimits(im.device);
+  const ProfileTargetDesc& target = GetActiveProfileTarget();
+  const std::string limitFailure = CheckProfileGpuLimits(target.requiredLimits, available.limits);
+  if (!limitFailure.empty()) {
+    const std::string reason = "[Metal] Target '" + target.name +
+                               "' limit check failed on device='" + deviceName + "': " + limitFailure;
+    storeInitFailure(reason.c_str());
+    T8_LOG_ERROR("%s", reason.c_str());
+    return;
+  }
+  im.activeTarget = target;
+  im.availableLimits = available.limits;
+  im.bcDirect = target.textureFormatPolicy.compressedTextures == ProfileCompressedTexturePolicy::BcWhenSupported &&
+                im.device.supportsBCTextureCompression && !MetalEnvFlag("T850_METAL_DISABLE_BC");
+  im.floatCubeHalf = target.textureFormatPolicy.floatCubeMaps == ProfileFloatCubePolicy::AlwaysRgba16F ||
+                     !im.device.supports32BitFloatFiltering || MetalEnvFlag("T850_METAL_FORCE_HALF_CUBE");
+  im.whiteBorder = target.textureFormatPolicy.depthBorderColor == ProfileBorderColorPolicy::WhiteWhenSupported &&
+                   available.supportsApple7 && !MetalEnvFlag("T850_METAL_FORCE_BORDER_EDGE");
+  T8_LOG_INFO("[Metal] Target '%s' active on device='%s': limits maxColorAttachments %u>=%u maxColorBytesPerPixel %u>=%u maxSamplersPerStage %u>=%u maxTexturesPerStage %u>=%u maxBuffersPerStage %u>=%u maxThreadgroupMemoryBytes %u>=%u maxBufferLengthBytes %llu>=%llu argumentBufferTier %u>=%u; texture policy bcDirect=%d floatCube=%s border=%s; shaders=%s",
+              target.name.c_str(), deviceName.c_str(),
+              available.limits.maxColorAttachments, target.requiredLimits.maxColorAttachments,
+              available.limits.maxColorBytesPerPixel, target.requiredLimits.maxColorBytesPerPixel,
+              available.limits.maxSamplersPerStage, target.requiredLimits.maxSamplersPerStage,
+              available.limits.maxTexturesPerStage, target.requiredLimits.maxTexturesPerStage,
+              available.limits.maxBuffersPerStage, target.requiredLimits.maxBuffersPerStage,
+              available.limits.maxThreadgroupMemoryBytes, target.requiredLimits.maxThreadgroupMemoryBytes,
+              (unsigned long long)available.limits.maxBufferLengthBytes,
+              (unsigned long long)target.requiredLimits.maxBufferLengthBytes,
+              available.limits.argumentBufferTier, target.requiredLimits.argumentBufferTier,
+              im.bcDirect ? 1 : 0, im.floatCubeHalf ? "RGBA16F" : "RGBA32F",
+              im.whiteBorder ? "white" : "edge",
+              target.targetShaders.empty() ? "shared" : "target");
+
   im.EnsureDepthTexture((uint32_t)width, (uint32_t)height);
   im.constRing = [im.device newBufferWithLength:Impl::kConstRingSize options:MTLResourceStorageModeShared];
   im.argRing = [im.device newBufferWithLength:Impl::kArgRingSize options:MTLResourceStorageModeShared];
@@ -2500,9 +2700,9 @@ void MetalDriver::InitDriver() {
   im.ResetPendingForFrame();
   im.EnsureDummyResources();
   im.ResetViewportScissorToFull((uint32_t)width, (uint32_t)height);
-  T8_LOG_INFO("[Metal] Driver initialized: device='%s' (%dx%d) layer=%s rgbs=%s",
-              im.device.name ? [im.device.name UTF8String] : "unknown", width, height,
-              im.layer ? "CAMetalLayer" : "none", "BGRA8Unorm");
+  T8_LOG_INFO("[Metal] Driver initialized: device='%s' (%dx%d) layer=%s rgbs=%s target='%s'",
+              deviceName.c_str(), width, height,
+              im.layer ? "CAMetalLayer" : "none", "BGRA8Unorm", im.activeTarget.name.c_str());
 }
 
 void MetalDriver::CreateSurfaces() {}
@@ -2525,6 +2725,18 @@ void MetalDriver::RetireBuffer(Buffer* buffer) {
 uint64_t MetalDriver::ProfilingAdapterId() const {
   if (m_impl->device) return (uint64_t)m_impl->device.registryID;
   return 0;
+}
+
+uint32_t MetalDriver::GetShaderProgramTargetId() const {
+  // Stable nonzero FNV-1a32 id for the active pipeline target; 0 is the non-Metal default.
+  const ProfileTargetDesc& target = GetActiveProfileTarget();
+  if (target.name.empty()) return 1u;
+  uint32_t hash = 2166136261u;
+  for (unsigned char c : target.name) {
+    hash ^= c;
+    hash *= 16777619u;
+  }
+  return hash ? hash : 1u;
 }
 
 bool MetalDriver::GetDeviceFailure(std::string& diagnostic) const {
@@ -2913,6 +3125,7 @@ void MetalDriver::ClearPendingTextureBinding(int slot) {
   im.pendingTextures[slot].texture = nil;
   im.pendingTextures[slot].sampler = nil;
   im.pendingTextures[slot].bound = false;
+  if (slot < Impl::kMaxSamplerRegisters) im.pendingSamplers[slot] = nil;
 }
 
 void MetalDriver::PopRT() {

@@ -36,6 +36,8 @@ struct ShadowSamplingCB {
     float4 ShadowParams1;
 };
 
+// tex<N> = HLSL register(tN) (engine slot N); smp<N> is HLSL sampler register sN.
+// tex16/tex17 are Load()-only, so they have no sampler. ids are dense 0..36.
 struct T850Args {
     constant QuadFrameCB* ubo0 [[id(0)]];
     constant QuadPassCB* ubo1 [[id(1)]];
@@ -73,9 +75,7 @@ struct T850Args {
     texture2d<float> tex15 [[id(33)]];
     sampler smp15 [[id(34)]];
     texture2d<float> tex16 [[id(35)]];
-    sampler smp16 [[id(36)]];
-    texture2d<float> tex17 [[id(37)]];
-    sampler smp17 [[id(38)]];
+    texture2d<float> tex17 [[id(36)]];
 };
 
 struct FSOut {

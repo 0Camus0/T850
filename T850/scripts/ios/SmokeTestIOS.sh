@@ -34,7 +34,8 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       cat <<'USAGE'
 Usage: SmokeTestIOS.sh [options]
-  --app PATH            DayScene.app to install (default bin/iOS-Simulator/Release/DayScene.app)
+  --app PATH            DayScene.app to install; a relative path starts at the repository root
+                        (default T850/bin/iOS-Simulator/Release/DayScene.app)
   --timeout SECONDS     Hard limit for the Metal scene launch (default 120)
   --crash-helper PATH   Simulator crash-report dylib passed via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES
   --no-crash-helper     Do not auto-detect build/metal-port/crashstack-iossim.dylib
@@ -44,7 +45,7 @@ USAGE
     *) t850_die "Unknown option: $1" ;;
   esac
 done
-[[ "${APP}" = /* ]] || APP="${SOURCE_ROOT}/${APP}"
+[[ "${APP}" = /* ]] || APP="${REPO_ROOT}/${APP}"
 [[ -d "${APP}" && -x "${APP}/DayScene" ]] || t850_die "Simulator app not found: ${APP}"
 [[ "${TIMEOUT}" =~ ^[0-9]+$ ]] || t850_die "Invalid --timeout '${TIMEOUT}'."
 

@@ -191,7 +191,8 @@ bash T850/scripts/ios/PrepareVcpkg.sh --no-bootstrap
 bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3 \
   --output-dir T850/artifacts/ios
 bash T850/scripts/ios/SmokeTestIOS.sh \
-  --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+  --app T850/bin/iOS-Simulator/Release/DayScene.app \
+  --setup-timeout 900 --launch-timeout 420 --timeout 600
 ```
 
 `BuildIOS.sh` configures and builds both targets from their own build
@@ -226,7 +227,8 @@ UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print 
 ```
 
 It boots the device with `bootstatus`, installs `DayScene.app`, runs bounded
-(`--timeout`, default 120 s; `bootstatus` 180 s; self-test 90 s)
+(scene `--timeout`, default 120 s; self-test `--launch-timeout`, default 90 s;
+each setup step `--setup-timeout`, default 300 s)
 `xcrun simctl launch --console --terminate-running-process` checks, then
 terminates, uninstalls and shuts down the device if it booted it. On a local
 Mac the simulator crash helper `build/metal-port/crashstack-iossim.dylib` is

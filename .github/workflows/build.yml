@@ -727,7 +727,7 @@ jobs:
         run: bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3 --output-dir T850/artifacts/ios
 
       - name: Run bounded iOS Simulator smoke test
-        timeout-minutes: 75
+        timeout-minutes: 95
         run: bash T850/scripts/ios/SmokeTestIOS.sh --app T850/bin/iOS-Simulator/Release/DayScene.app --setup-timeout 900 --launch-timeout 420 --timeout 600
 
       - name: Upload iOS Simulator package

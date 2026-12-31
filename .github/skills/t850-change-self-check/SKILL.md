@@ -52,7 +52,7 @@ Warnings do not fail the run: locally modified machine files that are not staged
 | Changed | Also required |
 |---|---|
 | `Assets/Shaders/CS_*.hlsl` | Regenerate the GL twin: `cd T850 && SPIRV_CROSS=<spirv-cross> python3 scripts/shaders/generate_gl_compute_twins.py CS_X.hlsl` (`--check` verifies). Run a scene that dispatches the kernel. New cbuffer members go at the end, padded to a 16-byte row, mirrored in the C++ struct and its `static_assert`, with `constant_count` updated (`t850-compute-kernel`). |
-| `Assets/Shaders/compute_kernels.json`, `Assets/Scenes/*.json` | Strict JSON: unknown keys are rejected at load. Load a scene that uses it (`--unattended --scene N`, bounded with `timeout -k 10`) and read the log for `[ERROR]`. |
+| `Assets/Shaders/compute_kernels.json`, `Assets/Scenes/*.json` | Strict JSON: unknown keys are rejected at load. Load a scene that uses it (`--unattended --scene N`; on macOS through `T850/scripts/macos/run-safe.sh <seconds> ./DayScene ...` from the output directory, elsewhere bounded with `timeout -k 10`) and read the log for `[ERROR]`. |
 | `Framework/src/video/<api>/` | Backend-local. Linux runs only Vulkan; D3D11, D3D12, GL and WebGPU changes need a Windows run (`t850-windows-remote-host`). |
 | `WebGPUShaderCompiler.*`, `ShaderPreprocessor.*`, `Librerias/simplecpp/`, `cmake/vcpkg-overlays/`, `cmake/dawn-package/`, `scripts/SetupDawn.ps1` | Dawn recipe files: every Windows x64/ARM64 checkout fails its build with `Dawn setup changed (<file>)` until setup runs again there (`t850-error-triage`). Say so in the commit message. |
 | Backyard 8 water | `T850/scripts/validation/backyard8_regression.py` must pass. Re-freezing its references needs reviewer sign-off. |
@@ -74,7 +74,7 @@ sentence. UI labels and tooltips are claims too.
   unless asked.
 - Never edit `T850/config.json` or retarget the asset links in `T850/bin/<platform>/<config>/`; use command-line
   flags.
-- Run DayScene with `--unattended` and an explicit `--scene N`, bounded with `timeout -k 10 <seconds>`. Do not run
+- Run DayScene with `--unattended` and an explicit `--scene N`. On macOS use `T850/scripts/macos/run-safe.sh <seconds> ./DayScene ...` (it sets the crash helper directly in the child, takes the GPU lock and applies the time limit; do not wrap it in `timeout` or `lockf`); elsewhere bound it with `timeout -k 10 <seconds>`. Do not run
   GPU work while someone measures performance; local model servers can share the GPU.
 - No `Co-authored-by: Copilot` trailer in this repository.
 - No host names, IP addresses, user names or host paths in commits, docs or pasted logs; use environment variables.

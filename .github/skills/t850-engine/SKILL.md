@@ -25,7 +25,7 @@ Repository root contains `documentation/` and `LaunchSolution.bat`. Source root 
 |---|---|
 | build, run, test, config, assets | `t850-build-run` skill |
 | external/private editor, static extensions, component inspectors, editor SDK | `t850-editor-extensions` skill |
-| native crash, assert, call stack, CDB, dump analysis | `t850-crash-debugging` skill |
+| native crash, assert, call stack, CDB, dump analysis, macOS/iOS Simulator crash helper | `t850-crash-debugging` skill |
 | voxel terrain, mutable mesh, chunks, streaming, block edits | `t850-voxel-terrain` skill |
 | screenshots, RT dumps, replay, visual baselines, image comparison | `t850-visual-regression` skill |
 | Android, Steam Deck, install, deploy, package, release | `t850-platform-deploy` skill |

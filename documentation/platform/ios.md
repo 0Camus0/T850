@@ -548,7 +548,9 @@ Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`, requiring the
 scene to load, `RT dump complete`, and no unexpected `[ERROR]`; a clean
 tracked-only bundle logs expected missing cloud sky/LUT texture fallbacks —
 4 observed — which are counted and allowed). On a local Mac a Simulator crash
-helper can be passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
+helper (`build/metal-port/crashstack-iossim.dylib`, built from
+`scripts/macos/crashstack.c` with `scripts/macos/BuildCrashStack.sh`) can be
+passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
 (`--crash-helper` / `--no-crash-helper` override). If the runner has no usable
 Metal device (log shows `MTLCreateSystemDefaultDevice returned nil`, `No Metal
 device available` or `Metal device initialization failed`), only the Metal

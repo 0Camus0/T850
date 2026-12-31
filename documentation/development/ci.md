@@ -233,7 +233,12 @@ each setup step `--setup-timeout`, default 300 s)
 terminates, uninstalls and shuts down the device if it booted it. On a local
 Mac the simulator crash helper `build/metal-port/crashstack-iossim.dylib` is
 passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present (ignored on
-the clean runner; override with `--crash-helper` / `--no-crash-helper`).
+the clean runner, which has no `build/metal-port` tree; override with
+`--crash-helper` / `--no-crash-helper`). Build both helpers from
+`T850/scripts/macos/crashstack.c` with `T850/scripts/macos/BuildCrashStack.sh`
+(from `T850/`: `./scripts/macos/BuildCrashStack.sh`), or compile the Simulator
+variant directly with
+`xcrun --sdk iphonesimulator clang -dynamiclib -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -mios-simulator-version-min=17.0 -o build/metal-port/crashstack-iossim.dylib scripts/macos/crashstack.c`.
 
 1. `--game-selftest --unattended` must print exactly 78 `PASS` lines and 0
    `FAIL` lines.

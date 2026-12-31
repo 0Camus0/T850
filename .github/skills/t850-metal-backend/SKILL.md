@@ -57,29 +57,65 @@ It writes to `bin/macOS-NativeOnly/Release`; `--shaderFlow spirv` is rejected.
 
 ## 2. Run Rules
 
-Always pass `--unattended` and an explicit `--scene` (or `--sceneFile`) with an
-own time limit, for example:
+Every DayScene/T8ditor run on macOS goes through the crash-safe wrapper
+`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`. From the output
+directory the repository-relative form is `../../../scripts/macos/run-safe.sh`.
+Always pass `--unattended` and an explicit `--scene` (or `--sceneFile`);
+environment variables go in front:
 
 ```bash
 cd T850/bin/macOS/Release
-MTL_DEBUG_LAYER=1 DYLD_INSERT_LIBRARIES="$PWD/../../../build/metal-port/crashstack-macos.dylib" \
-  timeout -k 10 120 ./DayScene --api metal --scene 1 --width 1280 --height 720 \
+# once: build the crash helper dylibs into T850/build/metal-port/
+../../../scripts/macos/BuildCrashStack.sh
+MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
+  --api metal --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
 ```
 
-- Serialise every DayScene/T8ditor GPU run on a host with
-  `lockf -k -t 1800 /private/tmp/t850-gpu.lock <command>` and keep the timeout
-  inside the lock. Do not run GPU work while someone measures performance.
+- `run-safe.sh` sets `DYLD_INSERT_LIBRARIES` directly in the child immediately
+  before it execs the program (and ignores the caller's value), because macOS
+  strips `DYLD_*` when it starts its own tools (`timeout`, `perl`, `bash`, `sh`,
+  `env`, `lockf`). Never use the old `DYLD_INSERT_LIBRARIES=... timeout -k 10
+  120 ./DayScene ...` form: the helper never loads through `timeout`. Direct
+  `DYLD_INSERT_LIBRARIES=<abs>/build/metal-port/crashstack-macos.dylib ./DayScene`
+  works only when the program is started directly with no intervening tool.
+- `run-safe.sh` takes the GPU lock itself (`lockf -k -t 1800
+  /private/tmp/t850-gpu.lock`) and applies the time limit (exit 124), so do
+  **not** wrap it in another `lockf` or `timeout`. Set `T850_LOCKED=1` only when
+  the process is already inside that GPU lock. Do not run GPU work while someone
+  measures performance.
+- It also checks the program's linked libraries first (exit 67), exports
+  `ASAN_OPTIONS`/`UBSAN_OPTIONS` with `detect_container_overflow=0` and
+  `exitcode=77` (address/UB sanitizer builds end with 77 instead of aborting),
+  and exits 99 when macOS still wrote a crash report for the program. Exit
+  codes: 64 usage, 65 missing helper (run `BuildCrashStack.sh`), 66 not a
+  program, 67 missing library, 124 time limit, 77 ASan/UBSan build ended, 99
+  crash report written (stop and tell the lead). A crash prints
+  `[CRASH] call stack:` and exits 128+signal (for example 134 for SIGABRT).
+- Crash helper: source `T850/scripts/macos/crashstack.c`; build both variant
+  dylibs into ignored `T850/build/metal-port/` with
+  `T850/scripts/macos/BuildCrashStack.sh` (works from any directory), or from
+  `T850/` with:
+  ```bash
+  mkdir -p build/metal-port
+  clang -dynamiclib -mmacosx-version-min=14.0 \
+    -o build/metal-port/crashstack-macos.dylib scripts/macos/crashstack.c
+  xcrun --sdk iphonesimulator clang -dynamiclib \
+    -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
+    -mios-simulator-version-min=17.0 \
+    -o build/metal-port/crashstack-iossim.dylib scripts/macos/crashstack.c
+  ```
+  `run-safe.sh` loads `T850/build/metal-port/crashstack-macos.dylib` for every
+  macOS run (exit 65 if missing; the message names `BuildCrashStack.sh`). The
+  Simulator dylib is loaded with
+  `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=<abs>/T850/build/metal-port/crashstack-iossim.dylib`
+  when launching through `xcrun simctl` (`scripts/ios/SmokeTestIOS.sh`
+  auto-detects it). See `t850-crash-debugging`.
 - `MTL_DEBUG_LAYER=1` enables Metal API validation; read its output before
   trusting a silent exit. Zero `[ERROR]` lines and an exit code of 0 are both
   required.
-- Crash helper: `DYLD_INSERT_LIBRARIES=<source-root>/build/metal-port/crashstack-macos.dylib`
-  prints a call stack and exits with 128+signal, without a macOS crash dialog
-  (`SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=<abs>/build/metal-port/crashstack-iossim.dylib`
-  for the Simulator). Missing helper: build `crashstack.c` as a dylib with the
-  macOS SDK, or see `t850-crash-debugging`.
-- Run T8ditor the same way (`--api metal --sceneFile Scenes/DayScene.t8scene
-  --dump-frame 30 --unattended`).
+- Run T8ditor the same way (`../../../scripts/macos/run-safe.sh 120 ./T8ditor
+  --api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30 --unattended`).
 - Remove generated `dumps_*`, `logs/`, `Shaders/.t8shadercache` from the
   source tree after runs unless they are evidence being kept.
 

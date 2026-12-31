@@ -11,6 +11,9 @@
 # down a simulator it booted. Every simctl call has a time limit and logs its
 # duration, because a CI machine can need many minutes for a first boot. The
 # self-test launch is repeated once only if the app printed no test line at all.
+# The Simulator crash helper (build/metal-port/crashstack-iossim.dylib) is built
+# by scripts/macos/BuildCrashStack.sh from scripts/macos/crashstack.c and is
+# auto-detected when present.
 #
 # Usage: SmokeTestIOS.sh [--app DayScene.app] [--timeout 120]
 #                        [--launch-timeout 90] [--setup-timeout 300]

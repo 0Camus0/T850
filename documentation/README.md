@@ -24,7 +24,7 @@ This tree documents the current T850 rendering/game engine, runtime hosts, edito
 | find a subsystem owner | [Dependency map](dependency-map.md) |
 | local-agent workflow | [T850 engine router](../.github/skills/t850-engine/SKILL.md) |
 | build/run/test skill | [T850 build/run skill](../.github/skills/t850-build-run/SKILL.md) |
-| native crash/CDB skill | [T850 crash-debugging skill](../.github/skills/t850-crash-debugging/SKILL.md) |
+| native crash/CDB and macOS/iOS crash-helper skill | [T850 crash-debugging skill](../.github/skills/t850-crash-debugging/SKILL.md) |
 | voxel terrain/streaming skill | [T850 voxel-terrain skill](../.github/skills/t850-voxel-terrain/SKILL.md) |
 | image dump/compare skill | [T850 visual regression skill](../.github/skills/t850-visual-regression/SKILL.md) |
 | platform deploy/package skill | [T850 platform deploy skill](../.github/skills/t850-platform-deploy/SKILL.md) |

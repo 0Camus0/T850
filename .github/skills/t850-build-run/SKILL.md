@@ -215,7 +215,7 @@ Order: defaults, JSON root fields, nested JSON fields, CLI, validation. The laun
 | missing DLL | run from output dir and inspect post-build copies |
 | missing asset | cloud status/dependency list; use resource-relative path |
 | device lost/black frame | log + visual capture; do not accept image |
-| native exception, assert dialog, unexplained exit | use `t850-crash-debugging`; capture CDB stack before editing |
+| native exception, assert dialog, unexplained exit | use `t850-crash-debugging`; capture CDB (Windows) or macOS/Simulator crash-helper stack before editing |
 | config seems ignored | was `--config` supplied? check CLI override and `[config]` warnings |
 
 ## 7. Finish

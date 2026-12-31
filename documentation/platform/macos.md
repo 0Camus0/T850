@@ -291,65 +291,88 @@ an explicit `--sceneFile` or hosted scene document
 (`SceneTemplate::InitVars` errors when the path is empty and `CreateAssets`
 returns early). Use real content for gates:
 
+Every DayScene/T8ditor run on macOS goes through the crash-safe wrapper
+`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`; from the output
+directory the repository-relative form is `../../../scripts/macos/run-safe.sh`.
+It sets `DYLD_INSERT_LIBRARIES` directly in the child immediately before exec
+(macOS strips `DYLD_*` when it starts its own tools `timeout`, `perl`, `bash`,
+`sh`, `env` or `lockf`, so `DYLD_INSERT_LIBRARIES=... timeout ... ./DayScene`
+never loads the helper), uses `T850/build/metal-port/crashstack-macos.dylib`
+(built from `T850/scripts/macos/crashstack.c` by
+`T850/scripts/macos/BuildCrashStack.sh`), checks the program's linked libraries
+first (exit 67), exports `ASAN_OPTIONS`/`UBSAN_OPTIONS`
+(`detect_container_overflow=0`, `exitcode=77`), takes the GPU lock
+`/private/tmp/t850-gpu.lock` (`lockf -k -t 1800`) unless `T850_LOCKED=1`, and
+applies the time limit. Do not wrap it in another `lockf` or `timeout`; set
+`T850_LOCKED=1` only when already inside that lock. Exit codes: 64 usage,
+65 missing helper (run `BuildCrashStack.sh`), 66 not a program, 67 missing
+library, 124 time limit, 77 ASan/UBSan build ended, 99 macOS wrote a crash
+report (stop and report). A crash prints `[CRASH] call stack:` and exits
+128+signal.
+
 ```bash
 cd bin/macOS/Release
 
+# Build both crash-helper dylibs once into T850/build/metal-port/
+../../../scripts/macos/BuildCrashStack.sh
+
 # Scene 0 (Sandbox, DamagedHelmet) — bounded manual smoke (Metal)
-./DayScene --api metal --scene 0 --width 640 --height 360 --unattended --logLevel info
+../../../scripts/macos/run-safe.sh 60 ./DayScene --api metal --scene 0 --width 640 --height 360 --unattended --logLevel info
 
 # Scene 1 (DayScene, Sponza) deterministic frame dump -> dumps_metal_f120_*/
-./DayScene --api metal --scene 1 --width 1280 --height 720 \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
 
 # Scene 2 (Quake3Mock) with the real Quake level — bare `--scene 2` loads the
 # demo helmet instead. File: T850/Assets/Scenes/Q3/q3dm6_mod_3.t8scene.
-./DayScene --api metal --scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene \
   --width 1280 --height 720 --dump-frame 120 \
   --regressionFixedDt 0.0166666667 --unattended --logLevel info
 
 # Scene 3 (RagdollEditor) — bare `--scene 3` loads the demo helmet (default
 # model); use a --sceneFile for authored content.
-./DayScene --api metal --scene 3 --width 640 --height 360 --unattended \
+../../../scripts/macos/run-safe.sh 60 ./DayScene --api metal --scene 3 --width 640 --height 360 --unattended \
   --logLevel info
 
 # Scene 4 (SceneTemplate) with real content — bare `--scene 4` is blank
 # without a scene file. File: T850/Assets/Scenes/HeightmapExample.t8scene.
-./DayScene --api metal --scene 4 --sceneFile Scenes/HeightmapExample.t8scene \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --scene 4 --sceneFile Scenes/HeightmapExample.t8scene \
   --width 1280 --height 720 --dump-frame 120 \
   --regressionFixedDt 0.0166666667 --unattended --logLevel info
 
 # Same scene with strict native MSL (--shaderFlow metal) or strict translation (spirv)
-./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
-./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
 
 # Gameplay/terrain/navigation self-tests (expected: 78 PASS, exit 0)
-./DayScene --game-selftest
+../../../scripts/macos/run-safe.sh 120 ./DayScene --game-selftest
 
 # Compute self-test (SSBO arithmetic, storage images, 3D storage textures)
-./DayScene --compute-selftest --api metal --unattended
+../../../scripts/macos/run-safe.sh 120 ./DayScene --compute-selftest --api metal --unattended
 
-# Backyard water self-test (scene 7, 13 gates)
-./DayScene --scene 7 --backyard-selftest --api metal --unattended --logLevel info
+# Backyard water self-test (scene 7, 13 gates; allow at least 600 s)
+../../../scripts/macos/run-safe.sh 600 ./DayScene --scene 7 --backyard-selftest --api metal --unattended --logLevel info
 
 # Scene 8 (PBF particle fluid) capture
-./DayScene --unattended --api metal --scene 8 --backyard-no-hud --backyard-start water \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --unattended --api metal --scene 8 --backyard-no-hud --backyard-start water \
   --width 960 --height 540 --regressionFixedDt 0.0166667 --postProcessMode compute \
   --dump-frame 90 --logLevel info
 
-# Scene 8 regression (9 captures + 2 water-level checks vs D3D12 references)
+# Scene 8 regression (9 captures + 2 water-level checks vs D3D12 references;
+# the script starts DayScene itself)
 python3 scripts/validation/backyard8_regression.py --api metal \
   --day-scene bin/macOS/Release/DayScene
 
 # DayScene benchmark, 600 measured frames at 1280x720
-./DayScene --api metal --scene 1 --benchmark --benchmarkFrames 600 \
+../../../scripts/macos/run-safe.sh 180 ./DayScene --api metal --scene 1 --benchmark --benchmarkFrames 600 \
   --benchmarkOutput benchmark_macos.json --width 1280 --height 720 \
   --unattended --logLevel info
 
 # Vulkan/MoltenVK fallback
 export VK_DRIVER_FILES="$HOME/.local/opt/MoltenVK/MoltenVK/dynamic/dylib/macOS/MoltenVK_icd.json"
-./DayScene --api vulkan --scene 1 --width 1280 --height 720 \
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api vulkan --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
 ```
 
@@ -368,6 +391,7 @@ macOS-specific environment variables and switches:
 | `--shaderFlow auto` / `metal` / `spirv` | Metal shader source flow: native `.metal` first with translator fallback (default), strict native MSL, or strict HLSL→SPIR-V→MSL translation. T8ditor accepts the same flag. |
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
+| `T850_LOCKED=1` | Set when already inside `/private/tmp/t850-gpu.lock`; `run-safe.sh` then does not take the GPU lock again. |
 | `T850_METAL_FRAMES=1\|2\|3` | Number of frames in flight (default 2), for measurements. |
 | `T850_METAL_LOG_RINGS=1` | Log the largest use of the constant and argument rings every 30 frames (level `info`). |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
@@ -482,7 +506,7 @@ measurements, skip semantics and release validation.
 | `cmake: command not found` | `~/.local/bin` missing from `PATH`; run `SetupMacToolchain.sh`. |
 | `xcrun: error: invalid active developer path` or Xcode license message | License not agreed / no Command Line Tools: `sudo xcodebuild -license accept`. |
 | Scene 8 PBF solver fails / black water on `--api vulkan` | Known MoltenVK argument-buffer MSL naming collision; use `--api metal` (default). |
-| `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with a timeout or combine with `--profileGpu`. |
+| `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with `run-safe.sh <seconds>` or combine with `--profileGpu`. |
 
 ## Known limitations
 

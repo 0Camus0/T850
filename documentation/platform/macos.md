@@ -59,8 +59,9 @@ Key conventions:
   default (each frame slot owns a 16 MiB constant ring and a 4 MiB argument
   ring; `T850_METAL_FRAMES=1|2|3` overrides the count at startup).
 - Asynchronous compute readback tickets are delivered when their frame slot is
-  reused, never earlier and never by waiting (see
-  [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work)).
+  reused, never earlier and never by waiting (Vulkan/MoltenVK follows the same
+  strict slot-waited rule and never accepts on a fence-status poll); see
+  [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work).
 
 Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 

@@ -508,7 +508,8 @@ waterline row and the body's centre row. Bodies come in as an inline `(x, y, z, 
 (radius 0 for a disabled body); the result is one `float4` per body (mean level offset, current x,
 current z, sample count), so every ball is answered by one dispatch and one readback. Feeds the
 buoyancy water line (level) and the drag reference (current) in §8.1; the host reads it back
-asynchronously one to three frames later.
+asynchronously when its frame slot is waited for again (FramesInFlight() frames later on a
+frame-bound backend).
 
 ### 6.4 Pressure solve maths
 
@@ -652,8 +653,9 @@ submerged = clamp((level - (y - radius)) / (2*radius), 0, 1)
 `CS_FluidBodyLevel.hlsl` produces that mean on the GPU for every body at once: it averages
 `m_surfaceOutput` over an annulus whose inner radius (1.05 r) clears the body's own meniscus and
 whose outer radius (2 r + h) stays inside the next body, skipping columns whose waterline cell is
-a wall or another body. The result comes back through the asynchronous readback (W-04 step 5) one
-to three frames late with one query in flight; each body keeps its last answer, and an answer is
+a wall or another body. The result comes back through the asynchronous readback (W-04 step 5) when
+its frame slot is waited for again (FramesInFlight() frames later) with one query in flight; each body
+keeps its last answer, and an answer is
 dropped if bodies were spawned or cleared since it was requested. On WebGPU the answer arrives
 when the map completes: a few frames in Chrome, about 100 ms in Firefox. A backend without an async path
 pays one small stall per frame instead of losing the coupling. The surface texture stores a delta
@@ -753,6 +755,12 @@ substep for that frame had been sized from the calm surface before it (CFL 1.583
 recent peak for about half a second also lowered the drop's own peak velocity from 4.94 to
 1.61 m/s, because smaller substeps change the solution, not just the number. The 1.5 margin
 covers the largest one-frame growth gate 13 measured (1.08 → 1.61 m/s at t = 3.56 s).
+
+`QueryMaxVelocity` follows the strict slot-waited rule on Vulkan like Metal: it accepts the answer
+only when its frame slot is waited for again (never on an earlier fence poll and never by
+waiting), even if that slot is the current frame's. If the answer has not arrived after
+`FramesInFlight() + 2` frames (120 on WebGPU, whose map does not wait for frames), the solver logs
+a warning and switches to the blocking read for the rest of the run.
 
 The request is `ceil(frameDt / subDt)` clamped to 12, and the substep is `frameDt / request`.
 `maxSubstepsPerFrame` (4) then limits how many of those are **simulated**: the budget decides how

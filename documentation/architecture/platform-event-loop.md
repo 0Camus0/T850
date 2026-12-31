@@ -295,7 +295,7 @@ flowchart TD
   RuntimeGui --> Present["Present/Swap"]
 ```
 
-Every frame that records scene or ImGui commands must call `CompleteFrame()`. The runtime no longer leaves the first rendered frame open across the next logical update; this keeps command-buffer/fence and ImGui frame-resource rotation aligned on explicit APIs.
+Every frame that records scene or ImGui commands must call `CompleteFrame()`. The runtime no longer leaves the first rendered frame open across the next logical update; this keeps command-buffer/fence and ImGui frame-resource rotation aligned on explicit APIs. The opt-in Vulkan GPU timestamp profiler ends its frame in `CompleteFrame`, immediately before `vkEndCommandBuffer` in both the present and `SubmitNoPresent` branches (after the pre-present overlay callback), not in `ClearWithColor`; overlay GPU work is therefore inside `gpu.frame`, and scenes without `ClearWithColor` complete `--profileGpu`.
 
 #### Scene reload lifetime
 

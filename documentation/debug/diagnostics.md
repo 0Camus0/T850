@@ -167,6 +167,10 @@ do not sum parent and child scopes or interpret a wait as active CPU execution.
 Opt-in GPU timestamp builds provide separate whole-frame and render-graph-pass
 queries for D3D12, Vulkan, and WebGPU; see the
 [GPU performance profiling workflow](../rendering/gpu-performance-profiling-workflow.md).
+Vulkan ends each GPU timestamp frame in `CompleteFrame`, immediately before
+`vkEndCommandBuffer` in both branches and after the pre-present overlay callback;
+`ClearWithColor` does not end it, so overlay GPU work is inside `gpu.frame` and
+scenes without `ClearWithColor` finish `--profileGpu`.
 Cumulative draw/triangle totals are 64-bit; normalize them by the sample count
 before comparing workloads.
 

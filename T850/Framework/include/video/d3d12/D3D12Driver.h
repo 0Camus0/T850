@@ -54,6 +54,7 @@ namespace t850 {
 
     D3D12Driver() { m_currentAPI = GraphicsApi::D3D12; }
     const char* ApiTag() const override { return "d3d12"; }
+    uint32_t FramesInFlight() const override { return kBackBufferCount; }
     bool SupportsComputeShaders() const override { return true; }
     bool SupportsComputeTextures() const override { return true; }
     bool SupportsComputeTextures3D() const override { return true; }

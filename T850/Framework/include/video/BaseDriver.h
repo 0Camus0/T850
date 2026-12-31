@@ -528,6 +528,11 @@ namespace t850 {
     // True when a requested readback completes only at a frame boundary, so a run without frames
     // never sees it; false when it only waits for the GPU (WebGPU maps whenever the copy is done).
     virtual bool ComputeReadbackWaitsForFrames() const { return true; }
+    // Number of frames that may be queued before a frame slot is reused. A frame-bound readback
+    // can legitimately arrive this many frames later; callers add a margin before giving up on
+    // the asynchronous path. Backends without queued frames or without the asynchronous path
+    // report 1.
+    virtual uint32_t FramesInFlight() const { return 1; }
 
     // Resize the swapchain, back-buffer RTVs, and depth buffer to the new
     // pixel dimensions. Returns true on success. Implementations must flush

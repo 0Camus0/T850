@@ -266,6 +266,7 @@ public:
 
   // ── Capabilities ──
   const char* ApiTag() const override { return "metal"; }
+  uint32_t FramesInFlight() const override;
   int SurfaceColorFormat() const override { return BaseRT::BGRA8; }
   bool SupportsComputeShaders() const override { return true; }
   bool SupportsComputeTextures() const override { return true; }

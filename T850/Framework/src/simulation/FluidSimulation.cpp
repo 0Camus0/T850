@@ -1265,8 +1265,9 @@ void FluidSimulation::QueryBodyWaterLevel(BaseDriver* driver) {
   Texture* surface = m_surfaceOutput;
   if (!surface) return;
 
-  // Consume the answer in flight first; its copy retires one to three frames after it was
-  // queued. Each body keeps its last answer until the next one arrives.
+  // Consume the answer in flight first; on a frame-bound backend its copy is delivered only when
+  // its frame slot is waited for again (FramesInFlight() frames later). Each body keeps its last
+  // answer until the next one arrives.
   if (m_bodyLevelTicket > 0) {
     std::vector<float> results(static_cast<size_t>(m_bodyLevelCount) * 4u, 0.0f);
     if (!driver->ConsumeComputeReadback(m_bodyLevelTicket, results.data(),
@@ -1364,13 +1365,17 @@ void FluidSimulation::QueryMaxVelocity(BaseDriver* driver) {
     if (!driver->ConsumeComputeReadback(m_maxVelocityTicket, words.data(), kMaxVelocityBytes)) {
       ++m_maxVelocityWaitFrames;
       // A headless or fixed-step run never completes a frame, so the per-frame async slot can never
-      // deliver. Switch to the synchronous read once instead of erroring every frame. A backend that
-      // completes without frames just takes longer (Firefox maps ~100 ms late), so it gets more time.
-      const uint32_t patience = driver->ComputeReadbackWaitsForFrames() ? 3u : 120u;
+      // deliver. Switch to the synchronous read once instead of erroring every frame. A frame-bound
+      // backend delivers only when its frame slot is waited for again, FramesInFlight() frames
+      // later, never on an earlier fence poll; allow two more frames of margin. A backend that
+      // completes without frames just takes longer (Firefox maps ~100 ms late), so it gets more
+      // time.
+      const uint32_t patience = driver->ComputeReadbackWaitsForFrames()
+          ? driver->FramesInFlight() + 2u : 120u;
       if (m_maxVelocityWaitFrames >= patience && !m_maxVelocityAsyncDisabled) {
         m_maxVelocityAsyncDisabled = true;
-        T8_LOG_DEBUG("[Fluid] Max-velocity readback has not completed in %u frames on %s; using the "
-                     "synchronous path", m_maxVelocityWaitFrames, driver->ApiTag());
+        T8_LOG_INFO("[Fluid] WARNING: Max-velocity readback has not completed in %u frames on %s; "
+                    "using the synchronous path", m_maxVelocityWaitFrames, driver->ApiTag());
       }
       if (!m_maxVelocityAsyncDisabled) return;
       m_maxVelocityTicket = -1;
@@ -1574,8 +1579,8 @@ void FluidSimulation::AdvanceOneSphere(FluidSphere& s, float dt) {
 
   // W-06: buoyancy follows the simulated surface under the body, not the authored plane, so
   // the body rides waves and rises in the trough they leave. The level arrives from the
-  // asynchronous ring query two or three frames late; until the first result the authored
-  // plane stands in.
+  // asynchronous query FramesInFlight() frames later (when its frame slot is waited for again);
+  // until the first result the authored plane stands in.
   const float waterLevel = s.hasSimulatedLevel ? s.simulatedLevel : m_settings.waterPlaneY;
 
   // Spherical-cap volume fraction: f = h^2(3r-h)/(4r^3)
@@ -1591,7 +1596,7 @@ void FluidSimulation::AdvanceOneSphere(FluidSphere& s, float dt) {
 
   // W-06 step 3: drag acts on the velocity RELATIVE to the surrounding water, so a current
   // carries the body instead of the water acting as an absolute brake. The current is the
-  // annulus mean from the same query as the level, so it lags by the same two or three frames.
+  // annulus mean from the same query as the level, so it lags by the same FramesInFlight() frames.
   const float relVx = s.vx - s.flowX;
   const float relVz = s.vz - s.flowZ;
   const float speed = std::sqrt(relVx * relVx + s.vy * s.vy + relVz * relVz);
@@ -1913,9 +1918,10 @@ bool FluidSimulation::Step(BaseDriver* driver) {
   // doing) into real time on calm water while still subdividing a splash.
   float subDtTarget = m_settings.maxSubstepDt > 0.0f ? m_settings.maxSubstepDt : frameDt;
   if (m_settings.adaptiveSubsteps) {
-    // Lagged by one to three frames through the asynchronous readback, so add margin, and take the
-    // body's own speed because a splash starts at the body before the field shows it. The floor keeps
-    // a settling pool from asking for an absurd step every frame.
+    // Lagged by FramesInFlight() frames through the asynchronous readback (delivered when its
+    // frame slot is waited for again), so add margin, and take the body's own speed because a
+    // splash starts at the body before the field shows it. The floor keeps a settling pool from
+    // asking for an absurd step every frame.
     m_velocityEnvelope = (std::max)(m_measuredVelocitySum,
                                     m_velocityEnvelope * std::exp(-frameDt / 0.5f));
     // 1.5, not 1.25: gate 13 caught the field growing 1.5x inside a single 1/30 s frame of the
@@ -2096,7 +2102,8 @@ bool FluidSimulation::StepInternal(BaseDriver* driver, bool writeSurface) {
 
   if (!writeSurface) return true;
   // W-06: ask for the water level around the body now that this frame's surface exists. The
-  // answer is consumed by the next query, so buoyancy lags the surface by one to three frames.
+  // answer is consumed after its frame slot is waited for again, so buoyancy lags the surface by
+  // up to FramesInFlight() frames.
   QueryBodyWaterLevel(driver);
   // Derive the renderable 2D surface from the volume. The surface pass samples
   // the previous surface and writes a separate target (ping-pong): a resource

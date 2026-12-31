@@ -4231,6 +4231,10 @@ bool MetalDriver::ReadRTColorFloat(int rtID, int attachment, float outRGBA[4]) {
   return ok;
 }
 
+uint32_t MetalDriver::FramesInFlight() const {
+  return (m_impl && m_impl->framesInFlight) ? m_impl->framesInFlight : 1u;
+}
+
 } // namespace t850
 
 #endif // OS_MAC

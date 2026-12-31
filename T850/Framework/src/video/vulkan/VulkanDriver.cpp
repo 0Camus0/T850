@@ -1502,6 +1502,7 @@ namespace t850 {
       T8_PROFILE_CPU_SCOPE(t850::g_profiler, "VK_FenceWait");
       T8_TELEMETRY_SCOPE("gpu.gpu_wait");
       WaitForFence(m_currentFrame);
+      // Strict readback delivery: only this slot's fence wait advances its generation.
       ++m_frameSlotWaits[m_currentFrame];
     #if T850_ENABLE_GPU_PROFILING
       m_gpuCompletedSubmissionSerial = (std::max)(
@@ -1539,6 +1540,9 @@ namespace t850 {
         // After recreation, fences are re-signaled by WaitForGPU inside ResizeSwapchain.
         // Reset the fence for the current frame before re-acquiring.
         WaitForFence(m_currentFrame);
+        // ResizeSwapchain reset m_currentFrame to 0; this wait reuses that slot, so advance its
+        // readback generation the same way the wait above does.
+        ++m_frameSlotWaits[m_currentFrame];
         vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
         // Re-acquire after recreation
         res = vkAcquireNextImageKHR(m_device, m_swapChain, UINT64_MAX,
@@ -1827,9 +1831,6 @@ namespace t850 {
     }
 
     VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
-  #if T850_ENABLE_GPU_PROFILING
-    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
-  #endif
     std::vector<VkClearAttachment> attachments;
     VkClearRect clearRect = {};
     clearRect.rect.offset = { 0, 0 };
@@ -2117,6 +2118,9 @@ namespace t850 {
         m_activeRenderPass = VK_NULL_HANDLE;
       }
 
+    #if T850_ENABLE_GPU_PROFILING
+      if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+    #endif
       VkResult endRes = vkEndCommandBuffer(cmd);
       if (endRes != VK_SUCCESS) {
         T8_LOG_ERROR("[Vulkan] vkEndCommandBuffer failed res=%d", endRes);
@@ -2194,6 +2198,9 @@ namespace t850 {
                           VK_IMAGE_ASPECT_COLOR_BIT);
 
     // End command buffer
+  #if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+  #endif
     VkResult endRes = vkEndCommandBuffer(cmd);
     if (endRes != VK_SUCCESS) {
       T8_LOG_ERROR("[Vulkan] vkEndCommandBuffer failed res=%d", endRes);

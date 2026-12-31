@@ -60,7 +60,7 @@ ownership:
 | Area | Source changes |
 |---|---|
 | Profiling core | `GpuTimestampProfiler.h/.cpp` adds bounded completion batches, region pairs, backend adapters, validation, and JSON output. |
-| Driver integration | D3D12 uses fence-qualified readback; Vulkan uses submission serials, query availability, timestamp periods, and valid-bit masking; Dawn uses `TimestampQuery`, resolve/staging buffers, submitted-work completion, asynchronous mapping, and event processing. |
+| Driver integration | D3D12 uses fence-qualified readback; Vulkan uses submission serials, query availability, timestamp periods, valid-bit masking, and closes the frame in `CompleteFrame` right before `vkEndCommandBuffer` (both branches, after overlays); Dawn uses `TimestampQuery`, resolve/staging buffers, submitted-work completion, asynchronous mapping, and event processing. |
 | Render graph | `RenderGraph::Execute` brackets every executed logical pass while preserving one whole-frame interval. |
 | Benchmark control | DayScene adds held deterministic simulation, `SubmitNoPresent`, exact frame limits, final `WaitForGPU`, and browser result publication. |
 | Runtime configuration | `--profileGpu*`, `--benchmarkHoldFrame`, `--benchmarkNoPresent`, and `--shaderFlow legacyHLSL` are parsed and validated for supported targets. |

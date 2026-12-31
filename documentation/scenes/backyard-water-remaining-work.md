@@ -602,6 +602,11 @@ bool ConsumeComputeReadback(int ticket, void* out, size_t bytes);  // false unti
 Both default to `-1` / `false` in `BaseDriver`, so a backend without the pair keeps compiling and
 the caller falls back to the synchronous `ReadComputeBuffer`. D3D12 keeps a READBACK-heap resource
 per frame slot plus the frame's list; Vulkan uses a host-visible VMA staging buffer per frame slot.
+Frame-bound callers wait `FramesInFlight() + 2` frames (120 on WebGPU, whose map does not wait for
+frames) before switching to the blocking read, and log a warning when they do. Vulkan follows the
+strict slot-waited rule like Metal: it accepts a finished copy only once its frame slot has been
+waited for again, never on an earlier fence-status poll and never by waiting, including while that
+slot is the current frame's.
 **The pitfall is frame identity:** offscreen compute frames do not rotate the back buffer, so
 `m_currentBackBuffer` is pinned and `m_frameFencesValues[slot]` is overwritten every frame — the
 slot index can never say "this copy has been submitted". D3D12 therefore tracks `m_frameSerial`
@@ -712,8 +717,9 @@ outer 2 r + h (inside the next body) — and `AdvanceOneSphere` floats on
 * The surface texture stores a **delta** from the authored plane (`height = elevation −
   WaterPlaneY`), so the absolute level is the plane plus the sampled average. Without the add the
   ball sank to the floor.
-* The value arrives one to three frames late through W-04 step 5 and is held between arrivals; if
-  a backend has no async path the query pays one 40-byte stall rather than losing the feature.
+* The value arrives when its frame slot is reused through W-04 step 5 (up to the backend's frames
+  in flight) and is held between arrivals; if a backend has no async path the query pays one
+  40-byte stall rather than losing the feature.
 
 Measured: with the ball floating it settles oscillating around `y` = −0.05 … −0.08 m and
 `submerged` 0.54–0.63 (gate 6 still reports 0.60), so it now rides the surface instead of sitting
@@ -2359,7 +2365,13 @@ The long run exposed two backend bugs, both fixed in the same change:
   minutes (the Deck ball sat at −0.117 m with vy exactly 0; the tablet ball bobbed on rare jumps).
   The slot now counts its waits; a later wait proves the copy finished. The Deck reproduced
   "readback still pending after 60 frames" in 2 of 2 runs before and 0 of 3 after. That message is
-  now logged whenever a body-level answer stalls.
+  now logged whenever a body-level answer stalls. The max-velocity path still refused a waited copy
+  while its slot was the current frame's, so a GPU-bound Vulkan device missed the answer when the
+  slot was reused and fell back to the blocking read for good; `ConsumeComputeReadback` now accepts
+  it and `QueryMaxVelocity` waits `FramesInFlight() + 2` frames before logging the fallback
+  warning (2026-12-30). Vulkan delivery is now strictly slot-waited like Metal (no fence-status
+  poll): for a seeded scene 7 schedule the answer arrives `FramesInFlight()` frames later and
+  repeated runs are identical.
 
 ---
 

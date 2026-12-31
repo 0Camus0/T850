@@ -637,13 +637,14 @@ bool VulkanDriver::ConsumeComputeReadback(int ticket, void* destination, size_t 
   for (uint32_t index = 0; index < kReadbackSlotsPerFrame; ++index) {
     PendingReadback& slot = m_pendingReadbacks[frame][index];
     if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount || !slot.mapped) continue;
-    if (m_frameStarted && frame == m_currentFrame) return false;
-    // On a GPU-bound device the fence is signaled only briefly before BeginFrame resets it
-    // for the next frame in this slot, so polling it alone could miss every completion.
+    // Strict delivery rule, the same as Metal: deliver only when this frame slot has been waited
+    // for again (BeginFrame advances m_frameSlotWaits after the fence wait), never earlier on a
+    // fence-status poll and never by waiting here. Polling the fence made arrival depend on GPU
+    // speed and changed seeded scene 7 pictures between identical runs.
     const bool slotWaitedSince = m_frameSlotWaits[frame] > slot.slotWaitsAtRequest;
-    if (!slotWaitedSince &&
-        (!m_inFlightFences[frame] || vkGetFenceStatus(m_device, m_inFlightFences[frame]) != VK_SUCCESS))
-      return false;
+    if (!slotWaitedSince) return false;
+    // A waited slot is accepted even while it is the current frame's slot: BeginFrame already
+    // waited for this slot's previous submission before resetting its fence.
     std::memcpy(destination, slot.mapped, byteCount);
     slot.pending = false;
     return true;

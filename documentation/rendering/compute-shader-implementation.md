@@ -199,18 +199,30 @@ never recycled, because it must present.
   behind the copy has retired, then fills the caller's buffer once and
   invalidates the ticket. D3D12 uses one READBACK-heap resource per frame slot and
   Vulkan one host-visible VMA staging buffer per frame slot. Two rules: hold the
-  last value between arrivals (the first answer is two or three frames in), and
-  never derive frame identity from the back-buffer index — offscreen compute
-  frames pin it and overwrite the per-slot fence values, so D3D12 tracks a
-  monotonic frame serial and stamps the fence value at submit time. `Consume`
+  last value between arrivals (a frame-bound first answer arrives when its frame
+  slot is waited for again), and never derive frame identity from the back-buffer
+  index — offscreen
+  compute frames pin it and overwrite the per-slot fence values, so D3D12 tracks
+  a monotonic frame serial and stamps the fence value at submit time. `Consume`
   matches the ticket, and a slot is reused by the next request recorded in its
   frame, so keep one request in flight per buffer. D3D12 transitions the source
   to `COPY_SOURCE` before the copy (the debug layer rejects a copy from
-  `UNORDERED_ACCESS`). Vulkan counts the waits on each frame slot and treats a copy
-  as retired once that slot has been waited on again: on a GPU-bound device the
-  fence is signaled only briefly before `BeginFrame` resets it, so polling the fence
-  alone missed the completion indefinitely (the Steam Deck and the Mali tablet left
-  every floating ball on a stale water level for minutes).
+  `UNORDERED_ACCESS`). Vulkan follows the same strict slot-waited rule as Metal: it
+  counts the waits on each frame slot and delivers a copy only once that slot has
+  been waited on again (`BeginFrame` advances `m_frameSlotWaits[slot]`, including
+  the swapchain-recreation wait there). `Consume` never accepts on an earlier
+  fence-status poll and never waits, so for a fixed readback schedule the answer
+  arrives the same number of frames later regardless of GPU speed; an earlier poll
+  made seeded scene 7 pictures vary between runs. A waited slot is accepted even
+  while it is the current frame's, because `BeginFrame` already waited for the
+  slot's previous submission before resetting its fence. A poll-only check had
+  also missed completions indefinitely on GPU-bound devices (the Steam Deck and
+  the Mali tablet left every floating ball on a stale water level for minutes).
+  `BaseDriver::FramesInFlight()` reports the backend's queued-frame count (Vulkan
+  and D3D12 `kBackBufferCount`, the Metal runtime count, the WebGPU context's 3
+  native / 6 browser bound, 1 for immediate backends); frame-bound callers such
+  as `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
+  patience and log a visible warning when they switch to the blocking read.
 - **WebGPU readback has no frame slots.** Each request copies into its own
   `CopyDst | MapRead` staging buffer and starts `MapAsync`; `Consume` polls the future
   with a zero timeout and destroys the staging buffer once it has copied the data out.
@@ -218,8 +230,9 @@ never recycled, because it must present.
   ticket. The map completes whenever the GPU is done, frame or not, so
   `BaseDriver::ComputeReadbackWaitsForFrames()` returns `false` here, and callers
   wait longer before falling back to the synchronous path:
-  `FluidSimulation::QueryMaxVelocity` waits 120 frames instead of 3. Chrome and Edge
-  answer within a few frames; Firefox (159) answers about 100 ms late.
+  `FluidSimulation::QueryMaxVelocity` waits 120 frames instead of
+  `FramesInFlight() + 2`. Chrome and Edge answer within a few frames; Firefox (159)
+  answers about 100 ms late.
 - **Driver-side bind caching (W-15 P4/P5).** Vulkan caches each fully written
   compute descriptor set for the frame, keyed by the set layout, every bound
   resource identity and the constant bytes, and clears it with the descriptor pool.
@@ -227,7 +240,8 @@ never recycled, because it must present.
   see those bytes. D3D12 skips `SetDescriptorHeaps`, the root signature and the PSO
   when they match the last ones bound. Code that binds any of these directly on the
   command list (the ImGui backend, a mid-frame command-list reset) must call
-  `D3D12Driver::InvalidatePipelineStateCache()` afterwards.- **WebGPU bind-group caches.** Firefox frees a bind group only when JavaScript
+  `D3D12Driver::InvalidatePipelineStateCache()` afterwards.
+- **WebGPU bind-group caches.** Firefox frees a bind group only when JavaScript
   garbage-collects it. Creating about 550 a frame (470 compute and 80 render) caused
   `GPUOutOfMemoryError` after 60-70 Backyard balls: around 60,000 render or 125,000
   compute groups created in quick succession. Chrome and Edge were unaffected.

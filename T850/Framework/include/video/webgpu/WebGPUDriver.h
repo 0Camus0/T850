@@ -14,6 +14,13 @@ public:
   WebGPUDriver();
   ~WebGPUDriver() override;
   const char* ApiTag() const override { return "webgpu"; }
+  uint32_t FramesInFlight() const override {
+#ifdef __EMSCRIPTEN__
+    return 6;
+#else
+    return 3;
+#endif
+  }
   const char* ProviderTag() const override { return "Dawn"; }
   const char* UnderlyingBackendTag() const override {
 #ifdef __EMSCRIPTEN__

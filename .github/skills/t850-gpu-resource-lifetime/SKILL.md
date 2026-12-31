@@ -51,6 +51,8 @@ EndFrame / profiler resolution
 CompleteFrame(Present or SubmitNoPresent)
 ```
 
+On Vulkan the opt-in GPU timestamp profiler calls `EndFrame()` immediately before `vkEndCommandBuffer` inside `CompleteFrame`, in both the present and `SubmitNoPresent` branches and after the pre-present overlay callback. `ClearWithColor` must not end that frame.
+
 A rendered frame must be submitted exactly once. Skipping first-frame submission or presenting a command buffer twice desynchronizes:
 
 - frame allocators;
@@ -153,7 +155,9 @@ Validate:
 - `vkDestroyBuffer`/VMA destruction never occurs while a command buffer can reference it;
 - swapchain recreation drains or retires old image-dependent resources safely;
 - delayed descriptor binding is accounted for in trace/debug comparisons;
-- all rendered frames call `CompleteFrame`.
+- all rendered frames call `CompleteFrame`;
+- `BeginFrame` increments `m_frameSlotWaits[slot]` after waiting that slot's fence (including the swapchain-recreation wait after `ResizeSwapchain`), and `ConsumeComputeReadback` delivers a copy only when that count advanced since the request — the same strict slot-waited rule as Metal, never on an earlier fence-status poll and never by waiting in `Consume` — even while it is the current frame's slot; a pending readback slot's staging buffer is never reused or freed until consumed; frame-bound callers allow `FramesInFlight() + 2` frames before falling back to the blocking read;
+- `g_gpuTimestampProfiler->EndFrame()` is recorded immediately before `vkEndCommandBuffer` in both `CompleteFrame` branches, after the pre-present overlay callback; `ClearWithColor` does not end the profiling frame.
 
 VulkanTexture owns every cached sampler variant, including samplers of render-target
 texture wrappers. Use `DestroySamplers` from both texture and render-target cleanup;

@@ -12,7 +12,7 @@ Four systems exist and they are not interchangeable.
 |---|---|---|
 | `Profiler` | `Framework/include/debug/Profiler.h`, `src/debug/Profiler.cpp` | API-neutral named CPU/GPU scopes, draw counts, log report. Enabled with `--profile`. |
 | `ProfilerGpuBackend` | `src/debug/ProfilerGpuBackend.cpp` | Legacy profiler timestamp strategy for D3D11, D3D12, OpenGL, and Vulkan. |
-| `GpuTimestampProfiler` | `include/debug/GpuTimestampProfiler.h`, `src/debug/GpuTimestampProfiler.cpp` | Opt-in, completion-qualified whole-frame and render-graph-pass timestamps for D3D12, Vulkan, and native Dawn/WebGPU. |
+| `GpuTimestampProfiler` | `include/debug/GpuTimestampProfiler.h`, `src/debug/GpuTimestampProfiler.cpp` | Opt-in, completion-qualified whole-frame and render-graph-pass timestamps for D3D12, Vulkan, native Dawn/WebGPU, and Metal. |
 | `RuntimeTelemetry` | `include/debug/RuntimeTelemetry.h`, `src/debug/RuntimeTelemetry.cpp` | Sampled per-frame scopes and numeric counters, JSON output. `T8_TELEMETRY_SCOPE`, `AddCounter`, `SetCounter`. |
 
 The layering is correct: `Profiler` is API-neutral and the GPU strategy is
@@ -51,6 +51,19 @@ and repeated matched runs rather than assuming a particular nanosecond cost.
   still register through the slow path; do not use them in loops.
 - Do not instrument Dawn entry points to measure Dawn overhead. That perturbs
   the cost being measured. Use a matched workload plus an ETW sampling profile.
+
+## Comparison rules
+
+- Compare two versions only inside one run that switches every 20 frames. The
+  GPU clock varies up to 2.7 times between separate runs, so numbers from two
+  runs are not comparable.
+- Check that the program really loads the edited shaders (shader flow, source
+  and cache identity in the log) before trusting a measurement.
+- `--regressionFixedDt` is limited to 60 FPS: it sleeps to the fixed step, so it
+  cannot measure faster throughput.
+- Start recordings with an empty environment (no inherited `T850_*`, loader,
+  profiler or shader-cache variables; `env -i` plus only the required PATH and
+  display variables).
 
 ## Tool assignment
 
@@ -151,6 +164,12 @@ Check these before trusting a number:
 - `GpuTimestampProfiler` reads only completion-qualified batches. D3D12 uses
   fence completion, Vulkan uses submission completion and query availability,
   and Dawn uses submitted-work completion plus asynchronous mapping.
+- Vulkan closes the GPU timestamp frame in `VulkanDriver::CompleteFrame`, right
+  before `vkEndCommandBuffer` in both the present and `SubmitNoPresent` branches
+  and after the pre-present overlay callback; overlay GPU work is inside
+  `gpu.frame`. `ClearWithColor` does not end it, so scenes without
+  `ClearWithColor` still complete `--profileGpu`. Keep any move immediately
+  before `vkEndCommandBuffer` in both branches.
 - Browser timestamps require both the `timestamp-query` feature and
   `GPUCommandEncoder.writeTimestamp`. Report unsupported cells as
   `capability-blocked`, never as zero or CPU-derived GPU time.

@@ -51,7 +51,7 @@ out of normal builds.
 | Backend | Whole-frame implementation | Remaining work |
 |---|---|---|
 | D3D12 | Per-batch timestamp ranges resolve to readback and map only after the exact submission fence completes. Each logical pass has an `EndQuery` pair. | External correlation and perturbation measurement. |
-| Vulkan | Per-batch queries use submission serial/fence completion, nonblocking reads, timestamp-period conversion, valid-bit masking, and pass timestamp pairs. | Broader device coverage and external correlation. |
+| Vulkan | Per-batch queries use submission serial/fence completion, nonblocking reads, timestamp-period conversion, valid-bit masking, and pass timestamp pairs. `CompleteFrame` records the frame-end timestamp immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback; `ClearWithColor` no longer ends the frame. | Broader device coverage and external correlation. |
 | WebGPU | `TimestampQuery`, resolve/copy buffers, `OnSubmittedWorkDone`, asynchronous `MapAsync`, `ProcessEvents` polling, and logical pass pairs. Native Dawn enables `allow_unsafe_apis` only for an active profiling run because encoder `WriteTimestamp` requires it in the pinned package. | Feature-negative hardware coverage, device-loss stress, and browser decision. |
 | Metal | `MTLCommonCounterSetTimestamp` stage-boundary counter samples attached to render/compute pass descriptors (`sampleBufferAttachments`), one encoder start/end pair per render-pass or compute-kernel region; whole-frame time is first-encoder start to last-encoder end. Falls back to `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` for whole-frame time when counter sampling or sample-buffer creation is unavailable (region rows `valid:false`). Adds `"timestampSource":"counter-sample-buffer"\|"command-buffer"` to the JSON and one `kernel:<name>` row per compute dispatch in addition to pass rows and `gpu.frame`. With `--profileGpu` compute encoders are split per kernel so counters can sample between dispatches, which changes compute timing compared with normal rendering. | iOS Simulator/device profiling runs and counter-sampling coverage on older Apple families. |
 | Shared profiler | Bounded completion-driven batch ring, explicit drops/failures, dedicated JSON, deterministic transition/reset/stale-callback tests, and stable named pass regions. | Pending-callback teardown stress. |
@@ -280,6 +280,13 @@ Required implementation:
    GPU duration.
 
 The accepted implementation removes the current frame-thread blocking read.
+
+The frame-end timestamp belongs to the submitted frame, not to a clear call: `VulkanDriver::CompleteFrame`
+calls `g_gpuTimestampProfiler->EndFrame()` immediately before `vkEndCommandBuffer` in both the
+present and `SubmitNoPresent` branches (2026-12-30). It is after the pre-present overlay callback,
+so menu and debug overlay GPU work stays inside `gpu.frame`. `ClearWithColor` no longer ends the
+frame; scenes that never call it now finish `--profileGpu`. MoltenVK scenes 0, 1 and 7 completed
+5 of 5 whole-frame samples with this placement.
 
 ### WebGPU / Dawn
 

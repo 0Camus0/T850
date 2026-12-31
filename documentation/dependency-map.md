@@ -54,6 +54,7 @@ This document cross-links the subsystem documentation and shows the major class/
 | `.t8scene` schema or runtime loading | [Scene format and runtime](scenes/scene-format-and-runtime.md) | [SceneSetup descriptors](scenes/scene-setup-descriptors.md), [Editor overview](editor/editor-overview.md), [Render graph](rendering/render-graph.md), [Jolt physics](physics/jolt-physics.md), [NavMesh and Detour](navigation/navmesh-detour.md) |
 | Runtime control descriptors, `SceneProps` mappings, or profiles | [SceneSetup descriptors](scenes/scene-setup-descriptors.md) | [Scene format and runtime](scenes/scene-format-and-runtime.md), [FrameworkImGui runtime UI](editor/imgui-system.md), [Textures, samplers, and IBL](rendering/textures-and-ibl.md) |
 | Runtime diagnostics, frame dumps, telemetry, or profiling | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
+| Vulkan compute readback or GPU timestamp profiling | [Compute shader implementation](rendering/compute-shader-implementation.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md) | [Debug and diagnostics](debug/diagnostics.md), [Platform event loop](architecture/platform-event-loop.md) |
 
 ## High-level class dependencies
 
@@ -266,7 +267,7 @@ flowchart TD
   ImGuiSystem --> Loading["LoadingProgress renderer"]
 ```
 
-GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API.
+GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API. The opt-in `GpuTimestampProfiler` owns completion-qualified whole-frame and pass batches; on Vulkan it ends the frame in `CompleteFrame` immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback. Frame-bound compute readbacks retire only when their frame slot is waited for again (strict slot-waited rule on Vulkan and Metal, never an earlier fence-status poll); `BaseDriver::FramesInFlight()` is the base for caller patience.
 
 Key documents:
 

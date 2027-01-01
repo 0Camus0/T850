@@ -249,13 +249,16 @@ never recycled, because it must present.
   Vulkan one host-visible VMA staging buffer per frame slot. Two rules: hold the
   last value between arrivals (a frame-bound first answer arrives when its frame
   slot is waited for again), and never derive frame identity from the back-buffer
-  index — offscreen
-  compute frames pin it and overwrite the per-slot fence values, so D3D12 tracks
-  a monotonic frame serial and delivers only when `m_frameSerial - slot.serial`
-  reaches `kBackBufferCount` (its back-buffer slot was waited for again), never
-  on an earlier fence-status poll and never by waiting. `Consume`
-  matches the ticket, and a slot is reused by the next request recorded in its
-  frame, so keep one request in flight per buffer. D3D12 transitions the source
+  index — offscreen compute frames pin it and overwrite the per-slot fence values, so
+  D3D12 tracks a monotonic frame serial and delivers only when
+  `m_frameSerial - slot.serial` reaches `m_framesInFlight` (`T850_D3D12_FRAMES`),
+  once WaitForFrameSlot has waited for that frame; a Consume that runs before the
+  new frame's WaitForFrameSlot requires one extra completed frame
+  (`m_framesInFlight + 1`), never on an earlier fence-status poll and never by
+  waiting. SubmitNoPresent and offscreen frames pin the back buffer and wait for
+  the previous frame, and ResizeSwapchain/FlushGPUResources drain with WaitForGPU.
+  `Consume` matches the ticket, and a slot is reused by the next request recorded
+  in its frame, so keep one request in flight per buffer. D3D12 transitions the source
   to `COPY_SOURCE` before the copy (the debug layer rejects a copy from
   `UNORDERED_ACCESS`). Vulkan follows the same strict slot-waited rule as Metal: it
   counts the waits on each frame slot and delivers a copy only once that slot has
@@ -282,8 +285,9 @@ never recycled, because it must present.
   `T850_METAL_FRAMES`; the WebGPU context's 3 native / 6 browser bound; 1 for
   immediate backends); frame-bound callers such as
   `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
-  patience (which also covers D3D12's 3 back-buffer slots when the queued frame
-  count is 1) and log a visible warning when they switch to the blocking read.
+  patience (which also covers D3D12's extra completed frame when Consume runs
+  before WaitForFrameSlot) and log a visible warning when they switch to the
+  blocking read.
   On Win32 and Linux the framework calls `BaseDriver::WaitForFrameSlot()` for
   D3D12, Vulkan and Metal before reading input (Android Vulkan waits in
   `BeginFrame`, WebGPU uses the no-op default) and `BeginFrame` uses the same
@@ -350,7 +354,14 @@ callers retain graphics-only behavior because storage defaults to false.
 `D3D11ComputePipeline` compiles HLSL as `cs_5_0`, reflects the compiled shader, and records
 constant-buffer, structured-buffer, texture, UAV, and sampler registers. A dispatch is
 rejected unless every reflected binding appears exactly once with the expected type and
-constant count.
+constant count. Compiled bytecode is cached through `ShaderDiskCache` as `cs.dxbc`; the key
+contains the full source after define prepending, the entry point, the `cs_5_0` target, the
+compile flags (Debug and Release differ) and the driver signature with the
+`d3dcompiler_47.dll` (FXC) version. Hits and misses use the `shader.cache.hits` /
+`shader.cache.misses` telemetry counters like D3D12; a missing, damaged or stale entry
+falls back to a fresh compile rather than an error, and
+`scripts/validation/check_d3d11_compute_shader_cache.ps1` checks that a warm start and
+`--backyard-restart-test` restarts compile nothing.
 
 `D3D11ComputeBuffer` creates an SRV and, for ReadWrite capability, a UAV. Diagnostic
 readback copies to a `D3D11_USAGE_STAGING` buffer and maps it for CPU access.

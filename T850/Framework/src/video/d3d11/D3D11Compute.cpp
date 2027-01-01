@@ -2,11 +2,13 @@
 #include <debug/RuntimeTelemetry.h>
 #include <video/d3d11/D3D11Compute.h>
 #include <video/d3d11/D3D11Driver.h>
+#include <video/d3d11/D3D11Shader.h>
 #include <video/d3d11/D3D11Texture.h>
 
 #ifdef OS_WINDOWS
 
 #include <utils/Log.h>
+#include <utils/ShaderDiskCache.h>
 #include <utils/ShaderPermutationDump.h>
 
 #include <algorithm>
@@ -25,6 +27,18 @@ namespace t850 {
         if (!define.empty()) source << "#define " << define << '\n';
       source << desc.source;
       return source.str();
+    }
+
+    bool CreateBlobFromBytes(const std::vector<uint8_t>& bytes,
+                             Microsoft::WRL::ComPtr<ID3DBlob>& blob) {
+      if (bytes.empty())
+        return false;
+      Microsoft::WRL::ComPtr<ID3DBlob> created;
+      if (FAILED(D3DCreateBlob(bytes.size(), &created)))
+        return false;
+      std::memcpy(created->GetBufferPointer(), bytes.data(), bytes.size());
+      blob = created;
+      return true;
     }
 
     ID3D11Device* GetDevice() {
@@ -51,32 +65,61 @@ namespace t850 {
     if (!device || desc.source.empty() || desc.entryPoint.empty())
       return false;
 
+    constexpr const char* kComputeProfile = "cs_5_0";
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS;
 #ifdef _DEBUG
+    constexpr const char* kConfiguration = "debug";
     flags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
 #else
+    constexpr const char* kConfiguration = "release";
     flags |= D3DCOMPILE_OPTIMIZATION_LEVEL3;
 #endif
     const std::string source = BuildSource(desc);
-    Microsoft::WRL::ComPtr<ID3DBlob> blob;
-    Microsoft::WRL::ComPtr<ID3DBlob> errors;
-    T8_TELEMETRY_ADD("shader.cache.uncached", 1);
-    HRESULT hr = T8_TELEMETRY_CALL("shader.compile", D3DCompile(source.data(), source.size(), desc.debugName.c_str(), nullptr, nullptr,
-                desc.entryPoint.c_str(), "cs_5_0", flags, 0, &blob, &errors));
-    if (FAILED(hr)) {
-      T8_LOG_ERROR("[D3D11][Compute] Shader compile failed for '%s': %s", desc.debugName.c_str(),
-                   errors ? static_cast<const char*>(errors->GetBufferPointer()) : "unknown error");
-      return false;
-    }
-    hr = T8_TELEMETRY_CALL("shader.module.create", device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader));
-    if (FAILED(hr)) {
-      T8_LOG_ERROR("[D3D11][Compute] CreateComputeShader failed hr=0x%08X", hr);
-      return false;
-    }
+    std::ostringstream profileStream;
+    profileStream << kComputeProfile << ";flags=0x" << std::hex << flags << std::dec
+                  << ";config=" << kConfiguration;
+    const std::string cacheProfile = profileStream.str();
+    const std::string driverSignature = GetD3D11ShaderCacheDriverSignature(device);
+    const ShaderDiskCacheKey cacheKey = ShaderDiskCache::MakeComputeKey(
+      "d3d11", driverSignature, desc.debugName, desc.entryPoint, cacheProfile, source);
 
+    Microsoft::WRL::ComPtr<ID3DBlob> blob;
     Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-    if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflection))))
-      return false;
+    std::vector<uint8_t> cachedShader;
+    const bool fromCache =
+      ShaderDiskCache::LoadArtifact(cacheKey, "cs.dxbc", cachedShader) &&
+      CreateBlobFromBytes(cachedShader, blob) &&
+      SUCCEEDED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflection))) &&
+      SUCCEEDED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader));
+    if (fromCache) {
+      T8_TELEMETRY_ADD("shader.cache.hits", 1);
+      T8_LOG_DEBUG("[ShaderCache][D3D11] CS hit %s", cacheKey.sha1.c_str());
+    } else {
+      // A missing, damaged or stale cache entry falls back to a fresh compile instead of failing.
+      shader.Reset();
+      reflection.Reset();
+      blob.Reset();
+      T8_TELEMETRY_ADD("shader.cache.misses", 1);
+      Microsoft::WRL::ComPtr<ID3DBlob> errors;
+      HRESULT hr = T8_TELEMETRY_CALL("shader.compile", D3DCompile(source.data(), source.size(), desc.debugName.c_str(), nullptr, nullptr,
+                  desc.entryPoint.c_str(), kComputeProfile, flags, 0, &blob, &errors));
+      if (FAILED(hr)) {
+        T8_LOG_ERROR("[D3D11][Compute] Shader compile failed for '%s': %s", desc.debugName.c_str(),
+                     errors ? static_cast<const char*>(errors->GetBufferPointer()) : "unknown error");
+        return false;
+      }
+      hr = T8_TELEMETRY_CALL("shader.module.create", device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader));
+      if (FAILED(hr)) {
+        T8_LOG_ERROR("[D3D11][Compute] CreateComputeShader failed hr=0x%08X", hr);
+        return false;
+      }
+      if (FAILED(D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflection))))
+        return false;
+      ShaderDiskCache::StoreArtifact(cacheKey, "cs.dxbc",
+                                     blob->GetBufferPointer(), blob->GetBufferSize());
+      ShaderDiskCache::WriteManifest(cacheKey, driverSignature);
+      T8_LOG_DEBUG("[ShaderCache][D3D11] CS stored %s", cacheKey.sha1.c_str());
+    }
     D3D11_SHADER_DESC shaderDesc = {};
     if (FAILED(reflection->GetDesc(&shaderDesc))) return false;
     UINT tx = 0, ty = 0, tz = 0;

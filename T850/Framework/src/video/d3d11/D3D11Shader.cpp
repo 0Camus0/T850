@@ -5,6 +5,11 @@
 #include <utils/ShaderDiskCache.h>
 #include <debug/RenderTrace.h>
 
+#ifdef OS_WINDOWS
+#include <winver.h>
+#pragma comment(lib, "version.lib")
+#endif
+
 
 namespace t850 {
   extern Device*            T8Device;
@@ -19,33 +24,42 @@ namespace t850 {
       return buffer;
     }
 
-    std::string GetD3D11ShaderCacheDriverSignature(ID3D11Device* device) {
-      std::ostringstream sig;
-      sig << "d3d11;compiler=vs_5_0/ps_5_0";
-      if (!device)
-        return sig.str();
-
-      ComPtr<IDXGIDevice> dxgiDevice;
-      if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice)))) {
-        ComPtr<IDXGIAdapter> adapter;
-        if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter))) {
-          DXGI_ADAPTER_DESC desc = {};
-          if (SUCCEEDED(adapter->GetDesc(&desc))) {
-            LARGE_INTEGER driverVersion = {};
-            const HRESULT versionHr = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driverVersion);
-            sig << ";adapter=" << WideToUtf8(desc.Description)
-                << ";vendor=" << desc.VendorId
-                << ";device=" << desc.DeviceId
-                << ";subsys=" << desc.SubSysId
-                << ";revision=" << desc.Revision;
-            if (SUCCEEDED(versionHr) && (driverVersion.HighPart != 0 || driverVersion.LowPart != 0))
-              sig << ";driver=" << driverVersion.HighPart << "." << driverVersion.LowPart;
-            else
-              sig << ";driver=unknown";
-          }
-        }
+    // FXC ships in d3dcompiler_47.dll; its file version identifies the compile toolchain
+    // independently of the graphics driver version in the rest of the signature.
+    std::string GetD3DCompilerVersion() {
+#ifdef OS_WINDOWS
+      std::wstring modulePath;
+      if (HMODULE module = GetModuleHandleW(D3DCOMPILER_DLL_W)) {
+        wchar_t buffer[MAX_PATH] = {};
+        const DWORD length = GetModuleFileNameW(module, buffer, MAX_PATH);
+        if (length > 0 && length < MAX_PATH)
+          modulePath.assign(buffer, length);
       }
-      return sig.str();
+      if (modulePath.empty())
+        modulePath = D3DCOMPILER_DLL_W;
+      DWORD ignoredHandle = 0;
+      const DWORD versionBytes = GetFileVersionInfoSizeW(modulePath.c_str(), &ignoredHandle);
+      if (!versionBytes)
+        return "unknown";
+      std::vector<BYTE> versionData(versionBytes);
+      if (!GetFileVersionInfoW(modulePath.c_str(), 0, versionBytes, versionData.data()))
+        return "unknown";
+      VS_FIXEDFILEINFO* fixedInfo = nullptr;
+      UINT fixedInfoBytes = 0;
+      if (!VerQueryValueW(versionData.data(), L"\\",
+                          reinterpret_cast<LPVOID*>(&fixedInfo), &fixedInfoBytes) ||
+          !fixedInfo || fixedInfoBytes < sizeof(VS_FIXEDFILEINFO) ||
+          fixedInfo->dwSignature != 0xFEEF04BDu)
+        return "unknown";
+      std::ostringstream version;
+      version << HIWORD(fixedInfo->dwFileVersionMS) << '.'
+              << LOWORD(fixedInfo->dwFileVersionMS) << '.'
+              << HIWORD(fixedInfo->dwFileVersionLS) << '.'
+              << LOWORD(fixedInfo->dwFileVersionLS);
+      return version.str();
+#else
+      return "unknown";
+#endif
     }
 
     bool CreateBlobFromBytes(const std::vector<uint8_t>& bytes, ComPtr<ID3DBlob>& blob) {
@@ -58,6 +72,36 @@ namespace t850 {
       blob = created;
       return true;
     }
+  }
+
+  std::string GetD3D11ShaderCacheDriverSignature(ID3D11Device* device) {
+    std::ostringstream sig;
+    sig << "d3d11;compiler=fxc-" << GetD3DCompilerVersion()
+        << ";profiles=vs_5_0/ps_5_0/cs_5_0";
+    if (!device)
+      return sig.str();
+
+    ComPtr<IDXGIDevice> dxgiDevice;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice)))) {
+      ComPtr<IDXGIAdapter> adapter;
+      if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter))) {
+        DXGI_ADAPTER_DESC desc = {};
+        if (SUCCEEDED(adapter->GetDesc(&desc))) {
+          LARGE_INTEGER driverVersion = {};
+          const HRESULT versionHr = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driverVersion);
+          sig << ";adapter=" << WideToUtf8(desc.Description)
+              << ";vendor=" << desc.VendorId
+              << ";device=" << desc.DeviceId
+              << ";subsys=" << desc.SubSysId
+              << ";revision=" << desc.Revision;
+          if (SUCCEEDED(versionHr) && (driverVersion.HighPart != 0 || driverVersion.LowPart != 0))
+            sig << ";driver=" << driverVersion.HighPart << "." << driverVersion.LowPart;
+          else
+            sig << ";driver=unknown";
+        }
+      }
+    }
+    return sig.str();
   }
 
   bool D3DXShader::CreateShaderAPI(std::string src_vs, std::string src_fs, const std::string& vs_name, const std::string& fs_name) {

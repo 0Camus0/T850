@@ -548,7 +548,9 @@ An unreached milestone is `null`. The startup frame retains uploads and scopes:
   engine-owned creation operations. D3D11 has shader objects, not explicit PSOs;
   OpenGL reports program linking as pipeline creation.
 - `shader.cache.hits`, `.misses`, `.uncached`, and `shader.packaged.stages`:
-  provenance. Browser package-load timing does not replay offline compiler times.
+  provenance. D3D11 compute reports hits/misses like D3D12 (`cs.dxbc`);
+  Metal/Vulkan/GL compute pipelines without a disk cache report `.uncached`.
+  Browser package-load timing does not replay offline compiler times.
 
 These are infrequent resource-creation events, not per-draw API tracing or a
 measurement of time inside Dawn. Shader caches are not cleared by the harness;

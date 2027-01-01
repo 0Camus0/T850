@@ -3071,8 +3071,9 @@ Numbers, tables and the two candidate designs are in section 3, "Stage 5b, attem
 WebGPU compile unchanged and fall back to the synchronous read. D3D12 keeps one READBACK-heap
 resource per frame slot and Vulkan one host-visible VMA staging buffer; the hard part was frame
 identity, since offscreen compute frames pin the back buffer and overwrite
-`m_frameFencesValues[slot]` every frame. A monotonic `m_frameSerial` stored in the ticket plus
-fence stamping at submit fixed it. Cost measured at under 1 % on four rows.
+`m_frameFencesValues[slot]` every frame. A monotonic `m_frameSerial` stored in the ticket and
+incremented on every submission fixed it (now consumed against `m_framesInFlight` after the
+frame's `WaitForFrameSlot`). Cost measured at under 1 % on four rows.
 
 `ReadDiagnostics` no longer allocates: the buffer is persistent and `CS_FluidDiagnostics3D` clears
 its own counters when `Iteration == 0xFFFFFFFF` (there is no buffer-write API). The mass audit is

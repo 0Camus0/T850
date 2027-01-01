@@ -210,7 +210,7 @@ sphere's `s3` sampler get descriptor-table or root-descriptor slots like the oth
 
 ### 6.1 Compiler rules (FXC, `cs_5_0`)
 
-`D3D11Compute.cpp` compiles every kernel with `D3DCompile(..., "cs_5_0")`. The six kernels
+`D3D11Compute.cpp` compiles kernels with `D3DCompile(..., "cs_5_0")` and caches `cs.dxbc` in `ShaderDiskCache`. The six kernels
 were written for it, but nobody has compiled them with FXC yet:
 
 - No `Sample` in compute (implicit derivatives); only `SampleLevel` and `Load` are used.

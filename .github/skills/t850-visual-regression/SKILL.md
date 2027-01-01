@@ -282,9 +282,9 @@ Do not loosen tolerance until same-binary nondeterminism has been eliminated and
 Scene 7 (Backyard water) varies in a normal run: the scripted ball material uses a time seed
 unless `--backyard-spawn-seed 1` is passed, and real frame times change the simulation. With
 `--backyard-spawn-seed 1 --regressionFixedDt 0.0166666667` the water is repeatable on one
-machine and one API (readbacks are delivered only when their frame slot is waited for, so
-their order is fixed; adaptive substeps stay on; never edit `Scenes/BackyardWater.json` for a
-test). Compare `T850_FLUID_PRESSURE_SOLVER=legacy`
+machine and one API (readbacks are delivered only after their frame slot wait and follow
+FramesInFlight on D3D12/Vulkan/Metal, so their order is fixed; adaptive substeps stay on; never
+edit `Scenes/BackyardWater.json` for a test). Compare `T850_FLUID_PRESSURE_SOLVER=legacy`
 with the default packed solve on the same binary across all six PPMs: on a Mac they must be
 identical, and a difference is a real finding, not noise. On other compilers the packed and
 legacy solvers use the same arithmetic and order but can differ by rounding, which grows in a

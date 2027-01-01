@@ -606,12 +606,15 @@ Frame-bound callers wait `FramesInFlight() + 2` frames (120 on WebGPU, whose map
 frames) before switching to the blocking read, and log a warning when they do. Vulkan and D3D12
 follow the strict slot-waited rule like Metal: a finished copy is accepted only once its frame slot
 has been waited for again, never on an earlier fence-status poll and never by waiting, including
-while that slot is the current frame's.
+while that slot is the current frame's. D3D12 has one fence for the oldest of `m_framesInFlight`
+queued frames, so it delivers once `m_frameSerial - slot.serial` reaches `m_framesInFlight` and
+`WaitForFrameSlot` has run (one extra completed frame when a consume runs before the new frame's
+`WaitForFrameSlot`).
 **The pitfall is frame identity:** offscreen compute frames do not rotate the back buffer, so
 `m_currentBackBuffer` is pinned and `m_frameFencesValues[slot]` is overwritten every frame — the
 slot index can never say "this copy has been submitted". D3D12 therefore tracks `m_frameSerial`
-(incremented in `CompleteFrame`), stores it in the ticket, and stamps the fence value onto every
-pending copy of the frame being completed, before the fence array is reused. Measured cost:
+(incremented in `CompleteFrame` on every submission path), stores it in the ticket, and gates
+`ConsumeComputeReadback` on it plus the frame's `WaitForFrameSlot`. Measured cost:
 under 1 % at 720p with 0 and 30 balls (`3753a179`).
 
 Step 3 is done differently from the plan: the diagnostics buffer is created once, and because
@@ -2377,7 +2380,8 @@ The long run exposed two backend bugs, both fixed in the same change:
   it and `QueryMaxVelocity` waits `FramesInFlight() + 2` frames before logging the fallback
   warning (2026-12-30). Vulkan delivery is now strictly slot-waited like Metal (no fence-status
   poll): for a seeded scene 7 schedule the answer arrives `FramesInFlight()` frames later on
-  Metal/Vulkan (D3D12 waits its three back-buffer slots) and repeated runs are identical.
+  Metal/Vulkan/D3D12 (D3D12 uses its single oldest-frame fence wait and `m_framesInFlight`, with
+  one extra frame if a consume runs before `WaitForFrameSlot`) and repeated runs are identical.
 
 ---
 

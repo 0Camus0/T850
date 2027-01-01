@@ -198,6 +198,27 @@ Expected current result: 78 registered checks pass, exit 0.
 Any fail blocks completion. For external editor hosts, also use the
 `t850-editor-extensions` skill and the external sample self-test/native workflow.
 
+### D3D11 compute shader cache
+
+From the repository root (`$SourceRoot` from section 1 is `T850`; define it here if you
+skipped section 1):
+
+```powershell
+if (-not $SourceRoot) { $SourceRoot = (Resolve-Path .\T850).Path }
+Set-Location $SourceRoot
+pwsh .\scripts\validation\check_d3d11_compute_shader_cache.ps1
+```
+
+Clears `Shaders\.t8shadercache\d3d11` under `T850\bin\x64\Release`, then runs scene 8 twice with
+`--api d3d11 --unattended --profileCpuOnly --profileFrames 120 --telemetry
+--telemetryFrequencyFrames 1 --backyard-restart-test 20` (cold, then warm without clearing).
+It reads the telemetry JSON and cache manifests: cold must compile (`shader.cache.misses > 0`,
+`shader.compile > 0`); warm must report `shader.cache.misses = 0`, `shader.compile = 0`,
+`shader.cache.hits > 0`, at least two `[Backyard8] Re-seeded:` log lines and `cs.dxbc`
+manifests whose profile and driver signature carry `cs_5_0`, flags/config and the FXC version.
+Expected last line: `[D3D11ComputeCache] PASS`, exit 0. Artifacts land under
+`T850\build\diag\d3d11-compute-cache\`.
+
 ### Scene 8 Deck quality
 
 ```powershell

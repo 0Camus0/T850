@@ -1059,8 +1059,8 @@ namespace t850 {
     if (!m_frameStarted) {
       return;
     }
-    // Every path below submits this frame; the serial advance is the only readback-delivery gate
-    // (ConsumeComputeReadback compares its distance against kBackBufferCount).
+    // Every path below submits this frame; the serial advance is the readback-delivery gate for
+    // ConsumeComputeReadback, which follows m_framesInFlight and the frame's WaitForFrameSlot.
     ++m_frameSerial;
 #if T850_ENABLE_GPU_PROFILING
     if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();

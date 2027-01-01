@@ -91,8 +91,10 @@ telemetry scope `gpu.frame_slot_wait` (kept pending until a telemetry-detailed
 frame is active). `BaseDriver::FramesInFlight()` returns the active count
 on every backend. Keep the same value across runs that are compared: switching
 inside one run flatters the longer queue (see the `t850-profiling` skill). D3D12
-still delivers asynchronous compute readback after its three back-buffer slots,
-so `FramesInFlight() + 2` patience covers all settings.
+delivers asynchronous compute readback after `m_framesInFlight` completed frames
+once the frame's slot wait has run; a consume that runs before the next frame's
+`WaitForFrameSlot` requires one extra frame, so `FramesInFlight() + 2` patience
+covers all settings.
 
 **Vulkan picture comparison:** the new default `T850_VULKAN_FRAMES=2` makes scene 7
 differ slightly from `T850_VULKAN_FRAMES=3` and from pre-two-frame builds: the ball

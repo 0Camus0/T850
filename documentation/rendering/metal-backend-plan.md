@@ -105,9 +105,12 @@ never earlier and never by waiting. Every frame slot keeps a wait/reuse
 generation that `WaitSlotCompletion` advances only when that slot is retired
 (`WaitForFrameSlot`, `BeginFrame`, `WaitAllSlots`, ring-slot reuse); a ticket
 records its requesting slot and generation at `RequestComputeReadback` and is
-accepted only after the generation advances. Vulkan and D3D12 follow the same
-strict slot-waited rule (D3D12 delivers when `m_frameSerial - slot.serial` reaches
-`kBackBufferCount`, its back-buffer slot cycle). On shutdown `DestroyDriver()`
+accepted only after the generation advances. Vulkan follows the same strict
+slot-waited rule. D3D12 has one fence for the oldest of `m_framesInFlight`
+present frames instead of per-slot fences: it delivers when
+`m_frameSerial - slot.serial` reaches `m_framesInFlight` and the frame's
+`WaitForFrameSlot` has run, or `m_framesInFlight + 1` when `Consume` runs before
+the new frame's `WaitForFrameSlot`. On shutdown `DestroyDriver()`
 runs `FlushGPUResources()`, then `ReleaseMetalComputeState()` releases every
 pending readback `MTLBuffer`, then `DestroyShaders()`; Vulkan and D3D12 release
 their pending readback staging buffers before the device/allocator is torn down. Mid-frame blocking command-buffer waits (`CommitCurrentCommandBufferAndWait`,

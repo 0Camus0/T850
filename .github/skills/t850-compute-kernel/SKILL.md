@@ -421,6 +421,15 @@ grep -E "dispatched compute|enabled compute kernel|using graphics implementation
   ERROR. With no ERROR before it, the backend's dispatch validation returned false silently;
   `t850-error-triage` lists the causes seen so far and how to instrument it.
 
+D3D11 compute pipelines cache their `cs.dxbc` bytecode in `ShaderDiskCache`
+(`D3D11Compute.cpp`). The key contains the full source after `BuildSource`, the entry point, the
+`cs_5_0` target, the Debug/Release compile flags and the driver signature with the
+`d3dcompiler_47.dll` FXC version; a damaged or stale cache file falls back to a new compile, and
+hits/misses use `shader.cache.hits` / `shader.cache.misses` like D3D12 compute. On Windows run
+`pwsh .\scripts\validation\check_d3d11_compute_shader_cache.ps1` from `T850`: a warm scene 8 run
+with `--backyard-restart-test` must report zero misses and zero `shader.compile` calls
+(`[D3D11ComputeCache] PASS`, exit 0).
+
 Windows backends cannot be built on Linux (`MSVC` + `.vcxproj` + `windows-msvc-x64` triplets).
 Proton runs Windows binaries; it does not produce them. Until `scripts/build.ps1` plus a
 `--game-selftest` run has happened on Windows, D3D11/D3D12 are **unvalidated** — say so.

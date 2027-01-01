@@ -826,10 +826,21 @@ Important shader assets:
 
 - vertex shader entry point: `VS`, target `vs_5_0`;
 - pixel shader entry point: `FS`, target `ps_5_0`;
-- compiled artifacts are cached as `vs.dxbc` and `fs.dxbc`;
+- compiled artifacts are cached as `vs.dxbc` and `fs.dxbc` (compute kernels use `cs.dxbc`, below);
 - D3D reflection collects cbuffer bind slots;
 - VS reflection builds `D3D11_INPUT_ELEMENT_DESC` entries and creates the input layout;
 - `Set()` binds VS, PS, and input layout.
+
+`D3D11ComputePipeline::Create` (`D3D11Compute.cpp`) compiles compute kernels as `cs_5_0` through
+the same `ShaderDiskCache`. Its key uses `MakeComputeKey` with API `d3d11`, the shared driver
+signature (which includes the `d3dcompiler_47.dll` FXC file version plus adapter and driver
+identity), the compute name, entry point, a profile string with the `cs_5_0` target and the
+Debug/Release compile flags and configuration, and the full source after permutation defines are
+prepended. A missing, damaged or stale `cs.dxbc` falls back to a fresh compile instead of failing;
+hits and misses use the same `shader.cache.hits` / `shader.cache.misses` telemetry counters as
+D3D11 graphics and D3D12 compute. `scripts/validation/check_d3d11_compute_shader_cache.ps1` checks
+a warm start and `--backyard-restart-test` restarts against `shader.cache.misses` and
+`shader.compile` telemetry.
 
 ### D3D12
 
@@ -940,16 +951,21 @@ The cache key includes:
 
 - cache format/version string,
 - API name,
-- driver signature,
+- driver signature (D3D12 carries the DXC version and flow; D3D11 carries the `d3dcompiler_47.dll` FXC file version; both include adapter/device/driver identity),
 - `ShaderKey::bits`,
 - VS/FS names,
 - VS/FS source text after defines are prepended.
+
+Compute shaders use the compute key form instead of `ShaderKey::bits` and VS/FS names: the
+compute name, entry point, target profile with compile flags/configuration (D3D12 uses the
+DXC/legacy flow and `cs.dxil`/`cs.dxbc`; D3D11 uses `cs_5_0` with Debug/Release flags), and the
+full source text after permutation defines are prepended.
 
 The cache stores API-specific artifacts:
 
 | API | Artifact |
 |---|---|
-| D3D11 | `vs.dxbc`, `fs.dxbc` |
+| D3D11 | `vs.dxbc`, `fs.dxbc`, `cs.dxbc` (compute) |
 | D3D12 default | `vs.dxil`, `fs.dxil`, plus stage reflection artifacts |
 | D3D12 compute default | `cs.dxil`, plus reflection artifact |
 | D3D12 `legacyHLSL` | `vs.dxbc`, `fs.dxbc`, `cs.dxbc` |
@@ -1163,7 +1179,7 @@ When adding shader features:
 - `EMISSIVE_MAP` aliases `REFLECT_MAP`, so emissive/reflect behavior shares one bit and define path.
 - `ShaderKey::VERTEX_ATTRIB_MASK` covers UV0-UV3 only; adding more UV channels requires new bits and layout handling.
 - D3D11 targets SM5. D3D12 defaults to the highest supported packaged DXC SM6 profile up to 6.6; `legacyHLSL` retains FXC SM5.
-- D3D11 compute targets `cs_5_0`; D3D12 compute follows the selected DXC/legacy flow. Vulkan compute compiles the same HLSL entry point to SPIR-V 1.0 with an explicit API-neutral binding layout.
+- D3D11 compute targets `cs_5_0` and caches `cs.dxbc` through `ShaderDiskCache`; D3D12 compute follows the selected DXC/legacy flow. Vulkan compute compiles the same HLSL entry point to SPIR-V 1.0 with an explicit API-neutral binding layout.
 - D3D11 enables texture compute only at feature level 11 or newer when RGBA8 and RGBA16F expose typed UAV support. Vulkan requires a present-capable graphics queue that also supports compute and explicitly formatted storage-image support for both formats. D3D12 supports the required bindings directly. A failed capability gate selects the raster fallback.
 - Desktop OpenGL compute requires a 4.3 or newer compatibility context. The GL backend gates both compute capability reporting and its pipeline/buffer/dispatch methods on `GLEW_VERSION_4_3`; the Windows 3.3 context and OpenGL ES are raster-only fallbacks.
 - D3D12 and Vulkan share HLSL sources, but Vulkan's HLSL-to-SPIR-V path can expose differences in interpolation, semantics, resource mapping, and depth behavior.

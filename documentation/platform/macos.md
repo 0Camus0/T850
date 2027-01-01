@@ -96,9 +96,10 @@ Key conventions:
   Vulkan scenes 0, 1, 2, 5 and 6 are identical with 2 or 3 frames in flight, and
   all six scenes (0, 1, 2, 5, 6, 7) are identical with 3.
 - Asynchronous compute readback tickets are delivered when their frame slot is
-  reused, never earlier and never by waiting (Vulkan/MoltenVK and D3D12 follow
-  the same strict slot-waited rule and never accept on a fence-status poll;
-  pending readback staging buffers are released in `DestroyDriver()`); see
+  reused, never earlier and never by waiting (Vulkan/MoltenVK and Metal use
+  per-slot wait generations; D3D12 delivers after `m_framesInFlight` completed
+  frames once `WaitForFrameSlot` has run, never on a fence-status poll; pending
+  readback staging buffers are released in `DestroyDriver()`); see
   [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work).
 - Resize and minimise reset the tracked viewport and scissor to the new attachment size and the
   scissor is clamped to the live attachment (shrinking the window no longer aborts with Metal API

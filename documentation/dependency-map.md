@@ -55,6 +55,7 @@ This document cross-links the subsystem documentation and shows the major class/
 | Runtime control descriptors, `SceneProps` mappings, or profiles | [SceneSetup descriptors](scenes/scene-setup-descriptors.md) | [Scene format and runtime](scenes/scene-format-and-runtime.md), [FrameworkImGui runtime UI](editor/imgui-system.md), [Textures, samplers, and IBL](rendering/textures-and-ibl.md) |
 | Runtime diagnostics, frame dumps, telemetry, or profiling | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
 | Backyard water simulation, VOF fluid kernels, or pressure solve | [Backyard water simulation](scenes/backyard-water-simulation.md) | [Compute shader implementation](rendering/compute-shader-implementation.md), [Shader management](rendering/shader-management.md), [Backyard water remaining work](scenes/backyard-water-remaining-work.md) |
+| Compute kernel HLSL, SPIR-V validity, or WebGPU compute pipeline fallback | [Compute shader implementation](rendering/compute-shader-implementation.md) | [t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md), [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md), [t850-error-triage](../.github/skills/t850-error-triage/SKILL.md) |
 | Vulkan compute readback or GPU timestamp profiling | [Compute shader implementation](rendering/compute-shader-implementation.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md) | [Debug and diagnostics](debug/diagnostics.md), [Platform event loop](architecture/platform-event-loop.md) |
 
 ## High-level class dependencies
@@ -355,7 +356,7 @@ Key documents:
 flowchart LR
   PbfFluid["PbfFluid::Step / StepSorted"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (25 PBF kernels)"]
   Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl + CS_PbfUnsort.*"]
-  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout (D3D11 / GL / Vulkan / WebGPU overrides)"]
+  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout / SupportsComputeStorageBindings / SupportsComputeThreadGroup"]
   Limits --> Gate{"All 10 kernels fit limits before creation + pipelines exist + 64/256 threadgroups?"}
   Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity)"]
   Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity)"]
@@ -368,12 +369,38 @@ or threadgroup size (64 particle, 256 scan) touches the manifest, all
 three shader forms, `PbfFluid::CreatePipelines`/`StepSorted`, and the
 `t850-compute-kernel` skill; changing a driver limit (`MaxComputeUAVs`,
 `MaxComputeStorageBuffersPerStage`, WebGPU's dynamic-storage-buffer
-override) touches the sorted enablement gate. Scene 8 affected docs/skills:
+override, `SupportsComputeStorageBindings`, `SupportsComputeThreadGroup`)
+touches the sorted enablement gate. WebGPU compute pipeline creation uses a
+validation error scope (`WebGPUContext::Push/PopValidationErrorScope`) so a
+failed pipeline returns null without poisoning `WebGPUContext::Health`, and the
+grid fallback still builds; uncaptured device errors still stop the app.
+Scene 8 affected docs/skills:
 [compute shader implementation](rendering/compute-shader-implementation.md),
 [native Metal shaders](rendering/metal-shaders.md),
 [t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md),
 [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md),
 [t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md).
+
+## Compute kernel SPIR-V validation
+
+```mermaid
+flowchart LR
+  HLSL["Assets/Shaders/CS_*.hlsl"] --> Script["scripts/validation/check_compute_spirv.py"]
+  Manifest["compute_kernels.json + shader_permutations.json (entry, permutations, defines, T850_SPIRV/T850_VULKAN)"] --> Script
+  Script --> Glslang["glslangValidator -D -V -S comp -e entry --auto-map-bindings --auto-map-locations -Od --target-env vulkan1.0"]
+  Glslang --> Val["spirv-val --target-env vulkan1.0"]
+  Val -->|exit 0| Pass["All CS_*.hlsl valid"]
+  Val -->|exit 1| Fail["Names the invalid shader"]
+  Script -->|tools missing| Skip["exit 77 SKIP (never PASS)"]
+```
+
+`check_compute_spirv.py` is the automated guard for the HLSL rule "no buffer or
+texture as a function parameter" and for any glslang `-Od` SPIR-V regression. It
+runs in the `steamdeck` CI job after installing `glslang-tools` and
+`spirv-tools`, and locally wherever the tools exist (`GLSLANG`/`SPIRV_VAL` or
+`PATH`; exit 77 is SKIP, not PASS). See
+[compute shader implementation](rendering/compute-shader-implementation.md) and
+[t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md).
 
 ## Native Metal backend flow
 

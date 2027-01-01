@@ -23,7 +23,9 @@ DEFINES = ['T850_SPIRV=1', 'T850_VULKAN=1', 'T850_GL=1']
 
 def generate(source: str, check_only: bool) -> bool:
     path = SHADERS / Path(source).name
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    # Hash the LF form so a CRLF checkout (core.autocrlf=true) stamps the same
+    # hlsl-sha256 as the committed LF file and check_gl_twins.py accepts it.
+    digest = hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:
         spv = Path(tmp) / f'{path.stem}.spv'
         raw = Path(tmp) / f'{path.stem}.raw.glsl'

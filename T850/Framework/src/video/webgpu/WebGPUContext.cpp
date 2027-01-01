@@ -235,6 +235,38 @@ bool WebGPUContext::GetHealthError(std::string& diagnostic) const {
   return !diagnostic.empty();
 }
 
+void WebGPUContext::PushValidationErrorScope() {
+  if (device) device.PushErrorScope(wgpu::ErrorFilter::Validation);
+}
+
+std::string WebGPUContext::PopValidationErrorScope() {
+  if (!device) return {};
+  struct Result {
+    bool done = false;
+    wgpu::PopErrorScopeStatus status = wgpu::PopErrorScopeStatus::Error;
+    wgpu::ErrorType type = wgpu::ErrorType::NoError;
+    std::string message;
+  };
+  auto result = std::make_shared<Result>();
+  const auto future = device.PopErrorScope(wgpu::CallbackMode::WaitAnyOnly,
+    [result](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView message) {
+      result->done = true;
+      result->status = status;
+      result->type = type;
+      if (type != wgpu::ErrorType::NoError) result->message = Message(message);
+    });
+#ifdef __EMSCRIPTEN__
+  const auto waitStatus = instance.WaitAny(future, UINT64_MAX);
+#else
+  const auto waitStatus = instance.WaitAny(future, 30'000'000'000ULL);
+#endif
+  if (waitStatus != wgpu::WaitStatus::Success || !result->done)
+    return "GPU validation error scope did not complete";
+  if (result->status != wgpu::PopErrorScopeStatus::Success || result->type != wgpu::ErrorType::NoError)
+    return result->message.empty() ? "GPU validation error" : result->message;
+  return {};
+}
+
 void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight) {
   Require(!instance, "Context is already initialized");
 #ifdef __EMSCRIPTEN__

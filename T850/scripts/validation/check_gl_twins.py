@@ -54,7 +54,11 @@ UNREGISTERED = [
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Windows checkouts with core.autocrlf=true store HLSL with CRLF; banners are
+    # stamped from the LF bytes committed to the repository, so normalise line
+    # endings before hashing (existing LF hashes stay unchanged).
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def read_header(path: Path) -> list[str]:

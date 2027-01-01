@@ -602,10 +602,13 @@ jobs:
         with:
           lfs: false
 
-      - name: Install podman
+      - name: Install podman and shader validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y podman
+          sudo apt-get install -y podman glslang-tools spirv-tools
+
+      - name: Validate compute shader SPIR-V
+        run: python3 T850/scripts/validation/check_compute_spirv.py
 
       - name: Clone vcpkg
         run: |

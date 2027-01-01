@@ -448,6 +448,19 @@ and never waits. Ordinary render-graph execution never maps or waits. Device hea
 dispatch, and readback so validation or device-loss failures surface through the normal
 WebGPU diagnostics.
 
+**A failed pipeline does not poison later pipelines.** `WebGPUComputePipeline::Create`
+and `GetVariant` wrap shader-module, bind-group-layout, pipeline-layout and pipeline
+creation in a validation error scope (`WebGPUContext::PushValidationErrorScope` /
+`PopValidationErrorScope`, waiting on `wgpu::Device::PopErrorScope`). A validation error
+is returned to that pipeline, logged as
+`[WebGPU][Compute] Pipeline '<name>' failed: <Dawn text>`, and makes
+`CreateComputePipeline` return null; it does not reach the uncaptured-error callback and
+therefore does not set `WebGPUContext::Health`. The next pipeline creates normally, so
+`PbfFluid` can fall back to the fixed-capacity grid path when a sorted pipeline fails.
+Uncaptured errors (device loss, out-of-memory/internal) still call `Health::Fail`, and
+`CheckHealth()` still stops the app. A lazily created non-filtering variant that fails is
+cached as failed and returns false from dispatch without touching Health.
+
 **Device limits follow the adapter (`a9a8d6d`).** The device requests the adapter's
 `maxStorageBufferBindingSize`, `maxBufferSize`, `maxStorageBuffersPerShaderStage` and
 `maxDynamicStorageBuffersPerPipelineLayout`, logged as `[WebGPU] storage limits: ...`.
@@ -596,6 +609,40 @@ generic typed resource resolution and dispatch.
 
 ## Compute shaders
 
+### Kernel source rules and SPIR-V validation
+
+**No buffer or texture as a function parameter in HLSL.** Pass indices/values, not
+`StructuredBuffer<...>`, `RWStructuredBuffer<...>`, `Buffer<...>`, `Texture*` or
+`SamplerState` parameters; read the global binding instead. glslang compiled without
+optimisation (the engine's setting) emits invalid SPIR-V for a buffer parameter
+(`VUID-VkShaderModuleCreateInfo-pCode-08737`), which lost the Vulkan device on Windows for
+`CS_PbfSortedSolve` `Collide`.
+
+`T850/scripts/validation/check_compute_spirv.py` checks every `CS_*.hlsl` under
+`T850/Assets/Shaders` (manifest kernels with their entry point and permutation defines from
+`compute_kernels.json` / `shader_permutations.json`, the runtime
+`SEED_DIVERGENT` variant of `CS_FluidSeed3D`, and the unregistered volume kernels with
+entry `CS`). It runs:
+
+```bash
+python3 T850/scripts/validation/check_compute_spirv.py
+GLSLANG=/path/glslangValidator SPIRV_VAL=/path/spirv-val \
+  python3 T850/scripts/validation/check_compute_spirv.py --shaders T850/Assets/Shaders
+```
+
+The script translates each shader with `glslangValidator -D -V -S comp -e <entry>
+--auto-map-bindings --auto-map-locations -Od --target-env vulkan1.0` and the engine's
+`T850_SPIRV=1` / `T850_VULKAN=1` plus manifest defines, then runs
+`spirv-val --target-env vulkan1.0` on the result. `-Od` is required: without it
+glslangValidator post-processes the SPIR-V and hides invalid HLSL output the engine emits.
+Exit code `0` means every shader validated; `1` names the invalid shader (and prints the
+glslang/spirv-val diagnostic); `77` is **SKIP** because `glslangValidator` or `spirv-val`
+is missing (`--glslang`, `--spirv-val`, `GLSLANG`, `SPIRV_VAL` or `PATH`; SKIP is never
+PASS). The steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs the script.
+The compute SPIR-V check passes all 72 shader files / 74 manifest variants with glslang
+16.2.0 and SPIRV-Tools 1.4.341.0 on macOS; restoring the old `Collide` buffer parameter
+makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`.
+
 ### Sorted PBF neighbour path (scene 8)
 
 `PbfFluid` has two forms of the same solver. The sorted-by-cell path below is
@@ -626,13 +673,19 @@ must still cover every block and preserve the exclusive prefix — the earlier
 The sorted path is enabled (and is the default) in
 `PbfFluid::CreatePipelines` only when all ten pipelines exist and the
 driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
-`MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits cover every
-sorted kernel; the limits are checked against the manifest bindings
-before any sorted pipeline is created, so a device with only 4 dynamic
-storage buffers (WebGPU's default) skips the sorted path without a failed
-pipeline layout. When it is disabled or a sorted dispatch (or the scratch
-allocation) fails before the unsort, the grid path runs that substep from the
-untouched `Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
+`MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits,
+`SupportsComputeStorageBindings()` and the 64x1x1 / 256x1x1
+`SupportsComputeThreadGroup()` shapes cover every sorted kernel; the limits are
+checked against the manifest bindings before any sorted pipeline is created, so
+a device with only 4 dynamic storage buffers (WebGPU's default) skips the sorted
+path without a failed pipeline layout. Each kernel chain (including the
+non-sorted PBF kernels) also checks its 64x1x1 threadgroup before creation, and
+the post-creation check verifies the reflected layout and threadgroup sizes.
+When it is disabled or a sorted dispatch (or the scratch allocation) fails
+before the unsort, the grid path runs that substep from the untouched
+`Predicted` buffer; on WebGPU a failed pipeline creation is isolated by its
+validation error scope (see "WebGPU/Dawn implementation") and returns null
+without poisoning the grid pipelines. The Metal `SortSums`/`SortCells` kernels
 declare their `threadgroup` storage inside the kernel body: the Metal
 encoder binds only argument buffers and never calls `setThreadgroupMemory`,
 so a `[[threadgroup(0)]]` parameter fails the debug layer. HLSL/GL scan

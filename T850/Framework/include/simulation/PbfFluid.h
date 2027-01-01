@@ -372,9 +372,9 @@ namespace t850 {
     std::unique_ptr<ComputePipeline> m_solve;
     // Sorted-by-cell path (see the pipeline comment at the top). Enabled in
     // CreatePipelines only when every pipeline exists and the driver's
-    // UAV / storage-buffer / dynamic-storage-buffer limits cover the widest
-    // sorted kernel; those limits are checked before any sorted pipeline is
-    // created.
+    // UAV / storage-buffer / dynamic-storage-buffer, storage-binding and
+    // threadgroup limits cover the widest sorted kernel; those limits are
+    // checked before any sorted pipeline is created.
     enum SortedKernel {
       kSortedSortClear = 0, kSortedSortCount, kSortedSortSums, kSortedSortBlocks,
       kSortedSortCells, kSortedSortScatter, kSortedSortedDensity, kSortedSortedSolve,

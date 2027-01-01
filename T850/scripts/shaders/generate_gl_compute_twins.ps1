@@ -104,7 +104,21 @@ if ($Kernel.Count -gt 0) {
 }
 
 function Get-Sha256([string]$Path) {
-    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Hash the LF form: a Windows checkout with core.autocrlf=true stores HLSL
+    # with CRLF, but existing banners were stamped from the committed LF bytes.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $normalized = New-Object System.Collections.Generic.List[byte]
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -eq 13 -and ($i + 1) -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
+        $normalized.Add($bytes[$i])
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($normalized.ToArray())
+    } finally {
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
 }
 
 $tempRoot = if ($KeepIntermediateDir) { $KeepIntermediateDir } else { Join-Path $env:TEMP ('t850-gl-twins-' + [Guid]::NewGuid().ToString('n').Substring(0, 8)) }

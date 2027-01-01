@@ -75,6 +75,30 @@ wgpu::TextureFormat ToWebGPUStorageFormat(ComputeStorageFormat format) {
 void Require(bool success, const char* message) {
   if (!success) Require(false, std::string(message));
 }
+// Keeps a validation error produced while creating one pipeline inside its own
+// scope: PopValidationErrorScope returns the message and Dawn does not send it
+// to the uncaptured-error callback, so Health stays clean for the next pipeline
+// and for PbfFluid's grid fallback. Real device errors still reach Health::Fail.
+class ScopedValidationErrorScope {
+public:
+  explicit ScopedValidationErrorScope(webgpu::WebGPUContext& context) : m_context(context) {
+    m_context.PushValidationErrorScope();
+  }
+  ~ScopedValidationErrorScope() {
+    if (m_popped) return;
+    try { (void)m_context.PopValidationErrorScope(); } catch (...) {}
+  }
+  ScopedValidationErrorScope(const ScopedValidationErrorScope&) = delete;
+  ScopedValidationErrorScope& operator=(const ScopedValidationErrorScope&) = delete;
+  std::string Pop() {
+    if (m_popped) return {};
+    m_popped = true;
+    return m_context.PopValidationErrorScope();
+  }
+private:
+  webgpu::WebGPUContext& m_context;
+  bool m_popped = false;
+};
 struct WebGPUBufferData {
   wgpu::Buffer gpu;
   uint64_t size = 0;
@@ -862,11 +886,16 @@ public:
   wgpu::PipelineLayout pipelineLayout;
   wgpu::ComputePipeline pipeline;
   std::string entryPoint;
+  std::string debugName;
   std::vector<wgpu::BindGroupLayoutEntry> bindingEntries;
   struct Variant {
     wgpu::BindGroupLayout bindings;
     wgpu::PipelineLayout layout;
     wgpu::ComputePipeline pipeline;
+    // Validation error captured by this variant's error scope; non-empty means
+    // the variant failed without touching WebGPUContext::Health.
+    std::string validationError;
+    bool failureLogged = false;
     // Same idea as the render path: one new group per dispatch (~470 a solver frame) ran Firefox
     // out of GPU memory, because it frees them only when JavaScript garbage-collects.
     std::map<std::vector<uint64_t>, wgpu::BindGroup> cache;
@@ -876,7 +905,7 @@ public:
 
   Variant& GetVariant(uint64_t nonFiltering) {
     auto& variant = variants[nonFiltering];
-    if (variant.pipeline) return variant;
+    if (variant.pipeline || !variant.validationError.empty()) return variant;
     auto entries = bindingEntries;
     for (auto& entry : entries) {
       if (entry.binding < 64 && (nonFiltering & (uint64_t(1) << entry.binding))) {
@@ -886,17 +915,22 @@ public:
           entry.sampler.type = wgpu::SamplerBindingType::NonFiltering;
       }
     }
-    wgpu::BindGroupLayoutDescriptor binding{};
-    binding.entryCount = entries.size(); binding.entries = entries.data();
-    variant.bindings = state.context.device.CreateBindGroupLayout(&binding);
-    wgpu::PipelineLayoutDescriptor layout{};
-    layout.bindGroupLayoutCount = 1; layout.bindGroupLayouts = &variant.bindings;
-    variant.layout = state.context.device.CreatePipelineLayout(&layout);
-    wgpu::ComputePipelineDescriptor descriptor{};
-    descriptor.layout = variant.layout;
-    descriptor.compute.module = module;
-    descriptor.compute.entryPoint = entryPoint.c_str();
-    variant.pipeline = T8_TELEMETRY_CALL("pipeline.create.compute", state.context.device.CreateComputePipeline(&descriptor));
+    {
+      ScopedValidationErrorScope scope(state.context);
+      wgpu::BindGroupLayoutDescriptor binding{};
+      binding.entryCount = entries.size(); binding.entries = entries.data();
+      variant.bindings = state.context.device.CreateBindGroupLayout(&binding);
+      wgpu::PipelineLayoutDescriptor layout{};
+      layout.bindGroupLayoutCount = 1; layout.bindGroupLayouts = &variant.bindings;
+      variant.layout = state.context.device.CreatePipelineLayout(&layout);
+      wgpu::ComputePipelineDescriptor descriptor{};
+      descriptor.layout = variant.layout;
+      descriptor.compute.module = module;
+      descriptor.compute.entryPoint = entryPoint.c_str();
+      variant.pipeline = T8_TELEMETRY_CALL("pipeline.create.compute", state.context.device.CreateComputePipeline(&descriptor));
+      variant.validationError = scope.Pop();
+    }
+    if (!variant.validationError.empty()) variant.pipeline = nullptr;
     T8_TELEMETRY_ADD("gpu.pipeline_creations", 1);
     state.context.CheckHealth();
     return variant;
@@ -1044,14 +1078,25 @@ public:
         Require(webgpu::WriteShaderPackage(packagedRequest, artifact, state.flow, report, g_config.webShaderOutput, diagnostic), diagnostic);
     #endif
 
+      debugName = desc.debugName;
       wgpu::ShaderSourceWGSL source{};
       source.code = artifact.wgsl.c_str();
       wgpu::ShaderModuleDescriptor moduleDescriptor{};
       moduleDescriptor.nextInChain = &source;
       const auto moduleStarted = std::chrono::steady_clock::now();
-      module = T8_TELEMETRY_CALL("shader.module.create", state.context.device.CreateShaderModule(&moduleDescriptor));
+      std::string moduleError;
+      {
+        ScopedValidationErrorScope scope(state.context);
+        module = T8_TELEMETRY_CALL("shader.module.create", state.context.device.CreateShaderModule(&moduleDescriptor));
+        moduleError = scope.Pop();
+      }
       const double moduleMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - moduleStarted).count();
+      if (!moduleError.empty()) {
+        state.context.CheckHealth();
+        T8_LOG_ERROR("[WebGPU][Compute] Pipeline '%s' failed: %s", desc.debugName.c_str(), moduleError.c_str());
+        return false;
+      }
     #ifndef __EMSCRIPTEN__
       if (g_config.flags.compileShaders) {
         const auto& attempt = report.attempts.back();
@@ -1068,6 +1113,11 @@ public:
       bindGroupLayout = variant.bindings;
       pipelineLayout = variant.layout;
       pipeline = variant.pipeline;
+      if (!variant.validationError.empty()) {
+        state.context.CheckHealth();
+        T8_LOG_ERROR("[WebGPU][Compute] Pipeline '%s' failed: %s", desc.debugName.c_str(), variant.validationError.c_str());
+        return false;
+      }
       state.context.CheckHealth();
       Require(static_cast<bool>(pipeline), "Compute pipeline creation failed");
       bindings = desc.bindings;
@@ -1747,6 +1797,14 @@ bool WebGPUDriver::DispatchCompute(ComputePipeline& pipelineBase,
     if (std::find(consumed.begin(), consumed.end(), false) != consumed.end()) return false;
 
     auto& variant = pipeline->GetVariant(nonFiltering);
+    if (!variant.pipeline) {
+      if (!variant.validationError.empty() && !variant.failureLogged) {
+        variant.failureLogged = true;
+        T8_LOG_ERROR("[WebGPU][Compute] Pipeline '%s' failed: %s", pipeline->debugName.c_str(),
+                     variant.validationError.c_str());
+      }
+      return false;
+    }
     std::vector<uint64_t> key;
     key.reserve(entries.size() * 5);
     for (const auto& entry : entries) {

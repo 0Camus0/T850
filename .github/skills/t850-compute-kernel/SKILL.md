@@ -41,6 +41,11 @@ Required conventions:
 ```
 
 - One constant buffer per kernel, at `b0`, matching the host struct **field for field**.
+- **No buffer or texture as a function parameter in HLSL.** Pass indices/values, not
+  `StructuredBuffer<...>`, `RWStructuredBuffer<...>`, `Buffer<...>`, `Texture*` or
+  `SamplerState` parameters: read the global binding instead. glslang without optimisation
+  emits invalid SPIR-V for a buffer parameter (VUID-VkShaderModuleCreateInfo-pCode-08737);
+  `check_compute_spirv.py` catches it.
 - `RWStructuredBuffer` only — scalar atomics only. `InterlockedAdd` on a vector component
   crashes Tint's SPIR-V reader (WebGPU) and has no fallback.
 - Never use `isfinite`/`isnan`/`isinf`, scalar or vector: they lower to `OpIsNan`/`OpIsInf`
@@ -173,7 +178,19 @@ Either add a builder (below) or use a kernel that has one.
 ```bash
 python3 T850/scripts/validation/check_gl_twins.py --shaders T850/Assets/Shaders
 python3 T850/scripts/validation/check_fluid_constants.py
+python3 T850/scripts/validation/check_compute_spirv.py
 ```
+
+`check_compute_spirv.py` translates every `CS_*.hlsl` (manifest entry point and permutation
+defines from `compute_kernels.json` / `shader_permutations.json`, plus `SEED_DIVERGENT` for
+the divergent `CS_FluidSeed3D` variant and the unregistered volume kernels) with
+`glslangValidator -D -V -S comp -e <entry> --auto-map-bindings --auto-map-locations -Od
+--target-env vulkan1.0` and `T850_SPIRV=1 T850_VULKAN=1`, then runs
+`spirv-val --target-env vulkan1.0`. `-Od` matters: without it glslangValidator post-processes
+the SPIR-V and hides invalid output the engine emits. Exit codes: `0` PASS, `1` invalid shader
+(the line names it), `77` SKIP when `glslangValidator` or `spirv-val` is missing (tools come
+from `--glslang`/`--spirv-val`, `GLSLANG`/`SPIRV_VAL`, or `PATH`; SKIP is not PASS). The
+steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs it.
 
 `check_fluid_constants.py` verifies cbuffer size against `constant_count`, the multiple-of-4
 rule, and duplicate sampler registers. Note it only *scans* `CS_Fluid*.hlsl` by default — for a
@@ -217,12 +234,15 @@ dense `t0..` / `u0..` registers in HLSL.
 Binding limits are a capability check, not a platform name: the widest
 sorted kernel uses 3 UAVs, 7 storage buffers and 5 read-only (dynamic)
 storage buffers. `PbfFluid` counts `ReadWriteBuffer` / `ReadOnlyBuffer`
-bindings from the manifest before creating any sorted pipeline, and
-enables the sorted path only when `driver->MaxComputeUAVs()` (D3D11: 8,
-the feature-level 11.0 guarantee), `MaxComputeStorageBuffersPerStage()`
-and `MaxComputeDynamicStorageBuffersPerPipelineLayout()` cover every
-sorted kernel, and the reflected binding layout and threadgroup sizes
-match. Overrides: GL reports `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`,
+(and `ReadWriteTexture`) bindings from the manifest before creating any
+sorted pipeline, and enables the sorted path only when
+`driver->MaxComputeUAVs()` (D3D11: 8, the feature-level 11.0 guarantee),
+`MaxComputeStorageBuffersPerStage()`,
+`MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
+`SupportsComputeStorageBindings()` and `SupportsComputeThreadGroup(64,1,1)`
+/ `SupportsComputeThreadGroup(256,1,1)` cover every sorted kernel, and the
+reflected binding layout and threadgroup sizes match. Overrides: GL reports
+`GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`,
 Vulkan reports the physical device's
 `maxPerStageDescriptorStorageBuffers`, WebGPU reports the device's
 `maxStorageBuffersPerShaderStage` and
@@ -233,8 +253,14 @@ offsets, so `maxStorageBuffersPerShaderStage` alone is not enough for
 `CS_PbfSortedSolve`/`CS_PbfSortedVelocity`); D3D12/Metal keep the
 self-imposed floor of 8 in `BaseDriver` and the default unlimited
 dynamic-storage-buffer limit. On a device with only 4 dynamic storage
-buffers the sorted path is off before a pipeline is created. If a sorted
-dispatch fails before `CS_PbfUnsort`, that substep falls back to the grid path
+buffers the sorted path is off before a pipeline is created. On WebGPU,
+compute shader-module, bind-group-layout, pipeline-layout and pipeline
+creation run inside a validation error scope: a validation failure is
+logged as `[WebGPU][Compute] Pipeline '<name>' failed: <Dawn text>` and
+returns null without storing the message in `WebGPUContext::Health`, so the
+next pipeline and the grid fallback still work; real device errors
+(device loss, OOM/internal) still go through `Health::Fail` and stop the app.
+If a sorted dispatch fails before `CS_PbfUnsort`, that substep falls back to the grid path
 (`Predicted` untouched) and the sorted path is retried on the next
 substep; only a scratch-allocation failure also disables it, until the
 next `CreatePipelines` (a re-seed alone does not re-enable it). After the
@@ -242,10 +268,12 @@ unsort there is no fallback.
 
 **HLSL rule: no buffer or texture as a function parameter.** Pass
 indices/values, not `StructuredBuffer<...>`, `RWStructuredBuffer<...>`,
-`Buffer<...>` or `Texture*` parameters: read the global binding instead.
-glslang without optimisation produces invalid SPIR-V for a buffer
-parameter (VUID-VkShaderModuleCreateInfo-pCode-08737); `CS_PbfSortedSolve`
-`Collide` was the only kernel that did this.
+`Buffer<...>`, `Texture*` or `SamplerState` parameters: read the global
+binding instead. glslang without optimisation produces invalid SPIR-V for a
+buffer parameter (VUID-VkShaderModuleCreateInfo-pCode-08737);
+`CS_PbfSortedSolve` `Collide` was the only kernel that did this.
+`check_compute_spirv.py` runs every kernel through glslang `-Od` and
+`spirv-val` to catch it.
 
 The GLSL files of the sorted kernels are currently the hand-written files in the tree;
 they carry `GENERATED ... hlsl-sha256=...` banners (used by `check_gl_twins.py`) and will
@@ -295,6 +323,10 @@ bin/SteamDeck/Release/DayScene --unattended --api vulkan --game-selftest
 # A scene that actually uses the pass, in compute mode
 bin/SteamDeck/Release/DayScene --unattended --api vulkan --scene N \
   --postProcessMode compute --dump-frame 6 --logLevel info
+
+# SPIR-V validity of every CS_*.hlsl with the engine's glslang -Od flags
+python3 T850/scripts/validation/check_compute_spirv.py
+# Exit 0 PASS, 1 names the invalid shader, 77 SKIP when the tools are missing
 ```
 
 Then prove the pass really dispatched, do not assume it:

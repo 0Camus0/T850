@@ -812,7 +812,11 @@ the prior SM5 FXC/DXBC path. In both flows reflection is used heavily:
 - VS reflection builds the input layout and vertex stride.
 - VS/FS reflection collects CBV/SRV/sampler resources.
 - `BuildRootSignature()` creates inline root CBV parameters and descriptor tables for SRV/samplers.
-- `Set()` binds descriptor heaps, root signature, and a cached PSO.
+- `Set()` binds descriptor heaps, the root signature and a cached PSO, and skips each
+  when its handle matches the last one bound; graphics root descriptor tables are cached
+  the same way. The caches reset with the command list, a root-signature change and
+  `D3D12Driver::InvalidatePipelineStateCache()` (called after direct ImGui binds or a
+  mid-frame command-list reset); a real descriptor-heap change clears the cached tables.
 
 The D3D12 PSO key includes:
 

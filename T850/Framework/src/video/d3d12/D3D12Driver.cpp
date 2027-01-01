@@ -847,17 +847,12 @@ namespace t850 {
       m_commandAllocators[m_currentBackBuffer]->Reset();
       cmdList->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_commandList = cmdList;
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-        m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      cmdList->SetDescriptorHeaps(2, heaps);
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(cmdList.Get());
     }
 
     m_cbRingOffset = 0;
     m_dynamicDescriptorOffset = 0;
-    m_lastPSO = nullptr;
-    m_lastRootSig = nullptr;
     static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     m_frameStarted = true;
   #if T850_ENABLE_GPU_PROFILING
@@ -876,6 +871,50 @@ namespace t850 {
     m_dynamicDescriptorOffset = 0;
     T8_LOG_INFO("[D3D12] BuildPipelineObjects: dynamic descriptor base = %llu",
                 (unsigned long long)m_dynamicDescriptorBase);
+  }
+
+  void D3D12Driver::InvalidatePipelineStateCache() {
+    m_lastPSO = nullptr;
+    m_lastRootSig = nullptr;
+    m_lastDescriptorHeaps[0] = nullptr;
+    m_lastDescriptorHeaps[1] = nullptr;
+    m_lastDescriptorHeapCount = 0;
+    m_graphicsRootTableMask = 0;
+  }
+
+  void D3D12Driver::BindDescriptorHeaps(ID3D12GraphicsCommandList* cmdList) {
+    if (!cmdList) return;
+    ID3D12DescriptorHeap* heaps[] = {
+      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
+      m_heaps[D3D12Heap::SAMPLER].GetHeap()
+    };
+    if (m_lastDescriptorHeapCount == 2 &&
+        m_lastDescriptorHeaps[0] == heaps[0] && m_lastDescriptorHeaps[1] == heaps[1])
+      return;
+    cmdList->SetDescriptorHeaps(2, heaps);
+    // A descriptor-heap change invalidates previously set root descriptor tables on the
+    // command list, so drop the cached graphics table handles as well.
+    m_graphicsRootTableMask = 0;
+    m_lastDescriptorHeaps[0] = heaps[0];
+    m_lastDescriptorHeaps[1] = heaps[1];
+    m_lastDescriptorHeapCount = 2;
+  }
+
+  void D3D12Driver::BindGraphicsRootDescriptorTable(ID3D12GraphicsCommandList* cmdList,
+                                                    UINT rootParameter,
+                                                    D3D12_GPU_DESCRIPTOR_HANDLE handle) {
+    if (!cmdList) return;
+    if (rootParameter >= kTrackedGraphicsRootTables) {
+      cmdList->SetGraphicsRootDescriptorTable(rootParameter, handle);
+      return;
+    }
+    const uint64_t bit = 1ull << rootParameter;
+    if ((m_graphicsRootTableMask & bit) &&
+        m_lastGraphicsRootTables[rootParameter].ptr == handle.ptr)
+      return;
+    cmdList->SetGraphicsRootDescriptorTable(rootParameter, handle);
+    m_lastGraphicsRootTables[rootParameter] = handle;
+    m_graphicsRootTableMask |= bit;
   }
 
   void D3D12Driver::TransitionBackBuffer(D3D12_RESOURCE_STATES nextState) {
@@ -1287,12 +1326,8 @@ namespace t850 {
     // Reopen the command list for any subsequent work in this frame
     m_commandAllocators[m_currentBackBuffer]->Reset();
     m_commandLists[m_currentBackBuffer]->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
-    ID3D12DescriptorHeap* heaps[] = {
-      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-      m_heaps[D3D12Heap::SAMPLER].GetHeap()
-    };
-    m_commandLists[m_currentBackBuffer]->SetDescriptorHeaps(2, heaps);
     InvalidatePipelineStateCache();
+    BindDescriptorHeaps(m_commandLists[m_currentBackBuffer].Get());
 
     // Rebind back buffer render targets, viewport, and scissor
     // (OM state is lost after command list reset)
@@ -1323,13 +1358,8 @@ namespace t850 {
     if (frameOpen) {
       m_commandAllocators[m_currentBackBuffer]->Reset();
       m_commandLists[m_currentBackBuffer]->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-        m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      m_commandLists[m_currentBackBuffer]->SetDescriptorHeaps(2, heaps);
-      m_lastPSO = nullptr;
-      m_lastRootSig = nullptr;
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(m_commandLists[m_currentBackBuffer].Get());
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_commandList = m_commandLists[m_currentBackBuffer];
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     }

@@ -306,11 +306,12 @@ namespace t850 {
     T8_LOG_TRACE("[D3D12] Texture::Set slot=%u name='%s' file='%s' srvGPU=0x%llX", slot, shaderTextureName.c_str(), filepath.c_str(), srvGPU.ptr);
     auto* cmdList = static_cast<const D3D12DeviceContext*>(&deviceContext)->GetCommandList();
     auto* shader = static_cast<D3D12Shader*>(deviceContext.actualShaderSet);
-    if (!shader) return;
+    auto* driver = GetD3D12Driver();
+    if (!shader || !driver) return;
 
     auto it = shader->srvSlots.find(slot);
     if (it != shader->srvSlots.end()) {
-      cmdList->SetGraphicsRootDescriptorTable(it->second, srvGPU);
+      driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(it->second), srvGPU);
     }
     // Bind this texture's sampler with its SRV. Draw paths establish the
     // shader/root signature first, then texture bindings replace its default
@@ -318,7 +319,7 @@ namespace t850 {
     if (hasSampler) {
       auto sit = shader->samplerSlots.find(slot);
       if (sit != shader->samplerSlots.end()) {
-        cmdList->SetGraphicsRootDescriptorTable(sit->second, samplerGPU);
+        driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(sit->second), samplerGPU);
       }
     }
 #ifdef T850_RENDER_TRACE
@@ -347,16 +348,17 @@ namespace t850 {
     T8_LOG_TRACE("[D3D12] Texture::SetVS slot=%u name='%s' file='%s' srvGPU=0x%llX", slot, shaderTextureName.c_str(), filepath.c_str(), srvGPU.ptr);
     auto* cmdList = static_cast<const D3D12DeviceContext*>(&deviceContext)->GetCommandList();
     auto* shader = static_cast<D3D12Shader*>(deviceContext.actualShaderSet);
-    if (!shader) return;
+    auto* driver = GetD3D12Driver();
+    if (!shader || !driver) return;
 
     auto it = shader->srvSlots.find(slot);
     if (it != shader->srvSlots.end()) {
-      cmdList->SetGraphicsRootDescriptorTable(it->second, srvGPU);
+      driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(it->second), srvGPU);
     }
     if (hasSampler) {
       auto sit = shader->samplerSlots.find(slot);
       if (sit != shader->samplerSlots.end()) {
-        cmdList->SetGraphicsRootDescriptorTable(sit->second, samplerGPU);
+        driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(sit->second), samplerGPU);
       }
     }
 #ifdef T850_RENDER_TRACE
@@ -375,11 +377,12 @@ namespace t850 {
     if (!hasSampler) return;
     auto* cmdList = static_cast<const D3D12DeviceContext*>(&deviceContext)->GetCommandList();
     auto* shader = static_cast<D3D12Shader*>(deviceContext.actualShaderSet);
-    if (shader) {
+    auto* driver = GetD3D12Driver();
+    if (shader && driver) {
       auto it = shader->samplerSlots.find(slot);
       if (it == shader->samplerSlots.end()) return;
       T8_LOG_TRACE("[D3D12] Texture::SetSampler slot=%u file='%s'", slot, filepath.c_str());
-      cmdList->SetGraphicsRootDescriptorTable(it->second, samplerGPU);
+      driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(it->second), samplerGPU);
     }
   }
 

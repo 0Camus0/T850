@@ -883,10 +883,10 @@ kernel void CS(uint3 id [[thread_position_in_grid]], constant T850Args& args [[b
     const float foamCover = float(args.rw14[wwBase + 1u]) / 4096.0f;
     const float bubbleCover = float(args.rw14[wwBase + 2u]) / 4096.0f;
     const float sparkle = float(args.rw14[wwBase + 3u]) / 65535.0f;
-    args.rw14[wwBase + 0u] = 0u;
-    args.rw14[wwBase + 1u] = 0u;
-    args.rw14[wwBase + 2u] = 0u;
-    args.rw14[wwBase + 3u] = 0u;
+    if (sprayCover > 0.0f) args.rw14[wwBase + 0u] = 0u;
+    if (foamCover > 0.0f) args.rw14[wwBase + 1u] = 0u;
+    if (bubbleCover > 0.0f) args.rw14[wwBase + 2u] = 0u;
+    if (sparkle > 0.0f) args.rw14[wwBase + 3u] = 0u;
 
     const float3 sunWorld = normalize(ToWorld(normalize(cb->SunDirection.xyz), cb));
     float3 sunDown = refract(-sunWorld, float3(0.0f, 1.0f, 0.0f), 1.0f / 1.33f);

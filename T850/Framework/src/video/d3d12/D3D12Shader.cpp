@@ -714,11 +714,7 @@ namespace t850 {
     auto* cmdList = static_cast<const D3D12DeviceContext*>(&deviceContext)->GetCommandList();
     auto* driver = GetD3D12Driver();
 
-    ID3D12DescriptorHeap* heaps[] = {
-      driver->m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-      driver->m_heaps[D3D12Heap::SAMPLER].GetHeap()
-    };
-    cmdList->SetDescriptorHeaps(2, heaps);
+    driver->BindDescriptorHeaps(cmdList);
 
     // Determine current RT configuration for PSO
     uint8_t numRTVs = 1;
@@ -738,11 +734,13 @@ namespace t850 {
     // Get or create PSO for current state
     ID3D12PipelineState* pso = driver->GetOrCreatePSO(this, numRTVs, rtvFormats, dsvFmt);
 
-    // Skip redundant root signature and PSO binds
+    // Skip redundant root signature and PSO binds. A root signature change invalidates all
+    // graphics root descriptor tables, so the cached table handles are dropped with it.
     ID3D12RootSignature* rootSig = pRootSignature.Get();
     if (rootSig != driver->m_lastRootSig) {
       cmdList->SetGraphicsRootSignature(rootSig);
       driver->m_lastRootSig = rootSig;
+      driver->ResetGraphicsRootDescriptorTables();
     }
     if (pso && pso != driver->m_lastPSO) {
       cmdList->SetPipelineState(pso);
@@ -755,7 +753,8 @@ namespace t850 {
     // this call), so per-texture samplers (e.g. the voxel atlas NEAREST
     // sampler) always win over the aniso default.
     for (const auto& samplerBinding : samplerSlots) {
-      cmdList->SetGraphicsRootDescriptorTable(samplerBinding.second, driver->GetDefaultSamplerGPU());
+      driver->BindGraphicsRootDescriptorTable(cmdList, static_cast<UINT>(samplerBinding.second),
+                                              driver->GetDefaultSamplerGPU());
     }
 #ifdef T850_RENDER_TRACE
     if (T8_TRACE_ACTIVE()) {

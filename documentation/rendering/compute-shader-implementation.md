@@ -275,10 +275,16 @@ never recycled, because it must present.
   compute descriptor set for the frame, keyed by the set layout, every bound
   resource identity and the constant bytes, and clears it with the descriptor pool.
   A dispatch that binds inline `ReadOnlyBuffer` data is never cached: the key cannot
-  see those bytes. D3D12 skips `SetDescriptorHeaps`, the root signature and the PSO
-  when they match the last ones bound. Code that binds any of these directly on the
-  command list (the ImGui backend, a mid-frame command-list reset) must call
-  `D3D12Driver::InvalidatePipelineStateCache()` afterwards.
+  see those bytes. D3D12 skips `SetDescriptorHeaps`, the root signature, the PSO and
+  graphics root descriptor-table binds when they match the last handles recorded on
+  the command list (`D3D12Driver::BindDescriptorHeaps`,
+  `BindGraphicsRootDescriptorTable`). The descriptor-heap cache and the graphics table
+  handles reset with a graphics root-signature change, with every command-list reset
+  (`BeginFrame`, screenshot/RT-dump/readback reopen) and in
+  `InvalidatePipelineStateCache()`; a real descriptor-heap change also clears the
+  cached graphics table handles. Code
+  that binds any of these directly on the command list (the ImGui backend, a mid-frame
+  command-list reset) must call `D3D12Driver::InvalidatePipelineStateCache()` afterwards.
 - **WebGPU bind-group caches.** Firefox frees a bind group only when JavaScript
   garbage-collects it. Creating about 550 a frame (470 compute and 80 render) caused
   `GPUOutOfMemoryError` after 60-70 Backyard balls: around 60,000 render or 125,000
@@ -343,8 +349,11 @@ shader disk-cache hierarchy. Reflection creates:
 The driver validates a complete binding set before recording commands. Buffers and textures
 transition to `NON_PIXEL_SHADER_RESOURCE` or `UNORDERED_ACCESS`; written resources receive a
 UAV barrier; texture wrappers then return to their graphics-readable state. Graphics PSO,
-root-signature, shader, and constant-buffer caches are invalidated after dispatch so the next
-draw cannot reuse stale compute state.
+root-signature, graphics-table, shader, and constant-buffer caches are invalidated after
+dispatch so the next draw cannot reuse stale compute state. `Clear()` and `PopRT()` bind the
+shared offscreen target and leave `CurrentRT` pointing at it in `--offscreen` mode;
+`DispatchCompute` accepts that target (a named render target still rejects the dispatch) and
+leaves its binding in place for the next graphics pass.
 
 Storage-enabled render targets own SRV and UAV descriptors and share their tracked state with
 the owning `D3D12RT`. Diagnostic buffer readback transitions to copy source, copies into a

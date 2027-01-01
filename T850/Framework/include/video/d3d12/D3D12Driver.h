@@ -126,9 +126,19 @@ namespace t850 {
     int RequestComputeReadback(ComputeBuffer& buffer, size_t byteCount) override;
     bool ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) override;
 
-    // Call after binding a PSO, root signature or descriptor heaps directly on the command
-    // list (ImGui, a mid-frame list reset): dispatches and draws skip binds that match the trackers.
-    void InvalidatePipelineStateCache() { m_lastPSO = nullptr; m_lastRootSig = nullptr; }
+    // Call after binding a PSO, root signature, descriptor heaps or descriptor tables directly
+    // on the command list (ImGui, a mid-frame list reset): dispatches and draws skip binds that
+    // match the trackers.
+    void InvalidatePipelineStateCache();
+    // Set the two engine descriptor heaps only when the last recorded bind differs. A real
+    // heap change also drops the cached graphics root descriptor-table handles. Reset with the
+    // command list and by InvalidatePipelineStateCache().
+    void BindDescriptorHeaps(ID3D12GraphicsCommandList* cmdList);
+    // Set a graphics root descriptor table only when the recorded handle for that root parameter
+    // differs. Reset with the graphics root signature, command list and InvalidatePipelineStateCache().
+    void BindGraphicsRootDescriptorTable(ID3D12GraphicsCommandList* cmdList, UINT rootParameter,
+                                         D3D12_GPU_DESCRIPTOR_HANDLE handle);
+    void ResetGraphicsRootDescriptorTables() { m_graphicsRootTableMask = 0; }
 
     // ── Helpers for resource creation ──
     D3D12Heap& GetHeap(D3D12Heap::Type type) { return m_heaps[type]; }
@@ -287,6 +297,11 @@ namespace t850 {
     // Last-bound state for redundancy elimination
     ID3D12PipelineState*   m_lastPSO = nullptr;
     ID3D12RootSignature*   m_lastRootSig = nullptr;
+    ID3D12DescriptorHeap*  m_lastDescriptorHeaps[2] = { nullptr, nullptr };
+    uint32_t               m_lastDescriptorHeapCount = 0;
+    static constexpr uint32_t kTrackedGraphicsRootTables = 64;
+    D3D12_GPU_DESCRIPTOR_HANDLE m_lastGraphicsRootTables[kTrackedGraphicsRootTables] = {};
+    uint64_t               m_graphicsRootTableMask = 0;
 
     int m_uploadBatchDepth = 0;
     ComPtr<ID3D12CommandAllocator>    m_uploadBatchAllocator;

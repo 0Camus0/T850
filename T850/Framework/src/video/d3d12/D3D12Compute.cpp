@@ -699,7 +699,10 @@ namespace t850 {
                    groupCountX, groupCountY, groupCountZ);
       return false;
     }
-    if (CurrentRT >= 0) {
+    // Clear() and PopRT() bind the shared offscreen target and leave CurrentRT pointing at it;
+    // computes still run while that target is bound (the render target state stays valid for
+    // the graphics pass that follows).
+    if (CurrentRT >= 0 && !IsCurrentOffscreenTarget()) {
       T8_LOG_ERROR("[D3D12][Compute] Dispatch requested while render target %d is active", CurrentRT);
       return false;
     }
@@ -878,16 +881,12 @@ namespace t850 {
 
     BeginFrame(FrameTargetMode::Offscreen);
     ID3D12GraphicsCommandList* commandList = GetCmdList();
-    ID3D12DescriptorHeap* heaps[] = {
-      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-      m_heaps[D3D12Heap::SAMPLER].GetHeap()
-    };
+    BindDescriptorHeaps(commandList);
     // P5: the pressure solve dispatches the same pipeline 120 times in a row, so the
     // pipeline state, root signature and descriptor heaps only need setting when they
     // actually change. The graphics path compares against the same trackers, and a compute
     // PSO never equals a graphics one, so it still rebinds its own.
     if (m_lastPSO != pipeline->GetPipelineState() || m_lastRootSig != pipeline->GetRootSignature()) {
-      commandList->SetDescriptorHeaps(2, heaps);
       commandList->SetComputeRootSignature(pipeline->GetRootSignature());
       commandList->SetPipelineState(pipeline->GetPipelineState());
       m_lastPSO = pipeline->GetPipelineState();
@@ -1139,12 +1138,8 @@ namespace t850 {
     WaitForGPU();
     if (frameOpen) {
       if (FAILED(commandList->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr))) return false;
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(), m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      commandList->SetDescriptorHeaps(2, heaps);
-      m_lastPSO = nullptr;
-      m_lastRootSig = nullptr;
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(commandList);
       T8DeviceContext->actualShaderSet = nullptr;
       T8DeviceContext->actualConstantBuffer = nullptr;
       T8DeviceContext->actualIndexBuffer = nullptr;

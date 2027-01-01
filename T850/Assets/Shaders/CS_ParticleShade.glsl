@@ -1,5 +1,5 @@
 #version 430
-// GENERATED from CS_ParticleShade.hlsl by scripts/shaders/generate_gl_compute_twins.ps1, do not edit; hlsl-sha256=bab6bec8fe37458fbc9dbcb75b8e54ec597c2f09129528ac206557966b6ccb94; defines=T850_SPIRV=1,T850_VULKAN=1,T850_GL=1
+// GENERATED from CS_ParticleShade.hlsl by scripts/shaders/generate_gl_compute_twins.ps1, do not edit; hlsl-sha256=0d20aa6734b413f4e5c425de5be096c6dff1e53c3868f28d1af42de63d686dd5; defines=T850_SPIRV=1,T850_VULKAN=1,T850_GL=1
 #if defined(GL_EXT_control_flow_attributes)
 #extension GL_EXT_control_flow_attributes : require
 #define SPIRV_CROSS_FLATTEN [[flatten]]
@@ -193,10 +193,22 @@ void main()
         uint _5728 = WhitewaterBits_1._data[_5712 + 2u];
         float _5729 = float(_5728);
         uint _5734 = WhitewaterBits_1._data[_5712 + 3u];
-        WhitewaterBits_1._data[_5712] = 0u;
-        WhitewaterBits_1._data[_5712 + 1u] = 0u;
-        WhitewaterBits_1._data[_5712 + 2u] = 0u;
-        WhitewaterBits_1._data[_5712 + 3u] = 0u;
+        if (_5717 > 0.0)
+        {
+            WhitewaterBits_1._data[_5712] = 0u;
+        }
+        if (_5723 > 0.0)
+        {
+            WhitewaterBits_1._data[_5712 + 1u] = 0u;
+        }
+        if (_5729 > 0.0)
+        {
+            WhitewaterBits_1._data[_5712 + 2u] = 0u;
+        }
+        if (_5734 > 0u)
+        {
+            WhitewaterBits_1._data[_5712 + 3u] = 0u;
+        }
         vec3 _5752 = normalize(_289.SunDirection.xyz);
         vec3 _5754 = normalize(((_289.CameraRight.xyz * _5752.x) + (_289.CameraUp.xyz * _5752.y)) + (_289.CameraForward.xyz * _5752.z));
         vec3 _5757 = refract(-_5754, vec3(0.0, 1.0, 0.0), 0.75187969207763671875);

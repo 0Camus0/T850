@@ -42,6 +42,7 @@ This document cross-links the subsystem documentation and shows the major class/
 | Shader feature bits or passes | [Shader management](rendering/shader-management.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Render graph](rendering/render-graph.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md) |
 | Texture loading, sampler state, IBL, or cubemap profiles | [Textures, samplers, and IBL](rendering/textures-and-ibl.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [Scene format and runtime](scenes/scene-format-and-runtime.md) |
 | Render pass order or render targets | [Render graph](rendering/render-graph.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Shader management](rendering/shader-management.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Editor overview](editor/editor-overview.md) |
+| D3D12 bind caches, descriptors, or offscreen compute dispatch | [Compute shader implementation](rendering/compute-shader-implementation.md) | [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [GPU resource lifetime](../.github/skills/t850-gpu-resource-lifetime/SKILL.md) |
 | Native Metal backend, Metal shaders, frames in flight, readback delivery, `--shaderFlow` | [Native Metal backend plan](rendering/metal-backend-plan.md) | [Native Metal shaders](rendering/metal-shaders.md), [macOS build and run](platform/macos.md), [iOS build and run](platform/ios.md), [Shader management](rendering/shader-management.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md) |
 | Draw-call behavior | [Geometry rendering flow](rendering/geometry-rendering-flow.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Loading geometry](geometry/loading-geometry.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md) |
 | Skeletal animation | [Animation system](animation/animation-system.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Jolt physics](physics/jolt-physics.md) |
@@ -343,6 +344,13 @@ flowchart LR
   Threads --> Dispatch["Ceiling-divided DispatchCompute X/Y/Z"]
   Depth --> Dispatch
 ```
+
+D3D12 skips unchanged descriptor heaps, root signatures, PSOs and graphics root
+descriptor tables; the caches reset with the command list, a graphics root-signature
+change, a descriptor-heap change (tables) and `D3D12Driver::InvalidatePipelineStateCache()`.
+In `--offscreen` mode
+`DispatchCompute` accepts the shared offscreen target that `Clear()` and `PopRT()`
+leave current.
 
 Key documents:
 

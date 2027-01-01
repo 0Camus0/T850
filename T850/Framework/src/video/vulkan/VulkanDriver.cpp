@@ -6,10 +6,26 @@
  *********************************************************/
 
 #include <utils/Log.h>
+#include <cstdarg>
+#include <cstdio>
 // Anything still allocated when a VMA memory block is destroyed is reported through
 // T8_LOG_ERROR in every build (Debug also keeps VMA's leak assert). The macro must be
 // defined before the first vk_mem_alloc.h include (VulkanDriver.h includes it).
-#define VMA_LEAK_LOG_FORMAT(format, ...) T8_LOG_ERROR("[Vulkan][VMA] " format, __VA_ARGS__)
+// VMA expands it inside vk_mem_alloc.h, so go through this helper: T8_LOG_ERROR's
+// __FILE__ stays at VulkanDriver.cpp instead of embedding the third-party header path.
+namespace t850 {
+  namespace {
+    void LogVmaLeak(const char* format, ...) {
+      char message[2048];
+      va_list args;
+      va_start(args, format);
+      std::vsnprintf(message, sizeof(message), format, args);
+      va_end(args);
+      T8_LOG_ERROR("%s", message);
+    }
+  }
+}
+#define VMA_LEAK_LOG_FORMAT(format, ...) t850::LogVmaLeak("[Vulkan][VMA] " format, __VA_ARGS__)
 
 #include <video/vulkan/VulkanDriver.h>
 

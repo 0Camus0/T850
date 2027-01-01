@@ -51,7 +51,7 @@ This is a **C++23 rendering/game engine** with two primary desktop executables (
 
 ### Build commands (PowerShell)
 
-From `T850/T850/` (the directory that contains `T850.sln`):
+From `T850/` (the directory that contains `T850.sln`):
 
 ```powershell
 # Build all targets (x64 Release)
@@ -71,6 +71,18 @@ From `T850/T850/` (the directory that contains `T850.sln`):
 ```
 
 The build script (`scripts/build.ps1`) auto-discovers MSBuild, sets parallel workers to `cores - 1`, and colors errors/warnings in the output. `-Action` accepts `Build` or `Rebuild` and defaults to `Rebuild`. Override worker count with `$env:T850_BUILD_WORKERS`.
+
+### macOS and iOS builds
+
+macOS and iOS use CMake + Ninja (arm64). From the repository root:
+
+```bash
+bash T850/scripts/macos/BuildMacRelease.sh --configuration Release
+bash T850/scripts/ios/BuildIOS.sh --configuration Release
+```
+
+Use the `t850-macos-build-run` skill for macOS and the
+`t850-ios-build-run` skill for iOS.
 
 ### GUI launcher
 
@@ -99,22 +111,58 @@ Dock (`SDL_HINT_MAC_BACKGROUND_APP=1`), and the app never grabs, hides or warps 
 Never move or click the real cursor or send keystrokes to test input; drive input in-process
 instead (for example `--backyard-pick-test`, which feeds a synthetic `InputManager`).
 
-Use the focused workspace skills for exact procedures. They live in `.github/skills/<name>/SKILL.md`; opencode reads
-them through the `.opencode/skills` link. Read the matching skill before you start:
+Use the focused workspace skills for exact procedures. They live in `.github/skills/<name>/SKILL.md`;
+OpenCode reads them through the `.opencode/skills` link and Claude Code through the `.claude/skills`
+link. Both links point at `.github/skills`, so there is one source. Read the matching skill before
+you start:
 
-- `t850-build-run`
+- `t850-engine` (router: which skill/doc to load for a subsystem)
+- `t850-build-run` (Windows/MSBuild build, run, test, configure)
+- `t850-macos-build-run` (macOS toolchain, Debug/Release/editor builds, scenes, Metal/MoltenVK, self-tests)
+- `t850-ios-build-run` (iOS Simulator and device builds, signing, rotation, smoke test)
+- `t850-metal-backend` (native Metal backend internals: frames/rings, readback, binding caches, shader-flow internals)
+- `t850-metal-shaders` (HLSL to GLSL/Metal twins for macos and ios, limits, picture gates)
+- `t850-apple-release` (macOS/iOS packages, VerifyMacRelease, GitHub jobs, signing, Gatekeeper)
+- `t850-apple-performance` (Mac/Simulator frame and GPU timing, frames in flight, `--profileGpu`, Instruments)
 - `t850-editor-extensions` (external/private editor hosts and static tools)
 - `t850-crash-debugging`
-- `t850-metal-backend` (native Metal backend: --api metal vs vulkan, shader flows, validation, frames/rings, readback, run-safe)
 - `t850-voxel-terrain`
 - `t850-visual-regression`
 - `t850-profiling` (profiler scopes, telemetry counters, upload instrumentation, external tooling)
 - `t850-compute-kernel` (new compute kernels, `compute_kernels.json`, render-graph compute passes, `compute_buffers`)
 - `t850-arm64-gpu-benchmark` (Windows x64/ARM64 GPU, CPU, shader-cost capture and reporting)
-- `t850-platform-deploy`
+- `t850-platform-deploy` (Android, Steam Deck, Linux/SteamRT, Windows artifacts)
 - `t850-error-triage` (find the code behind an `[ERROR]`, a compute fallback, a Dawn/MSBuild or link failure before fixing or rebuilding)
 - `t850-change-self-check` (before every commit: `check_change.py`, gates per changed path, claims, repository rules)
 - `t850-windows-remote-host` (D3D11/D3D12/GL/WebGPU build, run and parity on a Windows machine from Linux)
+- `t850-api-frame-comparison` (same frame across D3D11/D3D12/Vulkan/OpenGL/WebGPU)
+- `t850-deck-performance` (Steam Deck build/deploy and PresentMon performance)
+- `t850-github-ci-validation` (PR/branch GitHub Actions health)
+- `t850-gpu-resource-lifetime` (uploads, staging, fences, retirement, memory)
+- `t850-local-build-validation` (full local build matrix)
+- `t850-scene-runtime-controls` (runtime ImGui controls and scene JSON settings)
+
+`check_change.py` (`.github/skills/t850-change-self-check/scripts/check_change.py`)
+requires every skill to have a valid header, to be listed here and in the
+`t850-engine` router, and to have resolving relative links, and requires
+both skill links to resolve to `.github/skills`.
+
+On Windows, Git creates a real symlink only with `core.symlinks=true` and
+Developer Mode or administrator rights. Without that, `.opencode/skills`
+and `.claude/skills` check out as plain text files containing
+`../.github/skills` and no skill is found. Repair it in that checkout:
+
+```powershell
+git config core.symlinks true
+Remove-Item .opencode/skills, .claude/skills
+git checkout -- .opencode/skills .claude/skills
+```
+
+Then confirm both are links (for example `Get-Item .claude/skills` shows
+`LinkType SymbolicLink`). `.claude/settings.local.json` is local and
+ignored in `.gitignore`.
+
+Tested with Claude Code 2.1.352 on macOS.
 
 ### Solution structure (`T850.sln`)
 

@@ -220,32 +220,20 @@ Watch `[Backyard8][timing]` for sim/wall on scene 8 runs.
 
 ### Metal shader-flow checks (macOS)
 
-Build with CMake + Ninja (`documentation/platform/macos.md`), then run from
-`bin/macOS/Release` with `MTL_DEBUG_LAYER=1`. Check both shader flows on the same
-scene and the iOS target shader set:
-
-```bash
-../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow metal --scene 1 \
-  --width 1280 --height 720 --dump-frame 120 --regressionFixedDt 0.0166666667 \
-  --unattended --logLevel info
-../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow spirv --scene 1 \
-  --width 1280 --height 720 --dump-frame 120 --regressionFixedDt 0.0166666667 \
-  --unattended --logLevel info
-../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow metal --target ios \
-  --scene 1 --width 1280 --height 720 --dump-frame 30 --regressionFixedDt 0.0166666667 \
-  --unattended --logLevel info
-```
-
-Require exit 0, zero `[ERROR]`, `source=native` only under `metal` and
-`source=translated` only under `spirv`, and `target='ios' ... shaders=target`
-for the iOS run. Compare dumps with `scripts/compare_dumps.py REF CAND`; match
-`NOISE_RAW(4x4)` between baseline and candidate, and add `--backyard-spawn-seed 1`
-for repeatable scene 7 dumps. Use `--target ios` to compile the `targets/ios`
-`FS_Mesh`/`FS_Quad` shaders on the Mac. Scene 2 (`q3dm6_mod_3`) exercises MASK
-cutout materials and scene 1 is all OPAQUE; each material key prewarms only its
-own `NO_ALPHA_TEST` variant (scene 1 logs only `noAlphaTest=1`; scene 2 logs both
-`noAlphaTest=0` and `noAlphaTest=1` where keys are shared by MASK and
-OPAQUE/BLEND materials; `--logLevel debug` logs `PSO created ... noAlphaTest=...`).
+Use `t850-metal-shaders` for the flow gates (`metal` strict native,
+`spirv` strict translation, `--target ios` on the Mac) and
+`t850-macos-build-run` for the build and run commands. In short: run the
+same scene under both flows from `bin/macOS/Release`, require exit 0 and
+zero `[ERROR]`, `source=native` only under `metal`, `source=translated`
+only under `spirv`, and `target='ios' ... shaders=target` for the iOS
+target run. Compare dumps with `t850-metal-shaders` section 4; match
+`NOISE_RAW(4x4)` between baseline and candidate, and add
+`--backyard-spawn-seed 1` for repeatable scene 7 dumps. Scene 2
+(`q3dm6_mod_3`) exercises MASK cutout materials and scene 1 is all
+OPAQUE; each material key prewarms only its own `NO_ALPHA_TEST` variant
+(scene 1 logs only `noAlphaTest=1`; scene 2 logs both `noAlphaTest=0`
+and `noAlphaTest=1` where keys are shared by MASK and OPAQUE/BLEND
+materials; `--logLevel debug` logs `PSO created ... noAlphaTest=...`).
 
 ### Quake collision self-test
 

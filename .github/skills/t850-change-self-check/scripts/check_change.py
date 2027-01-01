@@ -545,6 +545,110 @@ def check_android_sdl(repo, changed, check):
                 f"{rel}:{number}: active SDL include <{header}> under OS_ANDROID; "
                 f"Android has no SDL3 headers/library{via}")
 
+def check_skills(repo, check):
+    """Every .github/skills/*/SKILL.md: valid header, listed in AGENTS.md and
+    in the t850-engine router, relative links resolve, and the .opencode /
+    .claude skill links point at .github/skills."""
+    skills_dir = repo / ".github" / "skills"
+    skill_files = sorted(skills_dir.glob("*/SKILL.md")) if skills_dir.is_dir() else []
+    if not skill_files:
+        check.errors.append(".github/skills/*/SKILL.md: no skill files found")
+        return
+    try:
+        agents_text = (repo / "AGENTS.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        agents_text = ""
+    # Membership means an actual list entry, not a passing mention in prose:
+    # AGENTS.md needs a "- `name`" bullet, the router needs a table row
+    # containing "`name`". A bare substring test passes when the entry is
+    # removed but the name survives in a paragraph.
+    agents_bullets = {m.group(1) for line in agents_text.splitlines()
+                      if (m := re.match(r"^\s*-\s+`([A-Za-z0-9_-]+)`", line))}
+    router = skills_dir / "t850-engine" / "SKILL.md"
+    try:
+        router_text = router.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        router_text = ""
+    # Only the "Route the Task" table counts: a row whose second cell is
+    # exactly "`name` skill". Mentions in other tables or prose do not.
+    router_rows = set()
+    for line in router_text.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 2 and re.fullmatch(r"`([A-Za-z0-9_-]+)` skill(?:,.*)?", cells[2]):
+            router_rows.add(re.fullmatch(r"`([A-Za-z0-9_-]+)` skill(?:,.*)?", cells[2]).group(1))
+    for path in skill_files:
+        rel = _repo_relative(repo, path)
+        name = path.parent.name
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != "---":
+            check.errors.append(f"{rel}: missing frontmatter opening ---")
+            continue
+        try:
+            end = lines.index("---", 1)
+        except ValueError:
+            check.errors.append(f"{rel}: frontmatter closing --- not found")
+            continue
+        header = {}
+        for line in lines[1:end]:
+            m = re.match(r"^(name|description|argument-hint)\s*:\s*(.+?)\s*$", line)
+            if m:
+                header[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+        if header.get("name") != name:
+            check.errors.append(f"{rel}: header name {header.get('name')!r} != directory {name!r}")
+        if not header.get("description") or not header["description"].startswith("Use "):
+            check.errors.append(f"{rel}: description must start with 'Use' and say when to use the skill")
+        if not header.get("argument-hint"):
+            check.errors.append(f"{rel}: missing argument-hint")
+        if name not in agents_bullets:
+            check.errors.append(f"{rel}: skill {name} not listed as a bullet in AGENTS.md")
+        if name not in router_rows:
+            check.errors.append(f"{rel}: skill {name} not listed as a table row in t850-engine router")
+        for m in re.finditer(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", text):
+            target = m.group(1)
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            file_part = target.split("#", 1)[0]
+            if not file_part:
+                continue
+            resolved = (path.parent / file_part).resolve()
+            if not resolved.exists():
+                check.errors.append(f"{rel}: relative link {target} does not resolve")
+    for link in (".opencode/skills", ".claude/skills"):
+        link_path = repo / link
+        # Judge the index first: on Windows without symlink support the
+        # working copy can be a plain text file while the index is right.
+        index = git(repo, "ls-files", "-s", "--", link, check=False).splitlines()
+        if index and index[0].split()[1] == "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391":
+            index = []  # intent-to-add placeholder (git add -N): judge the working copy
+        if index:
+            mode, _rest = index[0].split(None, 1)
+            target = git(repo, "show", f":{link}", check=False).rstrip("\n")
+            if mode != "120000" or target != "../.github/skills":
+                check.errors.append(
+                    f"{link}: git index mode {mode} target {target!r}; "
+                    "expected mode 120000 target '../.github/skills' "
+                    "(git config core.symlinks true, delete the file, "
+                    "git checkout -- " + link + "; Developer Mode/admin may be needed)")
+        elif not link_path.exists():
+            check.errors.append(f"{link}: not in the git index and not present in the working copy")
+        if link_path.is_symlink():
+            if (link_path.parent / os.readlink(link_path)).resolve() != skills_dir.resolve():
+                check.errors.append(f"{link}: symlink target does not resolve to .github/skills")
+        elif link_path.exists():
+            # Working copy is a plain file (Windows, core.symlinks off):
+            # warn and repair only if the index itself is right.
+            if index and index[0].split(None, 1)[0] == "120000":
+                check.warnings.append(
+                    f"{link}: plain file in working copy, index is a 120000 symlink; "
+                    "repair with git config core.symlinks true, delete the file, "
+                    "git checkout -- " + link + " (Developer Mode/admin may be needed)")
+            else:
+                check.errors.append(f"{link}: expected a symlink to ../.github/skills")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", help="base ref (default origin/master, else master)")
@@ -654,6 +758,9 @@ def main():
 
     c = Check("android-sdl"); checks.append(c)
     check_android_sdl(repo, changed, c)
+
+    c = Check("skills"); checks.append(c)
+    check_skills(repo, c)
 
     c = Check("json"); checks.append(c)
     for path in sorted(p for p in changed if p.endswith(".json") and (repo / p).is_file()

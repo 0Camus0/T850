@@ -254,6 +254,7 @@ Report:
 
 ## 9. macOS and iOS Simulator Crash Helper
 
+Build/run entry points: `t850-macos-build-run` and `t850-ios-build-run`.
 On macOS and the iOS Simulator there is no CDB. Build the `crashstack` dylibs
 from `T850/scripts/macos/crashstack.c` (the source is tracked; the dylibs are
 ignored build output under `T850/build/metal-port/`). Run the script from the
@@ -326,8 +327,9 @@ the `[CRASH]` stack lands in the same place. Quick Objective-C checks also wrap
 `main` in `@try/@catch` and print the exception so an uncaught `NSException`
 never opens a dialog. `scripts/ios/SmokeTestIOS.sh`
 picks up `build/metal-port/crashstack-iossim.dylib` automatically when present
-(`--crash-helper` / `--no-crash-helper` override). For the full native Metal
-run procedure, see `t850-metal-backend`.
+(`--crash-helper` / `--no-crash-helper` override). The smoke test uninstalls
+the app again at the end, so re-install it before a manual launch. For the
+full run procedure, see `t850-macos-build-run` and `t850-ios-build-run`.
 
 Related documentation:
 

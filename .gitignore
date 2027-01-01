@@ -22,6 +22,8 @@
 **/cloudflare*.local.json
 
 # ── IDE / editor ──
+.claude/settings.local.json
+T850/Assets/.t850-cloud-assets.json
 /T850/.vs/
 /T850/.vscode/
 *.user

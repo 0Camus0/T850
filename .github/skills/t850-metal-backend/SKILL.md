@@ -1,6 +1,6 @@
 ---
 name: t850-metal-backend
-description: "Use when building, running, debugging or changing the T850 native Metal backend on macOS or iOS: --api metal vs --api vulkan, --shaderFlow metal|spirv, MTL_DEBUG_LAYER=1, frames in flight and ring env vars, asynchronous readback delivery, cached-binding invalidation, compute/threadgroup rules, --target ios, or --profileGpu."
+description: "Use when debugging or changing the T850 native Metal backend on macOS or iOS: --api metal vs --api vulkan, --shaderFlow metal|spirv internals, MTL_DEBUG_LAYER=1, frames in flight and ring env vars, asynchronous readback delivery, cached-binding invalidation, compute/threadgroup rules, --target ios, or --profileGpu. Build/run commands live in t850-macos-build-run and t850-ios-build-run."
 argument-hint: "State the platform (macOS or iOS target), backend/shader flow, scene or self-test, frames in flight, and whether the change is rendering, compute, resource lifetime or shader."
 ---
 
@@ -25,35 +25,17 @@ documentation/rendering/metal-shaders.md
 
 ## 1. Build
 
-macOS Release build (CMake + Ninja, Apple Silicon/arm64 only):
-
-```bash
-cd T850
-cmake -S . -B build/perf-metal -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DT850_ENABLE_GPU_PROFILING=OFF
-cmake --build build/perf-metal --target DayScene T8ditor -j 4
-```
-
-Use a build directory name that identifies the work; do not reuse the Windows
-or Deck build directories. Outputs are in `T850/bin/macOS/Release/` and are
-staged with `config.json` and asset links. Run binaries from that directory.
-
-For `--profileGpu`, configure a separate build with
-`-DT850_ENABLE_GPU_PROFILING=ON` (default OFF); `--profileGpu` requires it and
-the Metal strategy is `MetalGpuTimestampBackend` (`MTLCommonCounterSetTimestamp`
-with `MTLCommandBuffer` whole-frame fallback). See
-`documentation/rendering/gpu-timestamp-profiling.md`. Profiling-ON and
-profiling-OFF binaries are different builds; do not mix them.
-
-Native-only build (no glslang/SPIRV-Cross translator; always on for iOS):
-
-```bash
-cmake -S . -B build/macos-native-only -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DT850_METAL_NATIVE_ONLY=ON -DT850_BUILD_EDITOR=OFF
-cmake --build build/macos-native-only --target DayScene -j 4
-```
-
-It writes to `bin/macOS-NativeOnly/Release`; `--shaderFlow spirv` is rejected.
+Build commands live in `t850-macos-build-run` (Debug/Release, editor,
+native-only) and `t850-ios-build-run` (Simulator and device). The short
+version: `BuildMacRelease.sh` builds `DayScene` + `T8ditor` into
+`T850/bin/macOS/<Config>/` under one build lock with `-j 4`; native-only
+adds `-DT850_METAL_NATIVE_ONLY=ON` and writes
+`bin/macOS-NativeOnly/Release`. For `--profileGpu`, configure a separate
+build with `-DT850_ENABLE_GPU_PROFILING=ON` (default OFF); the Metal
+strategy is `MetalGpuTimestampBackend` (`MTLCommonCounterSetTimestamp`
+with `MTLCommandBuffer` whole-frame fallback; see
+`t850-apple-performance`). Profiling-ON and profiling-OFF binaries are
+different builds; do not mix them.
 
 ## 2. Run Rules
 
@@ -68,16 +50,8 @@ Python, CMake, git and Apple tools start normally without `run-safe.sh`.
 Environment variables go in front of the wrapper. Always pass `--unattended`
 and an explicit `--scene` (or `--sceneFile`) to DayScene; small Objective-C
 check programs also wrap `main` in `@try/@catch` and print the exception so an
-uncaught `NSException` never opens a dialog:
-
-```bash
-cd T850/bin/macOS/Release
-# once: build the crash helper dylibs into T850/build/metal-port/
-../../../scripts/macos/BuildCrashStack.sh
-MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
-  --api metal --scene 1 --width 1280 --height 720 \
-  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
-```
+uncaught `NSException` never opens a dialog. The worked run-safe examples
+(scene dumps, T8ditor, `MTL_DEBUG_LAYER=1`) live in `t850-macos-build-run`.
 
 - `run-safe.sh` sets `DYLD_INSERT_LIBRARIES` directly in the child immediately
   before it execs the program (and ignores the caller's value), because macOS
@@ -122,7 +96,7 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
   Simulator dylib is loaded with
   `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=<abs>/T850/build/metal-port/crashstack-iossim.dylib`
   when launching through `xcrun simctl` (`scripts/ios/SmokeTestIOS.sh`
-  auto-detects it). See `t850-crash-debugging`.
+  auto-detects it, on the booted Simulator first). See `t850-crash-debugging`.
 - `MTL_DEBUG_LAYER=1` enables Metal API validation; read its output before
   trusting a silent exit. Zero `[ERROR]` lines and an exit code of 0 are both
   required.
@@ -169,20 +143,11 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
 
 ### iOS simulator/device build
 
-From `T850/` with Xcode iOS SDKs installed:
-
-```bash
-cmake -S . -B build/ios-simulator-release -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
-  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphonesimulator \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DT850_BUILD_EDITOR=OFF
-cmake --build build/ios-simulator-release --target DayScene -j 4
-```
-
-Simulator runs use `xcrun simctl launch --console --terminate-running-process
-<udid> com.t850.dayscene --api metal --unattended --scene N ...`; pass
-environment variables with `SIMCTL_CHILD_<NAME>`. The simulator is not a
-device; record both separately. See `documentation/platform/ios.md`.
+Simulator and device builds, install, signing and rotation live in
+`t850-ios-build-run` (`BuildIOS.sh`, on the iPhone 17 Simulator,
+`SIMCTL_CHILD_<NAME>` environment, leave the device booted). The simulator
+is not a device; record both separately. See
+`documentation/platform/ios.md`.
 
 ## 3. Metal Runtime Invariants
 
@@ -295,6 +260,10 @@ physical iOS device, interactive resize/suspend) rather than implying coverage.
 
 Related skills:
 
+- `t850-macos-build-run`
+- `t850-ios-build-run`
+- `t850-metal-shaders`
+- `t850-apple-performance`
 - `t850-build-run`
 - `t850-gpu-resource-lifetime`
 - `t850-crash-debugging`

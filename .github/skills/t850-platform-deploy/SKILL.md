@@ -1,6 +1,6 @@
 ---
 name: t850-platform-deploy
-description: "Use when asked to build, sign, install, deploy, launch, package, or publish T850 for Android, Steam Deck, Linux/SteamRT, or Windows release artifacts."
+description: "Use when asked to build, sign, install, deploy, launch, package, or publish T850 for Android, Steam Deck, Linux/SteamRT, Windows release artifacts, or Apple packages (macOS/iOS details live in t850-macos-build-run, t850-ios-build-run and t850-apple-release)."
 argument-hint: "State platform, configuration, ABI/device/Deck host, and whether to build, install, run, package, or publish."
 ---
 
@@ -183,6 +183,14 @@ Every new Framework source must be in Visual Studio, desktop/Steam CMake, and An
 ```powershell
 .\scripts\ValidateBuildRegistration.ps1
 ```
+
+## macOS and iOS
+
+Use `t850-macos-build-run` for macOS Debug/Release/editor builds and
+`t850-ios-build-run` for Simulator/device builds and signing. Packages
+and the GitHub `macos`/`ios` jobs live in `t850-apple-release`
+(`PackageMacRelease.sh`, `VerifyMacRelease.sh`, `BuildIOS.sh`).
+Apple packages are ad-hoc signed, not notarised yet.
 
 ## Detailed Guides
 

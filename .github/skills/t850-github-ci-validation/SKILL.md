@@ -1,6 +1,6 @@
 ---
 name: t850-github-ci-validation
-description: "Use when asked to ensure a T850 pull request or pushed branch is green in GitHub Actions; monitor Windows, Android, Steam Deck, and registration jobs; verify checks belong to the current head SHA; diagnose failed jobs; rerun infrastructure failures; or report PR build health."
+description: "Use when asked to ensure a T850 pull request or pushed branch is green in GitHub Actions; monitor Windows, Android, Steam Deck, macOS, iOS, browser WebGPU and registration jobs; verify checks belong to the current head SHA; diagnose failed jobs; rerun infrastructure failures; or report PR build health."
 argument-hint: "State PR number or branch/SHA, whether pushing is authorized, and whether to monitor only or diagnose/fix failures."
 ---
 
@@ -113,13 +113,24 @@ build (ARM64, Release)
 android (arm64-v8a, arm64-v8a, arm64-android)
 android (x86_64, x86_64, x64-android)
 steamdeck
+browser-webgpu (x64)
+browser-webgpu (ARM64)
+macos
+ios
 ```
 
 The `release` job is expected to be skipped for ordinary pull requests because it runs only for `v*` tags. A skipped release job is not a PR failure.
 
 For a tagged release, require `Validate assembled release packages` before the
 GitHub Release step. It validates Windows ZIP, Android APK and Steam tarball
-contents, rejects unsigned APK names and emits `SHA256SUMS.txt`.
+contents, rejects unsigned APK names and emits `SHA256SUMS.txt`. It also
+requires exactly one of each Apple package in `artifacts/`:
+`T850-macOS-arm64-Release.zip`, `T850-iOS-Simulator-Release.zip` and
+`T850-iOS-Device-Release-unsigned.zip`. The `macos` job runs
+`BuildMacRelease.sh` / `TestMacRelease.sh` / `PackageMacRelease.sh` /
+`VerifyMacRelease.sh` on `xcode-27`; the `ios` job runs `BuildIOS.sh` and
+`SmokeTestIOS.sh` (a booted Simulator is used if one is up) and uploads both
+iOS zips. See `t850-apple-release` for the Apple job details.
 
 Gameplay self-tests run in every Windows matrix cell. Win32/x64 use
 `windows-2022`; ARM64 uses the native `windows-11-arm` runner. Require nonzero

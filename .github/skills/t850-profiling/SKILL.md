@@ -82,6 +82,13 @@ and repeated matched runs rather than assuming a particular nanosecond cost.
   profiler or shader-cache variables; `env -i` plus only the required PATH and
   display variables).
 
+## Apple timing
+
+On macOS/iOS, use `t850-apple-performance` for frames-in-flight rules,
+the profiling-ON build (`-DT850_ENABLE_GPU_PROFILING=ON`), `--profileGpu`
+output checks and Simulator limits. `t850-metal-backend` owns Metal
+frame-slot and readback timing rules.
+
 ## Tool assignment
 
 | Question | Instrument |

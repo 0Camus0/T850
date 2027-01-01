@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Shared macOS/iOS CI environment helpers. Source this file; do not execute it.
 # Sets SOURCE_ROOT (T850/) and REPO_ROOT (repository root), prepares PATH for
-# CMake/Ninja, selects the pinned Xcode 27.3 toolchain and defines small
-# logging/timeout helpers used by the macOS and iOS scripts.
+# CMake/Ninja, selects the Xcode toolchain (27.3 exactly on GitHub Actions,
+# 27.3 or newer on a developer Mac) and defines small logging/timeout helpers
+# used by the macOS and iOS scripts.
 
 if [[ -n "${T850_CI_ENV_SOURCED:-}" ]]; then
   return 0
@@ -30,30 +31,69 @@ t850_require_tools() {
   done
 }
 
-# Pin Xcode 27.3 on purpose: it matches the verified iOS 27.3 SDK. GitHub's
-# xcode-27 runner also installs Xcode 27.0/27.1/27.2 and its default can drift,
-# so prefer /Applications/Xcode_27.3.app explicitly. On a developer Mac with
-# only /Applications/Xcode.app, accept that install when it reports Xcode 27.3.
+# True when $1 is a dotted numeric version (for example 27.3 or 27.10).
+t850_version_is_numeric() {
+  case "$1" in
+    ""|.*|*.|*..*|*[!0-9.]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# Compare dotted numeric versions: succeeds when $1 is >= $2. Each component
+# is compared as a base-10 integer (27.10 > 27.3) and missing components count
+# as 0; bash 3.2 has no sort -V.
+t850_version_ge() {
+  local left="$1" right="$2" l r
+  while [[ -n "${left}" || -n "${right}" ]]; do
+    l="${left%%.*}"
+    r="${right%%.*}"
+    if [[ "${left}" == *.* ]]; then left="${left#*.}"; else left=""; fi
+    if [[ "${right}" == *.* ]]; then right="${right#*.}"; else right=""; fi
+    if (( 10#${l:-0} > 10#${r:-0} )); then return 0; fi
+    if (( 10#${l:-0} < 10#${r:-0} )); then return 1; fi
+  done
+  return 0
+}
+
+# Xcode 27.3 matches the verified iOS 27.3 SDK. GitHub's xcode-27 runner also
+# installs Xcode 27.0/27.1/27.2 and its default can drift, so on GitHub Actions
+# (GITHUB_ACTIONS set) require Xcode 27.3 exactly and prefer
+# /Applications/Xcode_27.3.app explicitly. On a developer Mac accept 27.3 or
+# newer: a newer Xcode warns once and continues, an older one stops.
+# T850_XCODE_APP_DIR overrides the /Applications search root for tests.
 t850_select_xcode() {
   local desired="27.3"
+  local app_dir="${T850_XCODE_APP_DIR:-/Applications}"
   local candidate="${T850_XCODE_DEVELOPER_DIR:-}"
   if [[ -z "${candidate}" ]]; then
-    if [[ -d "/Applications/Xcode_${desired}.app/Contents/Developer" ]]; then
-      candidate="/Applications/Xcode_${desired}.app/Contents/Developer"
-    elif [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
-      candidate="/Applications/Xcode.app/Contents/Developer"
+    if [[ -d "${app_dir}/Xcode_${desired}.app/Contents/Developer" ]]; then
+      candidate="${app_dir}/Xcode_${desired}.app/Contents/Developer"
+    elif [[ -d "${app_dir}/Xcode.app/Contents/Developer" ]]; then
+      candidate="${app_dir}/Xcode.app/Contents/Developer"
     else
-      t850_die "Xcode ${desired} was not found at /Applications/Xcode_${desired}.app or /Applications/Xcode.app. Set T850_XCODE_DEVELOPER_DIR to its Contents/Developer directory."
+      t850_die "Xcode ${desired} was not found at ${app_dir}/Xcode_${desired}.app or ${app_dir}/Xcode.app. Set T850_XCODE_DEVELOPER_DIR to its Contents/Developer directory."
     fi
   fi
   [[ -d "${candidate}" ]] || t850_die "T850_XCODE_DEVELOPER_DIR does not exist: ${candidate}"
-  local version_output
+  local version_output first_line version
   version_output="$(DEVELOPER_DIR="${candidate}" xcodebuild -version 2>&1)" || \
     t850_die "xcodebuild failed with DEVELOPER_DIR=${candidate}: ${version_output}"
-  local version
+  first_line="${version_output%%$'\n'*}"
   version="$(printf '%s\n' "${version_output}" | awk 'NR==1 {print $2}')"
-  if [[ "${version}" != "${desired}" ]]; then
-    t850_die "Xcode ${desired} is required (found ${version} at ${candidate}). Install /Applications/Xcode_${desired}.app or set T850_XCODE_DEVELOPER_DIR."
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    if [[ "${version}" != "${desired}" ]]; then
+      t850_die "Xcode ${desired} is required (found ${version:-unknown} at ${candidate}). Install /Applications/Xcode_${desired}.app or set T850_XCODE_DEVELOPER_DIR."
+    fi
+  else
+    if ! t850_version_is_numeric "${version}"; then
+      t850_die "xcodebuild -version at ${candidate} did not report a numeric Xcode version (first line: '${first_line}'). Expected Xcode ${desired} or newer."
+    fi
+    if ! t850_version_ge "${version}" "${desired}"; then
+      t850_die "Xcode ${desired} or newer is required (found ${version} at ${candidate}). Install /Applications/Xcode_${desired}.app or set T850_XCODE_DEVELOPER_DIR."
+    fi
+    if ! t850_version_ge "${desired}" "${version}"; then
+      t850_warn "Xcode ${version} is newer than the verified ${desired}; continuing locally (CI pins ${desired})."
+    fi
   fi
   export DEVELOPER_DIR="${candidate}"
   local macos_sdk ios_sdk ios_sim_sdk

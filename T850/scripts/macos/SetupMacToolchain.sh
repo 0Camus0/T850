@@ -3,9 +3,9 @@
 # (MoltenVK) target. Nothing here needs root: tools land in
 # ${HOME}/.local/opt and are symlinked into ${HOME}/.local/bin.
 #
-# Prerequisites owned by macOS itself (install Xcode Command Line Tools, then
-# agree to the Xcode license once):
-#   xcode-select --install
+# Prerequisites owned by macOS itself (install full Xcode, not only the Command
+# Line Tools, from the App Store or developer.apple.com, then agree to the Xcode
+# license once):
 #   sudo xcodebuild -license accept
 #
 # Usage:

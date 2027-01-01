@@ -165,9 +165,14 @@ members, fragment position via a `float4 [[position]]` parameter and front
 face via `bool [[front_facing]]`. Location numbers follow the translated
 reference (`VS_Mesh`/`FS_Mesh` compute them from the active `USE_*` defines so
 both stages stay in sync). FS output is a struct with one `[[color(n)]]`
-member per `SV_TARGETn` (`FS_Mesh` `G_BUFFER_PASS` has `color(0..6)` plus
-`[[depth(any)]]`; `SHADOW_MAP_PASS` outputs only depth), `discard` →
-`discard_fragment()`.
+member per `SV_TARGETn` (`FS_Mesh` `G_BUFFER_PASS` has `color(0..6)`), `discard`
+→ `discard_fragment()`. `FS_Mesh` writes no `[[depth(any)]]`: `G_BUFFER_PASS`
+uses raster depth, and `SHADOW_MAP_PASS`/`DEPTH_PRE_PASS` are `fragment void FS`
+functions that only run the alpha-mask discard. The translated flow matches
+because `FS_Mesh.hlsl` has no `SV_Depth` either. `RADIAL_DEPTH_PASS` keeps its
+own `gl_FragDepth` value in `FS_Mesh.glsl` (the only mesh pass with a custom
+depth); GLES 3.0/3.1 also keeps `gl_FragDepth` in the G-buffer and shadow
+passes because it has no clip control.
 
 **Compute.** Each kernel declares its HLSL `[numthreads(x,y,z)]` in a comment:
 

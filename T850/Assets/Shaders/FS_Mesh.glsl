@@ -993,7 +993,6 @@ void main()
     highp float transmissionFactor;
     highp vec2 uv;
     BuildSurface(gl_FrontFacing, color, normal, geoNormal, metallic, roughness, selfShadow, uv, sheenColor, sheenRoughness, clearcoatFactor, clearcoatRoughness, occlusion, dielectricF0, specularWeight, transmissionFactor);
-    highp float outDepth = Pos.z / Pos.w;
 #ifdef ES_30
     colorOut_0 = vec4(color.rgb, specularWeight);
     colorOut_1 = vec4(normal * 0.5 + 0.5, roughness);
@@ -1015,14 +1014,21 @@ void main()
     gl_FragData[5] = vec4(sheenColor, sheenRoughness);
     gl_FragData[6] = vec4(dielectricF0, occlusion);
 #endif
-    gl_FragDepth = outDepth;
+#ifdef GL_ES
+    // GLES 3.0/3.1 has no glClipControl call and keeps the -1..1 clip range, so
+    // Pos.z/Pos.w is not raster depth; desktop GL calls glClipControl(GL_ZERO_TO_ONE)
+    // in GLDriver.cpp.
+    gl_FragDepth = Pos.z / Pos.w;
+#endif
 }
 #elif defined(SHADOW_MAP_PASS)
 void main()
 {
     highp vec4 color = SampleBaseColor(GetTexCoord(TexCoordSets.x));
     ApplyAlphaMask(color);
+#ifdef GL_ES
     gl_FragDepth = Pos.z / Pos.w;
+#endif
 }
 #elif defined(RADIAL_DEPTH_PASS)
 uniform highp mat4 WorldView;
@@ -1031,6 +1037,7 @@ void main()
     highp vec4 color = SampleBaseColor(GetTexCoord(TexCoordSets.x));
     ApplyAlphaMask(color);
     highp vec4 ff = WorldView * CameraPosition;
+    // Radial distance, not raster depth: this pass keeps its own gl_FragDepth value.
     gl_FragDepth = 1.0 - clamp(length(vec3(Pos.xyz - ff.xyz)) / CameraInfo.y, 0.0, 1.0);
 }
 #else

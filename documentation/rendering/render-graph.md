@@ -522,6 +522,12 @@ Supported pass signatures include:
 
 Unknown signatures log an error and resolve to an empty valid key.
 
+Mesh draws in `FORWARD_PASS`, `G_BUFFER_PASS` and `SHADOW_MAP_PASS` use the rasterized fragment
+depth; `FS_Mesh` does not write `SV_Depth`/`gl_FragDepth`/`frag_depth`/`[[depth(any)]]`.
+`RADIAL_DEPTH_PASS` is the one mesh signature with a custom fragment depth (`gl_FragDepth`
+radial distance in `FS_Mesh.glsl`, GL only); GLES 3.0/3.1 also keeps `gl_FragDepth` in the
+G-buffer and shadow passes because it has no `glClipControl`.
+
 `LIGHT_ADD` is a strict two-texture operation: the additive source must be bound at slot 0
 and the base scene at slot 1. A pass that only copies one render target must bind it at slot
 0 and use `FSQUAD_1_TEX`. `RenderGraph::Load` rejects `LIGHT_ADD` passes missing either slot;

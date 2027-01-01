@@ -1,7 +1,8 @@
 
 // Native Metal fragment shader for the mesh family (port of FS_Mesh.hlsl).
-// Passes: default (forward/deferred output), G_BUFFER_PASS (7 MRT colors + depth),
-// SHADOW_MAP_PASS / DEPTH_PRE_PASS (depth only), SIMPLE_COLOR (constant grey).
+// Passes: default (forward/deferred output), G_BUFFER_PASS (7 MRT colors),
+// SHADOW_MAP_PASS / DEPTH_PRE_PASS (alpha-mask discard only; raster depth),
+// SIMPLE_COLOR (constant grey).
 
 // ── Constant buffer layouts (must match HLSL packing exactly) ──
 
@@ -1165,7 +1166,6 @@ struct FSOut {
     float4 color4 [[color(4)]];
     float4 color5 [[color(5)]];
     float4 color6 [[color(6)]];
-    float depth [[depth(any)]];
 };
 
 fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], float4 gl_FragCoord [[position]], bool isFrontFace [[front_facing]]) {
@@ -1184,24 +1184,16 @@ fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], f
     float packedMaterial = s.clearcoatRoughness * 0.5f + (T8_MAT(MaterialParams).z > 0.5f ? 0.5f : 0.0f);
     float lightmap = SampleLightmap(input, args);
     fout.color3 = float4(EncodeOctahedralNormal(s.geoNormal), saturate(lightmap), packedMaterial);
-    fout.depth = input.Pos.z / input.Pos.w;
     fout.color4 = T850EncodeGbufferEmissive(SampleEmissive(input, s.uv, args));
     fout.color5 = float4(s.sheenColor, s.sheenRoughness);
     fout.color6 = float4(s.dielectricF0, s.occlusion);
     return fout;
 }
 #elif defined(SHADOW_MAP_PASS) || defined(DEPTH_PRE_PASS)
-struct FSOut {
-    float depth [[depth(any)]];
-};
-
-fragment FSOut FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], float4 gl_FragCoord [[position]]) {
+fragment void FS(FSIn in [[stage_in]], constant T850Args& args [[buffer(0)]], float4 gl_FragCoord [[position]]) {
     T8_MAKE_VS_OUTPUT(input, in, gl_FragCoord)
     float4 color = SampleBaseColor(GetTexCoord(input, T8_MAT(TexCoordSets).x), args);
     ApplyAlphaMask(color, args);
-    FSOut out;
-    out.depth = input.Pos.z / input.Pos.w;
-    return out;
 }
 #else
 struct FSOut {

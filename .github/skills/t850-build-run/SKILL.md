@@ -193,6 +193,28 @@ Expected current result: 78 registered checks pass, exit 0.
 Any fail blocks completion. For external editor hosts, also use the
 `t850-editor-extensions` skill and the external sample self-test/native workflow.
 
+### Metal shader-flow checks (macOS)
+
+Build with CMake + Ninja (`documentation/platform/macos.md`), then run from
+`bin/macOS/Release` with `MTL_DEBUG_LAYER=1`. Check both shader flows on the same
+scene and the iOS target shader set:
+
+```bash
+./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 \
+  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 \
+  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+./DayScene --api metal --shaderFlow metal --target ios --scene 1 --width 1280 --height 720 \
+  --dump-frame 30 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+```
+
+Require exit 0, zero `[ERROR]`, `source=native` only under `metal` and
+`source=translated` only under `spirv`, and `target='ios' ... shaders=target`
+for the iOS run. Compare dumps with `scripts/compare_dumps.py REF CAND`; match
+`NOISE_RAW(4x4)` between baseline and candidate, and add `--backyard-spawn-seed 1`
+for repeatable scene 7 dumps. Use `--target ios` to compile the `targets/ios`
+`FS_Mesh`/`FS_Quad` shaders on the Mac.
+
 ### Quake collision self-test
 
 Run from the output directory (loads `Scenes/Q3/q3dm6.t8q3clip`):

@@ -200,6 +200,15 @@ Subset pass rules:
 - `FORWARD` draws only forward-only subsets.
 - A subset is forward-only when `alphaMode == BLEND` or `transmissionFactor > 0`.
 
+Mesh fragment depth comes from rasterization in `FORWARD`, `GBUFFER`, `SHADOW_MAP` and the
+shader-only `DEPTH_PRE_PASS` variant: `FS_Mesh` writes no `SV_Depth`, `gl_FragDepth`,
+`frag_depth` or `[[depth(any)]]`. The shadow-map and depth-pre fragments return `void` in
+HLSL/MSL/WGSL but still run `ApplyAlphaMask` (discard). `RADIAL_DEPTH_PASS` is the only mesh
+pass with a custom depth write (`gl_FragDepth` radial distance, implemented in
+`FS_Mesh.glsl`). GLES 3.0/3.1 keeps `gl_FragDepth` in the G-buffer and shadow passes because
+it has no clip control; desktop GL relies on `glClipControl(GL_ZERO_TO_ONE)`. No mesh
+pipeline sets a depth bias or slope-scaled depth bias.
+
 This is why transparent/transmission materials are drawn in a forward pass after deferred opaque work.
 
 ### Sorting

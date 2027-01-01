@@ -230,6 +230,18 @@ Report mode writes HTML plus PPM heatmaps. Metrics include changed pixels/percen
 
 Compare the same target, scene, resolution, frame/state, and API. Cross-API comparison is diagnostic, not the regression acceptance gate.
 
+### Edge-pixel counts for fragment-depth changes
+
+`compare_dumps.py` reports changed pixels/percent and `max_channel_delta`. When a change
+removes or moves fragment depth output (`SV_Depth`/`gl_FragDepth`/`frag_depth`), also count
+how many pixels exceed 2/255 and 8/255: read both P6 PPMs (`P6 W H 255`), compute
+`m = max(|dR|, |dG|, |dB|)` per pixel, and report changed (`m > 0`), `m > 2`, `m > 8`,
+maximum `m`, and percent of total pixels for `RT_Dump_BackBuffer.ppm` and the intermediates
+(`GBuffer_Depth`, `ShadowMap_Depth`, `ShadowAccum`, `Deferred`, `HDR_Final`). Match the
+`NOISE_RAW(4x4)` line between baseline and candidate on macOS Metal, use
+`--backyard-spawn-seed 1` for repeatable scene 7 dumps, and compare a repeated reference
+run for nondeterministic scene 8.
+
 ## Difference Diagnosis
 
 1. Compare snapshot camera/frame/light/scene properties.

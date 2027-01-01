@@ -323,6 +323,12 @@ HTML report mode adds PPM heatmaps.
 
 Cross-API comparison can diagnose backend differences, but acceptance compares each API only to the same API.
 
+For fragment-depth changes (`SV_Depth`/`gl_FragDepth`/`frag_depth` removed or moved), also
+report the count of pixels whose maximum channel delta exceeds 2/255 and 8/255 per target, as
+described in the `t850-visual-regression` skill. Match the `NOISE_RAW(4x4)` log line between
+baseline and candidate on macOS Metal, use `--backyard-spawn-seed 1` for repeatable scene 7
+dumps, and compare a repeated reference run for scene 8.
+
 ## Difference Diagnosis
 
 1. Check process/log errors first.

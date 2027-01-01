@@ -206,7 +206,8 @@ These are provisional compiler policies, not the final renderer's bind-group
 layout. Reflection verifies the requested entry point/stage and returns active
 resource kinds, uniform sizes/top-level member offsets, texture dimensions/scalar
 types, comparison-sampler status, storage-format status, typed input/output
-locations, depth-output status and compute workgroup size. Unsupported resource
+locations, depth-output status (`writesDepth`, from Tint `frag_depth_used`) and compute
+workgroup size. Unsupported resource
 kinds fail explicitly. Full nested-layout/access metadata and final pipeline/bind
 group layout integration remain work for the renderer.
 
@@ -774,6 +775,19 @@ For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#versi
 Although D3D12 and Vulkan share the same HLSL source files, they do not share the same compiler or final shader representation. D3D12 defaults to DXIL through DXC, while Vulkan compiles HLSL to SPIR-V through glslang with automatic binding/location mapping and SPIR-V reflection. Treat shared HLSL as shared intent, not proof of identical raster/depth behavior.
 
 Depth-sensitive shaders need extra care across these two backends. Prefer API-rasterized fragment depth (`SV_POSITION.z` in the pixel shader, or `gl_FragCoord.z` in GLSL) when comparing against sampled depth textures. Avoid manually passing clip depth through a regular interpolated varying and recomputing `z / w` for overlay depth tests; tiny meshes can expose Vulkan/D3D differences as shell-like wireframe artifacts.
+
+Mesh fragment shaders (`FS_Mesh.*`) do not write fragment depth in the forward, G-buffer,
+shadow-map or depth-pre passes: depth is the API-rasterized depth. `G_BUFFER_PASS` has no
+`SV_Depth`/`gl_FragDepth`/`frag_depth`/`[[depth(any)]]`; `SHADOW_MAP_PASS` and
+`DEPTH_PRE_PASS` return `void` in HLSL/MSL/WGSL and keep `ApplyAlphaMask` (the alpha-mask
+discard still runs). `RADIAL_DEPTH_PASS` (GLSL) keeps its own `gl_FragDepth` radial value.
+Desktop GL uses `glClipControl(GL_ZERO_TO_ONE)` (`GLDriver.cpp`), so its raster depth equals
+`Pos.z / Pos.w`; GLES 3.0/3.1 has no clip-control call and keeps `gl_FragDepth` under
+`#ifdef GL_ES` (the desktop `#version 330` shader also defines `ES_30`, so `GL_ES`
+distinguishes the real ES compiler). WebGPU reflection still records `writesDepth` from Tint
+`frag_depth_used` (`WebGPUShaderCompiler.cpp`); the mesh stages now report false and the
+ShaderProbe native/WGSL output comparison still checks it. No mesh pipeline sets a depth bias
+or slope-scaled depth bias, so removing the depth write does not enable one.
 
 Important shader assets:
 

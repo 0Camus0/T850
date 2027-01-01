@@ -828,7 +828,6 @@ struct FragmentOutput {
     @location(4) color4: vec4<f32>,
     @location(5) color5: vec4<f32>,
     @location(6) color6: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
 }
 @fragment fn FS(input: FragmentInput, @builtin(front_facing) isFrontFace: bool) -> FragmentOutput {
     let surface = BuildSurface(input, isFrontFace);
@@ -838,16 +837,14 @@ struct FragmentOutput {
     result.color2 = vec4<f32>(surface.metallic, surface.selfShadow, surface.clearcoatFactor, material.Intensities.w / 255.0);
     let packedMaterial = surface.clearcoatRoughness * 0.5 + select(0.0, 0.5, material.MaterialParams.z > 0.5);
     result.color3 = vec4<f32>(EncodeOctahedralNormal(surface.geoNormal), clamp(SampleLightmap(input), 0.0, 1.0), packedMaterial);
-    result.depth = input.Pos.z / input.Pos.w;
     result.color4 = vec4<f32>(SampleEmissive(input, surface.uv), 0.0);
     result.color5 = vec4<f32>(surface.sheenColor, surface.sheenRoughness);
     result.color6 = vec4<f32>(surface.dielectricF0, surface.occlusion);
     return result;
 }
 #elif defined(SHADOW_MAP_PASS) || defined(DEPTH_PRE_PASS)
-@fragment fn FS(input: FragmentInput) -> @builtin(frag_depth) f32 {
+@fragment fn FS(input: FragmentInput) {
     let color = ApplyAlphaMask(SampleBaseColor(GetTexCoord(input, material.TexCoordSets.x)));
-    return input.Pos.z / input.Pos.w;
 }
 #else
 @fragment fn FS(input: FragmentInput, @builtin(front_facing) isFrontFace: bool) -> @location(0) vec4<f32> {

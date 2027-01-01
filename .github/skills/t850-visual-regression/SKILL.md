@@ -76,13 +76,19 @@ Require:
 Do not rely on process exit alone.
 
 Scene 8 Deck captures: start each level by name
-(`--backyard8-quality quality|balanced|fast`, or
+(`--backyard8-quality full|quality|balanced|fast`, or
 `T850_BACKYARD8_QUALITY` / `T850_BACKYARD8_FORCE_DECK=1` off-Deck) and
 confirm the `Deck profile quality=<name>` log line matches the capture
-before comparing pixels — the three levels seed different particle
-counts, so a level mix-up reads as a regression. The default is
-`balanced`. The override scales `particles.radius` and `particles.depthBias`
-with `solver.particleRadius`, so the drawn particle size follows the spacing.
+before comparing pixels — the tuned levels seed different particle counts
+and use different `restDensityScale` values, so a level mix-up reads as a
+regression. The default is `quality`; `full` is the unmodified base profile
+used by the reference captures. `backyard8_regression.py` passes
+`--backyard8-quality full` to its captures and lake/water checks, and its
+`--deck-lake-levels` mode checks only the settled lake height of `quality`,
+`balanced` and `fast` (target -0.044 +/- 0.015 m, each with its real
+particle spacing). The override scales `particles.radius` and
+`particles.depthBias` with `solver.particleRadius`, so the drawn particle
+size follows the spacing.
 
 ### macOS exact-size captures
 
@@ -294,7 +300,10 @@ targets repeat the run and compare runs with the same `NOISE_RAW(4x4)`.
 
 Scene 8 is not repeatable across runs either (the same SSAO noise state plus the fluid's
 in-cell atomic order and secondary-particle ring); its gate is `backyard8_regression.py`
-(nine cover/bbox/mean captures and the lake/water water-level checks), not byte equality.
+(nine cover/bbox/mean captures and the lake/water water-level checks; it always passes
+`--backyard8-quality full` for the base reference, while `--deck-lake-levels` checks the
+three tuned Deck levels' lake height against -0.044 +/- 0.015 m with each level's real
+particle spacing), not byte equality.
 The sorted PBF path writes anisotropy/whitewater/diffuse by original particle id from the
 sorted arrays and refreshes them after `CS_PbfCull` with `CS_PbfSortedSync`; the grid
 fallback (`[PBF] Sorted-by-cell path unavailable`) keeps the old kernels and must pass the

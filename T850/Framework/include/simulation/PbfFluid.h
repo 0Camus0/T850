@@ -70,7 +70,8 @@ namespace t850 {
     // measures exactly 1 (see restDensityScale).
     float restDensity = 1.0f;
     // Multiplier on the normalised rest density: 1.0 is the neutral lattice, >1 contracts
-    // the fluid, <1 lets it expand.
+    // the fluid, <1 lets it expand. Scene 8's JSON loader requires it to be finite and in
+    // (0, 2]; solver.restDensityScale and every device-level override share that check.
     float restDensityScale = 1.0f;
     float stiffnessEps = 0.05f;      // CFM relaxation on the normalised denominator (eq 11)
     float artPressureK = 0.0f;       // eq 13; 0 with the unilateral constraint (see Backyard8Scene.cpp)

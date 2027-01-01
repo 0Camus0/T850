@@ -187,12 +187,13 @@
     "fixedStep": 0.0333333
   },
   "deck": {
-    "defaultQuality": "balanced",
+    "defaultQuality": "quality",
     "quality": {
       "solverIterations": 6,
       "substeps": 2,
       "maxStepsPerFrame": 2,
       "particleRadius": 0.13,
+      "restDensityScale": 0.8742,
       "fixedStep": 0.0333333
     },
     "balanced": {
@@ -200,6 +201,7 @@
       "substeps": 2,
       "maxStepsPerFrame": 2,
       "particleRadius": 0.145,
+      "restDensityScale": 0.8981,
       "fixedStep": 0.0333333
     },
     "fast": {
@@ -207,6 +209,7 @@
       "substeps": 2,
       "maxStepsPerFrame": 2,
       "particleRadius": 0.16,
+      "restDensityScale": 0.904,
       "fixedStep": 0.0333333
     }
   }

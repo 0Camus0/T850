@@ -63,9 +63,11 @@ public:
   static void SetRenderMode(int mode) { s_renderMode = mode; }
   // --fluid-config <path>.
   static void SetConfigPath(const char* path) { if (path && *path) s_configPath = path; }
-  // --backyard8-quality quality|balanced|fast (also T850_BACKYARD8_QUALITY).
+  // --backyard8-quality full|quality|balanced|fast (also T850_BACKYARD8_QUALITY).
   // Validates before the config loads; returns false for an unknown name so
-  // App can exit nonzero instead of silently falling back. The name only
+  // App can exit nonzero instead of silently falling back. full selects the
+  // unmodified base profile; quality/balanced/fast select the tuned Deck levels.
+  // The name only
   // selects a Deck level: LoadFluidConfig applies it when GetDeviceInfo()
   // reports a Steam Deck (or T850_BACKYARD8_FORCE_DECK=1 forces it for
   // off-Deck checks); desktop keeps the base profile and Android

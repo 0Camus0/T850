@@ -54,7 +54,7 @@ std::string Backyard8Scene::s_quality;
 bool Backyard8Scene::SetDeckQuality(const std::string& name, const char* source) {
   t850::Backyard8DeckQuality parsed;
   if (!t850::ParseBackyard8DeckQuality(name, parsed)) {
-    T8_LOG_ERROR("[Backyard8] %s '%s' is not 'quality', 'balanced' or 'fast'",
+    T8_LOG_ERROR("[Backyard8] %s '%s' is not 'full', 'quality', 'balanced' or 'fast'",
                  source ? source : "--backyard8-quality", name.c_str());
     return false;
   }
@@ -118,7 +118,9 @@ bool Backyard8Scene::LoadFluidConfig() {
 #if defined(OS_ANDROID)
   m_deckProfileApplied = false;
 #else
-  m_deckProfileApplied = isSteamDeck && m_activeQuality != "base";
+  // full is a Deck selection with no override, so only the tuned levels count
+  // as an applied Deck profile in the timing line.
+  m_deckProfileApplied = isSteamDeck && m_activeQuality != "base" && m_activeQuality != "full";
 #endif
   m_configLoaded = true;
   if (s_startMode >= 0) m_config.scene.startMode = s_startMode;

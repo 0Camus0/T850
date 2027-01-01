@@ -199,14 +199,17 @@ Any fail blocks completion. For external editor hosts, also use the
 .\DayScene.exe --unattended --backyard8-quality-selftest
 ```
 
-Expected: all checks PASS (22 lines on desktop, 19 under `OS_ANDROID`),
-exit 0 — parsing, explicit-vs-JSON precedence (the env name is folded into
-the explicit slot by `App.cpp`, so the self-test does not cover env-vs-CLI
-itself), all three Deck levels from `Backyard8Fluid.json` (or the android
-block staying in force under `OS_ANDROID`), particle/depth-bias scaling,
-non-Deck base, invalid-name rejection.
-`--backyard8-quality <quality|balanced|fast>` selects a Deck level
-(invalid names exit 1); `T850_BACKYARD8_QUALITY` is the env fallback and
+Expected: all checks PASS (31 lines on desktop, 29 under `OS_ANDROID`),
+exit 0 — parsing including `full`, explicit-vs-JSON precedence (the env name
+is folded into the explicit slot by `App.cpp`, so the self-test does not cover
+env-vs-CLI itself), default `quality`, all Deck levels from
+`Backyard8Fluid.json` (or the android block staying in force under
+`OS_ANDROID`), `restDensityScale` application/default/validation, missing and
+invalid level-key JSON checks, particle/depth-bias scaling, non-Deck base,
+invalid-name rejection.
+`--backyard8-quality <full|quality|balanced|fast>` selects a Deck level
+(invalid names exit 1; `full` selects the unmodified base profile, default
+`quality`); `T850_BACKYARD8_QUALITY` is the env fallback and
 `T850_BACKYARD8_FORCE_DECK=1` forces Deck levels off-Deck.
 Watch `[Backyard8][timing]` for sim/wall on scene 8 runs.
 

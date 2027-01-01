@@ -313,13 +313,13 @@ int DaySceneMain(int arg, char** args) try {
       Backyard8Scene::SetConfigPath(args[++i]);
     if (std::string_view(args[i]) == "--backyard8-quality") {
       if (i + 1 >= arg) {
-        std::cerr << "[Backyard8] --backyard8-quality expects quality, balanced or fast\n";
+        std::cerr << "[Backyard8] --backyard8-quality expects full, quality, balanced or fast\n";
         return 1;
       }
       const std::string name(args[++i]);
       if (!Backyard8Scene::SetDeckQuality(name)) {
         std::cerr << "[Backyard8] Invalid --backyard8-quality '" << name
-                  << "' (expected quality, balanced or fast)\n";
+                  << "' (expected full, quality, balanced or fast)\n";
         return 1;
       }
       qualityFromCli = true;
@@ -380,7 +380,7 @@ int DaySceneMain(int arg, char** args) try {
         envQuality && *envQuality) {
       if (!Backyard8Scene::SetDeckQuality(envQuality, "T850_BACKYARD8_QUALITY")) {
         std::cerr << "[Backyard8] Invalid T850_BACKYARD8_QUALITY '" << envQuality
-                  << "' (expected quality, balanced or fast)\n";
+                  << "' (expected full, quality, balanced or fast)\n";
         return 1;
       }
     }

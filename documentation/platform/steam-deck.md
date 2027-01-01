@@ -182,31 +182,58 @@ the Quake start position, and passes `--game-selftest` (78 PASS).
 ## Scene 8 (Backyard8) Steam Deck quality levels
 
 Scene 8 carries its own Deck tuning in `Assets/Scenes/Backyard8Fluid.json`
-(`deck` block), separate from the scene 7 pressure-iteration
-cap in `WaterTunables.h`. Three levels — `quality`, `balanced`, `fast` —
-share the `android` block's nine override fields and apply only when the
-device probe reports a Steam Deck. Start a level by name:
+(`deck` block), separate from the scene 7 pressure-iteration cap in
+`WaterTunables.h`. Three tuned levels — `quality`, `balanced`, `fast` — plus
+`full` share the `android` block's override fields and apply only when the
+device probe reports a Steam Deck. `full` selects the unmodified base profile
+(no override); the tuned levels are listed in the table below. Start a level by
+name:
 
 ```bash
 ./steamdeck/T850.sh --game-mode --scene 8 -- --backyard8-quality fast --unattended --log-level info
 ```
 
 Precedence is CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
-`deck.defaultQuality` (`balanced`, the default). An invalid name exits 1
-instead of falling back silently. The levels differ only by particle
-radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a shared
-6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
-anisotropy and whitewater stay at desktop base values because those
-settings cost or gain nothing measurable. An override that changes
-`solver.particleRadius` scales `particles.radius` and `particles.depthBias`
-by the same ratio, so levels list only the solver radius; the rendered
-particle size follows the spacing and the render radius slider edits the
-scaled value.
-Watch the `Deck profile quality=<name>` line and the `[Backyard8][timing]
-sim/wall` line (every 5 s, all devices) — a value below 1.00 means the
-simulation is in slow motion. `T850_BACKYARD8_FORCE_DECK=1` exercises the
-Deck levels on a non-Deck host; `--backyard8-quality-selftest` checks the
-mechanism without hardware.
+`deck.defaultQuality` (`quality`, the default). An invalid name exits 1 instead
+of falling back silently. The levels differ by particle radius (quality 0.13 m,
+balanced 0.145 m, fast 0.16 m) and `restDensityScale` (0.8742, 0.8981, 0.904) at
+a shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
+anisotropy and whitewater stay at desktop base values because those settings
+cost or gain nothing measurable. The base profile (`full`) uses 1/60 s steps
+with `restDensityScale` 0.907. `restDensityScale` is an optional level key:
+absent keeps the solver value, and a present value must be finite and in (0, 2].
+
+| Level | Spacing (m) | `restDensityScale` | Lake 1800 frames (m) | 1280x720 water frame time (ms) |
+|---|---:|---:|---:|---:|
+| `quality` (default) | 0.13 | 0.8742 | -0.0436 | 24.9 |
+| `balanced` | 0.145 | 0.8981 | -0.0450 | 22.7 |
+| `fast` | 0.16 | 0.904 | -0.0451 | 21.3 |
+| `full` | 0.13 | 0.907 | -0.0440 | — |
+
+The 1/30 s Deck step makes each substep twice as long as the base 1/120 s
+substep, which compresses the pool (lake -0.1017 / -0.0617 / -0.0499 m before
+calibration); `restDensityScale` compensates for it without a frame-time cost.
+Frame times are the mean of 800 frames over three runs at 1280x720, start
+`water`; lake levels were measured at 640x360, start `lake`, frame 1800, fixed
+1/60 s, using `pbf_water_level.py --spacing <level spacing>`. The lower rest
+density makes the `water` start settle at -0.143 / -0.139 / -0.128 m for
+quality / balanced / fast (base `full` -0.170 m). To recalibrate after changing
+a level's step, substeps, radius or solver settings, run
+`python3 scripts/validation/backyard8_regression.py --api vulkan --day-scene bin/SteamDeck/Release/DayScene --deck-lake-levels`
+(or the same with `--api metal --shader-flow metal` off-Deck) and adjust
+`restDensityScale` until the lake height is -0.044 +/- 0.015 m. The normal
+regression run passes `--backyard8-quality full` so a Deck validates the base
+reference profile.
+
+An override that changes `solver.particleRadius` scales `particles.radius` and
+`particles.depthBias` by the same ratio (new solver radius / base solver
+radius), so the rendered particle size follows the spacing and the render radius
+slider edits the scaled value. Watch the `Deck profile quality=<name>` line
+(including the applied rest density and draw radius) and the
+`[Backyard8][timing] sim/wall` line (every 5 s, all devices) — a value below
+1.00 means the simulation is in slow motion. `T850_BACKYARD8_FORCE_DECK=1`
+exercises the Deck levels on a non-Deck host; `--backyard8-quality-selftest`
+checks the mechanism without hardware.
 
 ## Windows-to-Deck Orchestrator
 

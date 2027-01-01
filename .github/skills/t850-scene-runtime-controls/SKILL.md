@@ -34,15 +34,20 @@ Scene 8 example: `Assets/Scenes/Backyard8Fluid.json` is strict
 and its `deck` block only when `GetDeviceInfo().steamDeck` is set, both
 through the shared `ApplyBackyard8DeviceOverride`. A Deck level is chosen
 by name: CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
-`deck.defaultQuality` (`balanced`, the default); invalid names exit 1
-instead of silently falling back. The scene passes the name and the Deck
-verdict into `LoadBackyard8FluidConfig` before any override, so do not
-re-read the device inside the override application. When an override
-changes `solver.particleRadius`, `ApplyBackyard8DeviceOverride` scales
+`deck.defaultQuality` (`quality`, the default); `full`, `quality`, `balanced`
+and `fast` are accepted, with `full` selecting the unmodified base profile
+(no override, active name `full`); invalid names exit 1 instead of silently
+falling back. The scene passes the name and the Deck verdict into
+`LoadBackyard8FluidConfig` before any override, so do not re-read the device
+inside the override application. When an override changes
+`solver.particleRadius`, `ApplyBackyard8DeviceOverride` scales
 `particles.radius` and `particles.depthBias` by the same ratio; the render
-radius slider edits the scaled `particles.radius`. The active level is
-logged in the `Deck profile quality=<name>` / final `quality=<name>`
-lines and in every `[Backyard8][timing]` cadence line.
+radius slider edits the scaled `particles.radius`. The optional per-level
+`restDensityScale` (absent keeps the solver value; present must be finite and
+in (0, 2], the same validation as `solver.restDensityScale`) is applied in the
+same function. The active level is logged in the `Deck profile quality=<name>`
+/ final `quality=<name>` lines and in every `[Backyard8][timing]` cadence
+line.
 
 Useful owners:
 

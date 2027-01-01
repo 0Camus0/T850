@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace t850 {
@@ -21,8 +22,11 @@ namespace t850 {
     float particleRadius = 0.13f;
     float smoothingRadiusScale = 2.0f;
     // Rest target as a fraction of the cubic-lattice density. 0.907 is the relaxed packing
-    // of the seeded fluid: a pool seeded at the water plane then settles on it, instead of
-    // one particle layer low (measured -0.19 m at 1.0; see the Phase 1 notes).
+    // of the seeded fluid at the base 2x6 / 1/60 s cadence: a pool seeded at the water
+    // plane then settles on it, instead of one particle layer low (measured -0.19 m at
+    // 1.0; see the Phase 1 notes). Deck levels simulate at 1/30 s and override it with
+    // their calibrated values (quality 0.8742, balanced 0.8981, fast 0.904). Must be
+    // finite and in (0, 2]; see IsValidBackyard8RestDensityScale.
     float restDensityScale = 0.907f;
     float stiffnessEps = 0.05f;
     float artPressureK = 0.0f;
@@ -214,6 +218,9 @@ namespace t850 {
   };
 
   // One device override set. Zero / negative means "keep the base value".
+  // restDensityScale is optional instead of a sentinel because 0 is not a valid
+  // value: absent keeps the base solver value, while any present value must pass
+  // IsValidBackyard8RestDensityScale (the same rule as solver.restDensityScale).
   // Shared by the Android block and the three Steam Deck quality levels, so a
   // field means the same thing everywhere and adding a level is data, not code.
   // Applied by ApplyBackyard8DeviceOverride, which LoadBackyard8FluidConfig
@@ -228,6 +235,7 @@ namespace t850 {
     int maxStepsPerFrame = 0;
     float particleRadius = 0.0f;  // 0 = keep; larger spacing seeds fewer particles; scales
                                   // particles.radius and particles.depthBias by the same ratio
+    std::optional<float> restDensityScale;  // absent = keep; present must be valid (>0, <=2)
     float fixedStep = 0.0f;       // 0 = keep; a handheld can run one larger step per frame
     int anisotropy = -1;          // -1 = keep, 0 = skip the per-particle anisotropy pass
     int whitewater = -1;          // -1 = keep, 0 = skip whitewater kernels and splat
@@ -238,19 +246,22 @@ namespace t850 {
 
   // Steam Deck quality levels for scene 8, selected by name with
   // --backyard8-quality <name> (CLI wins), T850_BACKYARD8_QUALITY, or
-  // deck.defaultQuality in the JSON. The levels differ only by particle
-  // radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a shared
-  // 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
+  // deck.defaultQuality in the JSON. "full" selects the unmodified desktop
+  // base profile (no override; 0.13 m spacing, 6 iterations / 2 substeps,
+  // 1/60 s step, restDensityScale 0.907). The tuned levels differ only by
+  // particle radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) and
+  // restDensityScale (quality 0.8742, balanced 0.8981, fast 0.904) at a
+  // shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
   // anisotropy and whitewater stay at the desktop base values because
   // those settings cost or gain nothing measurable. The default is
-  // balanced. When an override changes solver.particleRadius,
+  // quality. When an override changes solver.particleRadius,
   // ApplyBackyard8DeviceOverride scales particles.radius and
   // particles.depthBias by the same ratio, so levels list only the solver
   // radius and the render radius slider edits the scaled value.
-  enum class Backyard8DeckQuality { Quality, Balanced, Fast };
+  enum class Backyard8DeckQuality { Full, Quality, Balanced, Fast };
 
   struct Backyard8DeckConfig {
-    std::string defaultQuality = "balanced";  // default level, see above
+    std::string defaultQuality = "quality";  // default level, see above
     Backyard8DeviceOverride quality;
     Backyard8DeviceOverride balanced;
     Backyard8DeviceOverride fast;
@@ -267,17 +278,27 @@ namespace t850 {
     Backyard8DeckConfig deck;
   };
 
-  // Case-sensitive: "quality", "balanced" or "fast". Returns false otherwise.
+  // Case-sensitive: "full", "quality", "balanced" or "fast". Returns false otherwise.
   bool ParseBackyard8DeckQuality(const std::string& name, Backyard8DeckQuality& out);
   const char* Backyard8DeckQualityName(Backyard8DeckQuality quality);
+  // Full returns an all-sentinel override, so applying it leaves the base profile untouched.
   const Backyard8DeviceOverride& Backyard8DeckOverrideFor(const Backyard8DeckConfig& deck,
                                                            Backyard8DeckQuality quality);
   // First non-empty of explicit (CLI), then jsonDefault; all empty resolves
-  // to Balanced. Returns false and sets resolvedName to the winning name
-  // when that name is not one of the three levels (no silent fall-back).
+  // to Quality. Returns false and sets resolvedName to the winning name
+  // when that name is not one of the four levels (no silent fall-back).
   bool ResolveBackyard8DeckQuality(const std::string& explicitName,
                                    const std::string& jsonDefault,
                                    Backyard8DeckQuality& out, std::string& resolvedName);
+  // Rest density scale rule shared by solver.restDensityScale and every device
+  // override: finite and in (0, 2]. 1.0 is the neutral lattice, below 1 expands
+  // and above 1 contracts; 0/negative, NaN/Inf and values above 2 are rejected.
+  bool IsValidBackyard8RestDensityScale(float scale);
+  // Validates the loaded config's rest density scales (solver and every present
+  // device override) and non-empty deck.defaultQuality. Pure, so tests can pass
+  // prepared configs; the loader calls it on the parsed JSON before applying any
+  // device override.
+  bool ValidateBackyard8FluidConfig(const Backyard8FluidConfig& config, std::string& error);
   // Apply the override's non-sentinel fields onto the loaded config.
   // Pure: no logging and no device check, so tests can apply a prepared
   // config directly.
@@ -297,11 +318,12 @@ namespace t850 {
                                 const std::string& explicitQuality, bool isSteamDeck,
                                 std::string& activeQuality);
   // Pure-config self-test for the loader/selection above (no video driver):
-  // parses names, checks explicit > JSON-default precedence, applies each
-  // Deck level from the shipped JSON (or, under OS_ANDROID, checks the
-  // android block stays in force for every name), checks the non-Deck base
-  // is untouched off-Android and an invalid name is rejected. Prints
-  // PASS/FAIL lines; returns 0 or 1.
+  // parses names (including full), checks explicit > JSON-default precedence
+  // and default quality, applies each Deck level from the shipped JSON (or,
+  // under OS_ANDROID, checks the android block stays in force for every
+  // name), checks restDensityScale application/default/rejection, checks the
+  // non-Deck base and full are untouched off-Android and an invalid name is
+  // rejected. Prints PASS/FAIL lines; returns 0 or 1.
   int RunBackyard8QualitySelfTest();
 
 }  // namespace t850

@@ -163,40 +163,98 @@ values equal the C++ defaults. Full key-by-key list and the Dev GUI sections ("S
 ### Steam Deck quality levels
 
 Next to the `android` block, `Backyard8Fluid.json` carries a `deck` block with
-three levels — `quality`, `balanced`, `fast` — plus `deck.defaultQuality`
-(`balanced`, the default). Each level uses the same nine override fields as
-`android` (`solverIterations`, `substeps`, `smoothingIterations`,
+three tuned levels — `quality`, `balanced`, `fast` — plus `deck.defaultQuality`
+(`quality`, the default). `--backyard8-quality` also accepts `full`, which
+selects the unmodified desktop base profile (no override: 0.13 m spacing,
+6 iterations x 2 substeps at 1/60 s, `restDensityScale` 0.907); `full` has no
+override block because it applies nothing. Every level uses the same override
+fields as `android` (`solverIterations`, `substeps`, `smoothingIterations`,
 `thicknessDownsample`, `maxStepsPerFrame`, `particleRadius`, `anisotropy`,
-`whitewater`, `fixedStep`; zero/negative keeps the base value) and is applied
-by the shared `ApplyBackyard8DeviceOverride` only when `GetDeviceInfo()`
-reports a Steam Deck. Select a level by name with `--backyard8-quality
-<name>` (CLI wins), `T850_BACKYARD8_QUALITY`, or `deck.defaultQuality`; an
-invalid name is rejected with the name in the log and exit code 1, never a
-silent fall-back. On desktop the name is logged but the base profile
-stays in force; on Android the existing `android` profile is applied and
-the explicit Deck name is not logged, so desktop/Android results do not
-change from the pre-deck-block behaviour. The levels differ only by
-particle radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a
+`whitewater`, `fixedStep`, plus the optional `restDensityScale`; zero/negative
+keeps the base value, while absent `restDensityScale` keeps the solver's value
+and a present value must be finite and in (0, 2], the same rule as
+`solver.restDensityScale`) and is applied by the shared
+`ApplyBackyard8DeviceOverride` only when `GetDeviceInfo()` reports a Steam Deck.
+Select a level by name with `--backyard8-quality <full|quality|balanced|fast>`
+(CLI wins), `T850_BACKYARD8_QUALITY`, or `deck.defaultQuality`; an invalid name
+is rejected with the name in the log and exit code 1, never a silent
+fall-back. On desktop the name is logged but the base profile stays in force;
+on Android the existing `android` profile is applied and the explicit Deck name
+is not logged, so desktop/Android results do not change from the pre-deck-block
+behaviour. The tuned levels differ by particle radius (quality 0.13 m, balanced
+0.145 m, fast 0.16 m) and `restDensityScale` (0.8742, 0.8981, 0.904) at a
 shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
-anisotropy and whitewater stay at desktop base values because those
-settings cost or gain nothing measurable (the JSON levels carry only
-`solverIterations`, `substeps`, `maxStepsPerFrame`, `particleRadius`,
-`fixedStep`). When an override changes `solver.particleRadius`,
-`ApplyBackyard8DeviceOverride` scales `particles.radius` and
-`particles.depthBias` by the same ratio (new solver radius / base solver
+anisotropy and whitewater stay at desktop base values because those settings
+cost or gain nothing measurable. When an override changes
+`solver.particleRadius`, `ApplyBackyard8DeviceOverride` scales `particles.radius`
+and `particles.depthBias` by the same ratio (new solver radius / base solver
 radius), so the drawn particle size follows the spacing without each level
 repeating those values; the Android override goes through the same shared
-function and gets the same scaling. The render radius slider edits the
-scaled `particles.radius` value. The loader logs
-`Deck profile quality=<name>` and the final config line carries
-`quality=<name>`; every device also logs `[Backyard8][timing] sim/wall`
-every 5 s of wall time with steps/frame and the capped share, so slow motion
-is visible off-Deck too. `T850_BACKYARD8_FORCE_DECK=1` forces the Deck levels
-on a non-Deck host. `--backyard8-quality-selftest`
-checks parsing, precedence, all three levels from the shipped JSON, the
-particle/depth-bias scaling and the non-Deck base without a video driver
-(under `OS_ANDROID` it instead checks the `android` block stays in force
-and is scaled for every name).
+function and gets the same scaling. The render radius slider edits the scaled
+`particles.radius` value.
+
+**Why `restDensityScale` differs per level.** `full` runs 1/60 s steps in two
+substeps (each substep 1/120 s). The Deck levels run 1/30 s in two substeps
+(each substep 1/60 s, twice as long) to keep the frame budget. With the base
+`restDensityScale` 0.907 that longer substep leaves the pool compressed: the
+lake settles at -0.1017 m (quality), -0.0617 m (balanced) and -0.0499 m (fast)
+instead of -0.0440 m at `full`. Four substeps restores -0.0437 m but doubles
+solver cost; 9/12 iterations or smaller `stiffnessEps` do not fix it. Lowering
+`restDensityScale` per level is free (frame time is unchanged) and restores the
+lake:
+
+| Level | Spacing (m) | `restDensityScale` | Lake level, 1800 frames (m) | Frame time, 1280x720 water (ms) |
+|---|---:|---:|---:|---:|
+| `quality` (default) | 0.13 | 0.8742 | -0.0436 | 24.9 |
+| `balanced` | 0.145 | 0.8981 | -0.0450 | 22.7 |
+| `fast` | 0.16 | 0.904 | -0.0451 | 21.3 |
+| `full` (base) | 0.13 | 0.907 | -0.0440 | — |
+
+Frame times are the mean of 800 frames over three runs on Steam Deck at
+1280x720, start `water`. Lake levels were measured on Steam Deck at 640x360,
+start `lake`, frame 1800, fixed 1/60 s, with `pbf_water_level.py --spacing
+<level spacing>`. The accepted side effect of the lower rest density is that
+the `water` start (after the sphere drop) settles lower: -0.143 m (quality),
+-0.139 m (balanced), -0.128 m (fast) instead of -0.170 m at `full`.
+
+To recalibrate after changing a level's `fixedStep`, `substeps`,
+`particleRadius` or solver settings, run the lake check with the real spacing
+and adjust `restDensityScale` until the level is -0.044 +/- 0.015 m:
+
+```bash
+# off-Deck (e.g. macOS with Metal); change --api for Vulkan/Windows
+python3 scripts/validation/backyard8_regression.py --api metal --shader-flow metal \
+  --day-scene bin/macOS/Release/DayScene --deck-lake-levels
+
+# or a single manual run
+T850_BACKYARD8_FORCE_DECK=1 T850_PBF_DUMP=1800 T850_PBF_DUMP_DIR=/tmp/b8 \
+  ./DayScene --unattended --api vulkan --scene 8 --backyard-no-hud \
+  --backyard8-quality quality --width 640 --height 360 --regressionFixedDt 0.0166667 \
+  --dump-frame 1800 --logLevel info
+python3 scripts/validation/pbf_water_level.py /tmp/b8/pbf_f1800.csv \
+  --spacing 0.13 --target -0.044 --tolerance 0.015
+```
+
+`backyard8_regression.py --deck-lake-levels` runs only `quality`, `balanced` and
+`fast`, forcing the Deck levels with `T850_BACKYARD8_FORCE_DECK=1` and reading
+each level's spacing from the JSON; it does not read `backyard8_references.json`.
+The normal regression run passes `--backyard8-quality full` to every capture and
+lake/water level check, so on a Deck it validates the base profile the references
+were captured with. `pbf_water_level.py --spacing` defaults to 0.13 m for the
+base profile; pass the level's spacing for balanced (0.145) and fast (0.16).
+
+The loader logs `Deck profile quality=<name>` (including the applied rest
+density and draw radius) and the final config line carries `quality=<name>`;
+`full` reports `quality=full` with `deck=0` in the timing line because no
+override is applied. Every device also logs `[Backyard8][timing] sim/wall`
+every 5 s of wall time with steps/frame and the capped share, so slow motion is
+visible off-Deck too.
+`T850_BACKYARD8_FORCE_DECK=1` forces the Deck levels on a non-Deck host.
+`--backyard8-quality-selftest` checks parsing, precedence, the default level,
+all four names from the shipped JSON, `restDensityScale` application/default/
+validation, the particle/depth-bias scaling and the non-Deck base without a
+video driver (under `OS_ANDROID` it instead checks the `android` block stays in
+force and is scaled for every name).
 
 `particles.splatFallback` (Dev GUI “keep splat underneath”) restores the old splat resolve as a
 debug fallback. It is off by default; turn it on for Proton D3D11 or while investigating a

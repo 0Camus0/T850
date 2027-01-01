@@ -133,9 +133,10 @@ Deck runtime acceptance requires:
 ## Scene 8 quality levels
 
 Scene 8's Deck tuning lives in `Assets/Scenes/Backyard8Fluid.json` (`deck`
-block, next to `android`). Three levels — `quality`, `balanced`, `fast` —
-share the `android` override fields and apply only when
-`GetDeviceInfo().steamDeck` is set. Start one by name:
+block, next to `android`). Three tuned levels — `quality`, `balanced`, `fast` —
+plus `full` share the `android` override fields and apply only when
+`GetDeviceInfo().steamDeck` is set. `full` selects the unmodified base profile
+(no override). Start one by name:
 
 ```powershell
 .\DayScene.exe --api vulkan --scene 8 --unattended --logLevel info `
@@ -143,22 +144,48 @@ share the `android` override fields and apply only when
 ```
 
 Precedence: CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
-`deck.defaultQuality` (`balanced`, the default). An invalid name exits 1 —
-do not fall back silently. The levels differ only by particle radius
-(quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a shared 6 iterations /
-2 substeps / 1/30 s step; smoothing, thickness, anisotropy and
-whitewater stay at desktop base values because those settings cost or gain
-nothing measurable. When an override changes `solver.particleRadius`,
-`particles.radius` and `particles.depthBias` scale by the same ratio (new
-solver radius / base solver radius), so levels list only the solver radius;
-the render radius slider edits the scaled `particles.radius`. Read the `Deck profile quality=<name>` line
-and the `[Backyard8][timing] sim/wall` line (every 5 s, every device):
-below 1.00 is slow motion. `T850_BACKYARD8_FORCE_DECK=1` exercises Deck
-levels off-Deck; `--backyard8-quality-selftest` checks parsing, precedence,
-the levels and the particle/depth-bias scaling without hardware. Desktop
-keeps the base profile — an explicit name
-off-Deck is logged but not applied; Android keeps its `android` profile
-(the explicit Deck name is not logged there).
+`deck.defaultQuality` (`quality`, the default). An invalid name exits 1 — do not
+fall back silently. The levels differ by particle radius (quality 0.13 m,
+balanced 0.145 m, fast 0.16 m) and `restDensityScale` (quality 0.8742, balanced
+0.8981, fast 0.904) at a shared 6 iterations / 2 substeps / 1/30 s step;
+smoothing, thickness, anisotropy and whitewater stay at desktop base values
+because those settings cost or gain nothing measurable. `full` (0.13 m,
+`restDensityScale` 0.907, 1/60 s step) is the desktop reference. The Deck step
+is 1/30 s with two substeps: each substep is twice the base 1/120 s substep and
+compresses the pool, so the lower per-level `restDensityScale` restores the lake
+height (-0.044 m) without adding frame time.
+
+| Level | Spacing (m) | `restDensityScale` | Lake 1800 frames (m) | 1280x720 water frame time (ms) |
+|---|---:|---:|---:|---:|
+| `quality` (default) | 0.13 | 0.8742 | -0.0436 | 24.9 |
+| `balanced` | 0.145 | 0.8981 | -0.0450 | 22.7 |
+| `fast` | 0.16 | 0.904 | -0.0451 | 21.3 |
+| `full` | 0.13 | 0.907 | -0.0440 | — |
+
+Frame times are the mean of 800 frames over three runs on Steam Deck at
+1280x720, start `water`; lake heights use start `lake`, 640x360, frame 1800,
+fixed 1/60 s, with `pbf_water_level.py --spacing <level spacing>`. The `water`
+start settles lower with the lower rest density: -0.143 / -0.139 / -0.128 m for
+quality / balanced / fast (base `full` -0.170 m). If a level's `fixedStep`,
+`substeps`, `particleRadius` or solver settings change, recalibrate
+`restDensityScale` with `backyard8_regression.py --deck-lake-levels` (or a
+manual forced-Deck lake run) until the lake height is -0.044 +/- 0.015 m; the
+normal regression run passes `--backyard8-quality full` for the base reference.
+`restDensityScale` is an optional JSON key: absent keeps the solver value, and
+a present value must be finite and in (0, 2].
+
+An override that changes `solver.particleRadius` scales `particles.radius` and
+`particles.depthBias` by the same ratio (new solver radius / base solver
+radius), so levels list only the solver radius; the render radius slider edits
+the scaled `particles.radius`. Read the `Deck profile quality=<name>` line
+(including the applied rest density and draw radius) and the
+`[Backyard8][timing] sim/wall` line (every 5 s, every device): below 1.00 is
+slow motion. `T850_BACKYARD8_FORCE_DECK=1` exercises Deck levels off-Deck;
+`--backyard8-quality-selftest` checks parsing, precedence, the four names, the
+rest-density override and particle/depth-bias scaling without hardware. Desktop
+keeps the base profile — an explicit name off-Deck is logged but not applied;
+Android keeps its `android` profile (the explicit Deck name is not logged
+there).
 
 ## Phase 2: Capture with PresentMon
 

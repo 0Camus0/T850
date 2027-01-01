@@ -88,6 +88,16 @@ Build x64, then run the matching executable:
 
 Expected result: every line begins with `PASS` and process exit code is 0. Any `FAIL` or nonzero exit blocks the next milestone.
 
+Quake BSP collision regression (real map; run from the output directory):
+
+```powershell
+& .\bin\x64\Release\DayScene.exe --q3-collision-selftest --unattended
+```
+
+Expected: `[Q3CollisionSelfTest] PASS`, `differences=0` over 20,000 sweeps and identical
+grouped/linear movement over 360 frames, exit 0. Needs `Scenes/Q3/q3dm6.t8q3clip` in the asset
+search path.
+
 ## Cross-Backend Compute Self-Test
 
 Run the standalone arithmetic dispatch after an x64 build:

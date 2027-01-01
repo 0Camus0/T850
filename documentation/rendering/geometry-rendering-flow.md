@@ -126,7 +126,9 @@ Pass eligibility is checked before frustum extraction, constant preparation,
 or geometry binding. A mesh with no eligible material sections records
 `render.mutable_mesh.empty_pass` and returns without changing draw state.
 This avoids preparing opaque-only terrain for the transparent pass while
-preserving mixed opaque/transparent section behavior.
+preserving mixed opaque/transparent section behavior. Non-GL draws reuse the
+shared frame cache with `Kind::Mutable` (its own point-light filtering rules
+are preserved); OpenGL keeps its combined-buffer path.
 
 `PrimitiveManager::CreateMutableMesh()` allocates and creates the primitive with the manager's `EngineContext`, stores it with the other owned primitives, and returns its index for `GetPrimitive()` access.
 
@@ -163,7 +165,7 @@ flowchart TD
   Context --> Cull["Classify geometry AABBs against frustum"]
   Cull --> SortGeo["Sort geometry order by pass/material/depth groups"]
   SortGeo --> LoopGeo["For each visible geometry"]
-  LoopGeo --> CBs["Build instance/frame constant buffers"]
+  LoopGeo --> CBs["Build instance buffer; reuse shared frame block on key match"]
   CBs --> VB["Resolve vertex buffer: mesh pool or legacy VB"]
   VB --> SortSub["Sort subsets"]
   SortSub --> LoopSubset["For each drawable subset"]
@@ -214,7 +216,7 @@ This is not yet a global scene-wide sort. It is per `RenderMesh::Draw()` call, w
 
 Per geometry, `RenderMesh::Draw()` builds:
 
-- `MeshInstanceCBuffer`: `WVP`, `World`, `WorldView`.
+- `MeshInstanceCBuffer`: `WVP`, `World`, `WorldView`, `TimeParams`.
 - `MeshFrameCBuffer`: light data, camera data, parallax settings, packed lights.
 - `MeshMaterialCBuffer`: material parameters and UV transforms for the current subset.
 
@@ -223,13 +225,45 @@ Material data source:
 1. Prefer `sub_info->matAsset` and `MaterialAsset::params/textures`.
 2. Fall back to legacy `SubSetInfo` material fields if `matAsset` is missing.
 
-On OpenGL, the path binds the legacy combined `RenderMesh::CBuffer` at slot 0. On D3D/Vulkan, the path binds split buffers:
+The frame block depends only on the camera, the lights and the parallax settings, not on the
+mesh. Static/skinned and mutable meshes share `RenderMesh::SharedFrameConstants` on non-GL
+backends: `Acquire()` keys on the mesh kind and the exact camera matrices/planes/FOV, active
+lights and their fields, light scales/enables, scene pointer and parallax tuple; a key match
+reuses one CPU block and one GPU constant buffer, a miss refills and calls `Commit()`
+(`UpdateFromBuffer` plus `ForgetConstantBuffer(0)`). `RenderMesh::FillSharedFrameConstants()`
+keeps the static/skinned packing and the mutable packing separate so their outputs are
+unchanged. OpenGL keeps the old per-geometry frame fill and the legacy combined
+`RenderMesh::CBuffer`; the combined instance/frame/material copies are built only when
+`UsesGLSL()`. The water GPU parameters are built once per `Draw()` call and assigned to each
+subset material buffer.
 
-- slot 0: frame data,
+On OpenGL, the path binds the legacy combined `RenderMesh::CBuffer` at slot 0. On
+D3D11/D3D12/Vulkan/Metal/WebGPU, the path binds split buffers:
+
+- slot 0: frame data (the shared buffer when available),
 - slot 1: instance data,
 - slot 2: material data.
 
-`MeshDrawStateTracker::UpdateAndBindConstantBuffer()` compares the new data against the buffer's last system-memory copy. It updates and binds only when the contents or bound slot changed.
+`MeshDrawStateTracker::UpdateAndBindConstantBuffer()` compares the new data against the
+buffer's last system-memory copy. It updates and binds only when the contents or bound slot
+changed. `BindConstantBuffer()` binds an already-uploaded shared frame buffer; it re-emits
+`Set()` for D3D12 root bindings after a shader change because `OnShaderChanged()` clears the
+tracked CB slots. `RenderMesh`, `MutableMesh` and `RenderSkinnedMesh` all use the same
+shared frame cache and fall back to their per-geometry frame buffer if creation fails.
+
+The shared frame cache is process-global GPU state, not a per-driver member.
+`RenderMesh::SharedFrameConstants::ReleaseAll()` releases both cached buffers (`Static` and
+`Mutable`) and clears `gpu`/device/key/valid; it is safe when nothing was acquired and
+idempotent. `BaseDriver::DestroyShaders()` calls it as the common shutdown hook: every
+backend's `DestroyDriver()` reaches it after its last GPU work and before destroying the
+device, Vulkan allocator or WebGPU context/state (the WebGPU destructor's `DestroyDriver()`
+runs while `WebGPUDriverState` is still alive). This also covers `ChangeAPI`, Android Vulkan
+runtime recreation and WebGPU device recovery. The device/API-object address check in
+`Acquire()` is only a second guard because addresses can be reused after driver recreation;
+it is not a substitute for releasing the buffers at shutdown.
+
+Rule for future GPU caches: no process-global GPU object without an explicit release in the
+driver shutdown path.
 
 ## Vertex and index buffer binding
 
@@ -347,12 +381,14 @@ Differences from static meshes:
 - The current path does not use static bind-pose AABB culling for skinned subsets because GPU-skinned vertices can move outside bind-pose bounds.
 - Some texture binding still reads legacy `SubSetInfo` texture fields directly, although material constants are filled from `MaterialAsset` when available.
 - The bone matrix data is sampled in `VS_Mesh.hlsl` from `BoneTexture`.
+- Non-GL draws use the shared frame cache (kind `Static`) and bind frame/instance/material
+  split buffers directly; OpenGL builds the combined buffer from the same three parts.
 
 ```mermaid
 flowchart TD
   SkinDraw["RenderSkinnedMesh::Draw"] --> HasSkin{"m_hasSkin?"}
   HasSkin -->|no| Static["RenderMesh::Draw"]
-  HasSkin -->|yes| CB["Build base/frame/instance/material CBs"]
+  HasSkin -->|yes| CB["Share frame CB; build instance/material CBs"]
   CB --> Pools["Resolve VB/IB pools"]
   Pools --> Key["Final key includes HAS_SKINNING_TEX"]
   Key --> Shader["GetShader + Shader::Set"]
@@ -373,7 +409,7 @@ flowchart TD
 - shader,
 - textures,
 - environment map,
-- constant buffers,
+- constant buffers, including `BindConstantBuffer()` for shared frame data, `ForgetConstantBuffer()` after a refill, and invalidation on shader change,
 - vertex buffer and stride/offset,
 - index buffer and format,
 - topology.

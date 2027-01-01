@@ -21,6 +21,8 @@ public:
 
   bool SweepCapsule(const CharacterCollisionSweep& sweep, CharacterCollisionHit& outHit) const override;
   bool SweepBox(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit) const override;
+  // Linear reference sweep used by the collision equality self-test.
+  bool SweepBoxLinear(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit) const;
   bool QueryTriggerTouch(const CharacterTriggerQuery& query, CharacterTriggerTouch& outTouch) const override;
 
   struct Plane {
@@ -67,13 +69,30 @@ public:
   const std::vector<Reachability>& GetReachabilities() const { return m_reachabilities; }
 
 private:
+  bool SweepBoxImpl(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit, bool useGroupBounds) const;
+  void BuildBoundsGroups();
+
+  static constexpr std::size_t kBoundsGroup = 32;
+  struct GroupBounds {
+    float min[3];
+    float max[3];
+  };
+
   std::string m_resourcePath;
   std::vector<Brush> m_brushes;
   std::vector<PatchFacet> m_patchFacets;
+  // Bounds of each kBoundsGroup neighbours, in array order, so a sweep can skip a
+  // group without changing which elements are visited or their order.
+  std::vector<GroupBounds> m_brushGroups;
+  std::vector<GroupBounds> m_facetGroups;
   std::vector<JumpPad> m_jumpPads;
   std::vector<Reachability> m_reachabilities;
   float m_surfaceClipEpsilon = 0.125f / 32.0f;
   float m_triggerTouchSlop = 1.0f / 32.0f;
+
+  friend int RunQ3CollisionSelfTest();
 };
+
+int RunQ3CollisionSelfTest();
 
 } // namespace t850

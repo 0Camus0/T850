@@ -161,6 +161,12 @@ Either add a builder (below) or use a kernel that has one.
   read/write feedback on the *same* buffer in one dispatch is rejected.
 - Dispatches above 65535 groups per dimension are rejected as `[DispatchTooLarge]`.
 
+Binding validation runs in `ComputePipeline::ValidateBindings` in the backend's
+`DispatchCompute` (and in `--compute-selftest`'s CPU rule checks). Up to 32 bindings it uses a
+consumed-bit mask and fixed stack arrays; above that it uses the generic set path with the same
+rules. Do not add a second `ValidateBindings` call in a solver wrapper; `PbfFluid` relies on the
+driver's check and only logs stage context when dispatch is rejected.
+
 ## 4. Keep the GL Twin and the Docs in Step
 
 - Every kernel GL can load needs `<stem>.glsl` next to the `.hlsl`. GL is the only backend that
@@ -319,6 +325,10 @@ cmake --build build/linux --target DayScene --parallel $(nproc)
 # Every maintained graph still loads strictly, plus the synthetic compute fixtures
 bin/SteamDeck/Release/DayScene --unattended --api vulkan --game-selftest
 # Expected: 78 PASS lines, exit 0. Any FAIL blocks completion.
+
+# CPU binding-rule checks plus arithmetic, image and volume GPU tests
+bin/SteamDeck/Release/DayScene --unattended --api vulkan --compute-selftest
+# Expected: "PASS: binding validation rules", compute PASS lines, exit 0.
 
 # A scene that actually uses the pass, in compute mode
 bin/SteamDeck/Release/DayScene --unattended --api vulkan --scene N \

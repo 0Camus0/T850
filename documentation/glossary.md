@@ -62,7 +62,8 @@ This glossary captures engine terms used across the documentation.
 | `PrimitiveBase` | Abstract render primitive interface implemented by mesh, skinned mesh, quad, and debug primitives. |
 | `MeshAsset` | Shared geometry/material asset data cached by path. |
 | `MaterialAsset` | Deduplicated material parameters and texture references. |
-| `MeshDrawStateTracker` | Pass-scoped state tracker that skips redundant shader-dependent texture, constant-buffer, topology, VB, and IB binds. |
+| `MeshDrawStateTracker` | Pass-scoped state tracker that skips redundant shader-dependent texture, constant-buffer, topology, VB, and IB binds; also binds/forgets shared frame constant buffers without content comparison. |
+| `SharedFrameConstants` | `RenderMesh`-owned cache of one frame constant block per exact camera/light/parallax input set, shared by static, skinned and mutable meshes on non-GL backends. `ReleaseAll()` releases both process-global GPU buffers and clears the entries from the common `BaseDriver::DestroyShaders()` shutdown hook; device/API-object address checks are only a second guard. |
 | `RenderQueue` | Future flat draw-list abstraction with sortable `DrawItem` entries; current mesh rendering still walks `RenderMesh::Draw`. |
 | `DrawIndexed` | Backend draw call using index count, start index, and base vertex to draw a submesh or cluster. |
 | `ShaderKey` | Bitfield describing shader permutation features and pass type. |

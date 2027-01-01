@@ -183,7 +183,10 @@ Interpolation behavior:
 - rotation: SLERP by default, NLERP when `SetUseSlerp(false)` is used,
 - local transform: `Scale * Rotation * Translation` using row-vector convention.
 
-The controller assumes imported key arrays are sorted by time.
+The controller assumes imported key arrays are sorted by time. `InterpolateKeys` starts each
+channel's segment search at the last hit cursor (`LocalIndexPos`/`LocalIndexRot`/`LocalIndexSc`)
+when the new tick is at or after that key, and falls back to key 0 when time moves backwards; the
+selected segment and interpolation result are the same as a search from key 0.
 
 ## Keyframe mode
 

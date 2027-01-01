@@ -138,6 +138,24 @@ GPU shadow rendering are unchanged. Hardware CPU-cache misses were not measured;
 this optimization removes repeated calculations and lookups, not a proven
 hardware-cache pathology.
 
+Mesh passes also share frame constants across geometries and passes through
+`RenderMesh::SharedFrameConstants` (`RenderMesh.h`/`RenderMesh.cpp`): one block
+per exact camera/light/parallax input set, keyed on the mesh packing kind, camera
+matrices and planes, light list and scales, scene pointer and parallax tuple.
+`RenderMesh`, `RenderSkinnedMesh` and `MutableMesh` reuse it on non-GL backends;
+OpenGL keeps the per-geometry frame fill and combined buffer. `Acquire()` and
+`Commit()` are render-thread-affine, and `Commit()` invalidates tracker slot 0
+so the next bind re-emits the backend `Set()` (including D3D12 root bindings).
+The cache owns process-global GPU buffers: `SharedFrameConstants::ReleaseAll()`
+releases both entries and clears their device/key/valid state, and is called from
+`BaseDriver::DestroyShaders()` (the common path of every backend's `DestroyDriver()`)
+after the last GPU work and before the device, Vulkan allocator or WebGPU
+context/state is destroyed. It is idempotent and safe with no entries; the
+device/API-object address check in `Acquire()` is only a second guard because
+addresses can be reused after `ChangeAPI`, Android runtime recreation or WebGPU
+device recovery. No process-global GPU object may outlive the driver without an
+explicit shutdown release.
+
 Validation: `T-GRAPH-MESH-PREPARATION-01` covers empty-pass clear/pop/post-state
 semantics, mesh eligibility changes, hidden meshes, input/environment replacement,
 target reconstruction, callback mutation, shared materials, masking and transmission.

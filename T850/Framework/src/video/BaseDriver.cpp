@@ -13,6 +13,7 @@
 * ** Enjoy, learn and share.
 *********************************************************/
 #include <video/BaseDriver.h>
+#include <scene/RenderMesh.h>
 #include <utils/cil.h>
 #include <utils/Log.h>
 #include <utils/ShaderPermutationDump.h>
@@ -112,8 +113,81 @@ namespace t850 {
     return true;
   }
 
+  namespace {
+    constexpr std::size_t kInlineComputeBindings = 32;
+
+    // Same rules as the generic path below for at most 32 bindings: a consumed-bit mask
+    // and fixed stacks instead of three unordered_sets per dispatch.
+    bool ValidateBindingsInline(const std::vector<ComputeBindingDesc>& bindings,
+                                const std::vector<ComputeBindingLayoutDesc>& bindingLayout) {
+      uint32_t consumed = 0;
+      const void* reads[kInlineComputeBindings];
+      const void* writes[kInlineComputeBindings];
+      std::size_t readCount = 0;
+      std::size_t writeCount = 0;
+      const auto addWrite = [&](const void* resource) {
+        for (std::size_t i = 0; i < writeCount; ++i)
+          if (writes[i] == resource) return false;
+        writes[writeCount++] = resource;
+        return true;
+      };
+      for (const auto& binding : bindings) {
+        const ComputeBindingLayoutDesc* layout = nullptr;
+        std::size_t layoutIndex = 0;
+        for (std::size_t candidate = 0; candidate < bindingLayout.size(); ++candidate) {
+          if (bindingLayout[candidate].type == binding.type &&
+              bindingLayout[candidate].shaderRegister == binding.shaderRegister) {
+            layout = &bindingLayout[candidate];
+            layoutIndex = candidate;
+          }
+        }
+        if (!layout || (consumed & (uint32_t(1) << layoutIndex)) != 0) return false;
+        consumed |= uint32_t(1) << layoutIndex;
+        if (binding.type == ComputeBindingType::Constants32) {
+          if (!binding.constants || !binding.constantCount || binding.constantCount != layout->constantCount) return false;
+        } else if (binding.type == ComputeBindingType::ReadOnlyBuffer && !binding.buffer) {
+          if (!binding.inlineData || !binding.inlineBytes || !binding.inlineStride ||
+              binding.inlineBytes % binding.inlineStride) return false;
+        } else if (binding.type == ComputeBindingType::ReadOnlyBuffer || binding.type == ComputeBindingType::ReadWriteBuffer) {
+          if (!binding.buffer || (binding.type == ComputeBindingType::ReadWriteBuffer &&
+              binding.buffer->descriptor.access != ComputeBufferAccess::ReadWrite)) return false;
+          if (binding.type == ComputeBindingType::ReadWriteBuffer) {
+            if (!addWrite(binding.buffer)) return false;
+          } else {
+            reads[readCount++] = binding.buffer;
+          }
+        } else {
+          const bool volume = layout->dimension == ComputeTextureDimension::Tex3D;
+          const void* resource = volume
+            ? static_cast<const void*>(binding.texture3D)
+            : static_cast<const void*>(binding.texture);
+          if (!resource) return false;
+          if (binding.type == ComputeBindingType::ReadWriteTexture) {
+            if (!addWrite(resource)) return false;
+          } else if (binding.type == ComputeBindingType::ReadOnlyTexture) {
+            reads[readCount++] = resource;
+          } else {
+            bool paired = false;
+            for (const auto& sampled : bindings)
+              if (sampled.type == ComputeBindingType::ReadOnlyTexture &&
+                  sampled.shaderRegister == binding.shaderRegister &&
+                  (volume ? sampled.texture3D == binding.texture3D : sampled.texture == binding.texture))
+                paired = true;
+            if (!paired) return false;
+          }
+        }
+      }
+      for (std::size_t w = 0; w < writeCount; ++w)
+        for (std::size_t r = 0; r < readCount; ++r)
+          if (writes[w] == reads[r]) return false;
+      return true;
+    }
+  } // namespace
+
   bool ComputePipeline::ValidateBindings(const std::vector<ComputeBindingDesc>& bindings) const {
     if (bindings.size() != bindingLayout.size()) return false;
+    if (bindings.size() <= kInlineComputeBindings)
+      return ValidateBindingsInline(bindings, bindingLayout);
     std::unordered_set<const ComputeBindingLayoutDesc*> consumed;
     std::unordered_set<const void*> reads, writes;
     for (const auto& binding : bindings) {
@@ -827,6 +901,11 @@ namespace t850 {
   }
   void BaseDriver::DestroyShaders()
   {
+    // Every backend's DestroyDriver() calls DestroyShaders() after its last GPU
+    // work and before destroying the device, Vulkan allocator or WebGPU context/state.
+    // The shared frame constant buffers are process-global GPU objects and must not
+    // outlive the backend that created them.
+    RenderMesh::SharedFrameConstants::ReleaseAll();
     for (unsigned int i = 0; i < m_shaders.size(); i++) {
       if (!m_shaders[i])
         continue;

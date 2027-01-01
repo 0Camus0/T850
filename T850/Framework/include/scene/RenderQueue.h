@@ -202,6 +202,18 @@ namespace t850 {
                                      const void* data,
                                      std::size_t byteSize);
 
+    // Bind a constant buffer whose contents are already current. D3D12
+    // root bindings are re-emitted after a shader change because
+    // OnShaderChanged() clears the tracked constant-buffer slots.
+    bool BindConstantBuffer(const DeviceContext& deviceContext,
+                            ConstantBuffer* cb,
+                            unsigned int slot);
+
+    // Force the next bind in this slot even when the same buffer is bound.
+    void ForgetConstantBuffer(unsigned int slot) {
+      if (slot < static_cast<unsigned int>(kMaxTrackedSlots)) m_lastCB[slot] = nullptr;
+    }
+
   private:
     bool                 m_passActive   = false;
     bool                 m_frustumValid = false;

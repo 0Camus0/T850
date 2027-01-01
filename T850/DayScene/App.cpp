@@ -52,6 +52,7 @@
 #include <utils/gltf/GLTFLoader.h>
 #include <utils/gltf/GLTFAccessor.h>
 #include <game/GameSelfTest.h>
+#include <physics/Q3BspCollision.h>
 #include <debug/ComputeSelfTest.h>
 #include <simulation/FluidSimulation.h>
 #include <BackyardSelfTest.h>
@@ -167,6 +168,13 @@ int DaySceneMain(int arg, char** args) try {
     if (std::string_view(args[i]) == "--game-selftest") {
       const int failures = t850::game::RunGameSelfTests();
       return failures == 0 ? 0 : 1;
+    }
+    if (std::string_view(args[i]) == "--q3-collision-selftest") {
+      t850::Log::Init(t850::Log::LVL_INFO,
+                      t850::Log::T8_LOG_BACKEND_CONSOLE, nullptr);
+      const int result = t850::RunQ3CollisionSelfTest();
+      t850::Log::Shutdown();
+      return result == 0 ? 0 : 1;
     }
     if (std::string_view(args[i]) == "--compute-selftest") {
       computeSelfTest = true;

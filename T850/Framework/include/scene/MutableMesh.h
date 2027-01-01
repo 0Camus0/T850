@@ -35,7 +35,6 @@ public:
 private:
   bool CompileShaders();
   void RetireGeometryBuffers();
-  void FillFrameConstants(const Camera& camera, RenderMesh::MeshFrameCBuffer& frame) const;
   void FillMaterialConstants(const MutableMeshMaterial& material,
                              RenderMesh::MeshMaterialCBuffer& constants) const;
 

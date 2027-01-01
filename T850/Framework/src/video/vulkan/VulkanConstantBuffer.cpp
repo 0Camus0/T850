@@ -103,11 +103,9 @@ namespace t850 {
 
   void VulkanConstantBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, const void* buffer) {
     T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Uniform, descriptor.byteWidth, 0);
+    // Set() copies sysMemCpy into the per-frame ring, which is what the shader reads;
+    // the standalone m_buffer allocation is not bound on the draw path.
     sysMemCpy.assign((char*)buffer, (char*)buffer + descriptor.byteWidth);
-    if (m_mappedData) {
-      memcpy(m_mappedData, buffer, descriptor.byteWidth);
-      vmaFlushAllocation(GetVkDriver()->GetAllocator(), m_allocation, 0, descriptor.byteWidth);
-    }
   }
 
   void VulkanConstantBuffer::release() {

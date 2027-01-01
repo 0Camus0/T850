@@ -244,6 +244,7 @@ Compare the same target, scene, resolution, frame/state, and API. Cross-API comp
    - sparse high-amplitude: raster/depth threshold;
    - final only: exposure/tone map/bloom/composition.
 7. Reproduce twice from the same binary before blaming the code change.
+8. On macOS Metal, check the `NOISE_RAW(4x4)` log line (SSAO noise texture) when two runs differ only in `ShadowAccum`, `Deferred`, `Bloom` and `HDR_Final`: code outside the engine (observed: libdispatch) can call `rand()` once between SSAO kernel setup and noise generation, shifting the noise sequence and all four targets while `GBuffer` and `ShadowMap_Depth` stay identical. Match/compare that line or repeat until it matches before attributing the difference to the change.
 
 Do not loosen tolerance until same-binary nondeterminism has been eliminated and the remaining bound is measured/reviewed.
 

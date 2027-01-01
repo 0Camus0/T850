@@ -140,6 +140,17 @@ namespace t850 {
     return changes;
   }
 
+  bool MeshDrawStateTracker::BindConstantBuffer(const DeviceContext& deviceContext,
+                                                ConstantBuffer* cb,
+                                                unsigned int slot) {
+    if (!cb) return false;
+    const bool slotTracked = slot < static_cast<unsigned int>(kMaxTrackedSlots);
+    if (slotTracked && m_lastCB[slot] == cb) return false;
+    cb->Set(deviceContext, slot);
+    if (slotTracked) m_lastCB[slot] = cb;
+    return true;
+  }
+
   bool MeshDrawStateTracker::UpdateAndBindConstantBuffer(const DeviceContext& deviceContext,
                                                          ConstantBuffer* cb,
                                                          unsigned int slot,

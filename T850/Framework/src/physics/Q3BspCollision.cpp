@@ -16,8 +16,11 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
+#include <random>
 
 namespace t850 {
 
@@ -516,6 +519,7 @@ bool Q3BspCollisionWorld::Load(const std::string& resourcePath, std::string* err
   }
 
   m_resourcePath = resourcePath;
+  BuildBoundsGroups();
   T8_LOG_INFO(
       "[Q3BspCollision] Loaded %s brushes=%zu patchFacets=%zu jumpPads=%zu reachabilities=%zu",
       resourcePath.c_str(),
@@ -530,10 +534,42 @@ void Q3BspCollisionWorld::Clear() {
   m_resourcePath.clear();
   m_brushes.clear();
   m_patchFacets.clear();
+  m_brushGroups.clear();
+  m_facetGroups.clear();
   m_jumpPads.clear();
   m_reachabilities.clear();
   m_surfaceClipEpsilon = kQ3SurfaceClipEpsilon * kDefaultQ3UnitScale;
   m_triggerTouchSlop = kQ3EntityLinkEpsilon * kDefaultQ3UnitScale;
+}
+
+void Q3BspCollisionWorld::BuildBoundsGroups() {
+  const auto build = [](const auto& items, const auto& boundsOf, std::vector<GroupBounds>& groups) {
+    const float infinity = std::numeric_limits<float>::infinity();
+    groups.assign((items.size() + kBoundsGroup - 1) / kBoundsGroup,
+                  GroupBounds{{infinity, infinity, infinity},
+                              {-infinity, -infinity, -infinity}});
+    for (std::size_t i = 0; i < items.size(); ++i) {
+      GroupBounds& group = groups[i / kBoundsGroup];
+      float lo[3], hi[3];
+      boundsOf(items[i], lo, hi);
+      for (int axis = 0; axis < 3; ++axis) {
+        group.min[axis] = (std::min)(group.min[axis], lo[axis]);
+        group.max[axis] = (std::max)(group.max[axis], hi[axis]);
+      }
+    }
+  };
+  build(m_brushes, [](const Brush& brush, float (&lo)[3], float (&hi)[3]) {
+    if (!brush.hasBounds) {
+      for (int axis = 0; axis < 3; ++axis) { lo[axis] = -std::numeric_limits<float>::infinity(); hi[axis] = std::numeric_limits<float>::infinity(); }
+      return;
+    }
+    lo[0] = brush.mins.x; lo[1] = brush.mins.y; lo[2] = brush.mins.z;
+    hi[0] = brush.maxs.x; hi[1] = brush.maxs.y; hi[2] = brush.maxs.z;
+  }, m_brushGroups);
+  build(m_patchFacets, [](const PatchFacet& facet, float (&lo)[3], float (&hi)[3]) {
+    lo[0] = facet.mins.x; lo[1] = facet.mins.y; lo[2] = facet.mins.z;
+    hi[0] = facet.maxs.x; hi[1] = facet.maxs.y; hi[2] = facet.maxs.z;
+  }, m_facetGroups);
 }
 
 bool Q3BspCollisionWorld::SweepCapsule(const CharacterCollisionSweep& sweep, CharacterCollisionHit& outHit) const {
@@ -545,6 +581,15 @@ bool Q3BspCollisionWorld::SweepCapsule(const CharacterCollisionSweep& sweep, Cha
 }
 
 bool Q3BspCollisionWorld::SweepBox(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit) const {
+  return SweepBoxImpl(sweep, outHit, true);
+}
+
+bool Q3BspCollisionWorld::SweepBoxLinear(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit) const {
+  return SweepBoxImpl(sweep, outHit, false);
+}
+
+bool Q3BspCollisionWorld::SweepBoxImpl(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit,
+                                       bool useGroupBounds) const {
   T8_TELEMETRY_ADD("character.q3_sweep_box.calls", 1);
   T8_TELEMETRY_ADD("character.q3SweepBox.count", 1.0);
   outHit = CharacterCollisionHit{};
@@ -561,36 +606,84 @@ bool Q3BspCollisionWorld::SweepBox(const CharacterBoxSweep& sweep, CharacterColl
   bool allSolid = false;
   int brushCandidates = 0;
   int patchCandidates = 0;
+  const auto groupMisses = [&](const GroupBounds& group) {
+    return sweepMin.x > group.max[0] || sweepMax.x < group.min[0] ||
+           sweepMin.y > group.max[1] || sweepMax.y < group.min[1] ||
+           sweepMin.z > group.max[2] || sweepMax.z < group.min[2];
+  };
 
-  for (const Brush& brush : m_brushes) {
-    if (brush.hasBounds && !OverlapsAabb(sweepMin, sweepMax, brush.mins, brush.maxs)) {
-      continue;
+  if (useGroupBounds) {
+    for (std::size_t base = 0; base < m_brushes.size(); base += kBoundsGroup) {
+      if (groupMisses(m_brushGroups[base / kBoundsGroup]))
+        continue;
+      const std::size_t endIndex = (std::min)(base + kBoundsGroup, m_brushes.size());
+      for (std::size_t i = base; i < endIndex; ++i) {
+        const Brush& brush = m_brushes[i];
+        if (brush.hasBounds && !OverlapsAabb(sweepMin, sweepMax, brush.mins, brush.maxs)) {
+          continue;
+        }
+        ++brushCandidates;
+        TraceBrush(
+            brush,
+            sweep.startCenter,
+            end,
+            sweep.halfExtents,
+            m_surfaceClipEpsilon,
+            hitFraction,
+            hitNormal,
+            allSolid);
+      }
     }
-    ++brushCandidates;
-    TraceBrush(
-        brush,
-        sweep.startCenter,
-        end,
-        sweep.halfExtents,
-        m_surfaceClipEpsilon,
-        hitFraction,
-        hitNormal,
-        allSolid);
-  }
-
-  for (const PatchFacet& facet : m_patchFacets) {
-    if (!OverlapsAabb(sweepMin, sweepMax, facet.mins, facet.maxs)) {
-      continue;
+    for (std::size_t base = 0; base < m_patchFacets.size(); base += kBoundsGroup) {
+      if (groupMisses(m_facetGroups[base / kBoundsGroup]))
+        continue;
+      const std::size_t endIndex = (std::min)(base + kBoundsGroup, m_patchFacets.size());
+      for (std::size_t i = base; i < endIndex; ++i) {
+        const PatchFacet& facet = m_patchFacets[i];
+        if (!OverlapsAabb(sweepMin, sweepMax, facet.mins, facet.maxs)) {
+          continue;
+        }
+        ++patchCandidates;
+        TracePatchFacet(
+            facet,
+            sweep.startCenter,
+            end,
+            sweep.halfExtents,
+            m_surfaceClipEpsilon,
+            hitFraction,
+            hitNormal);
+      }
     }
-    ++patchCandidates;
-    TracePatchFacet(
-        facet,
-        sweep.startCenter,
-        end,
-        sweep.halfExtents,
-        m_surfaceClipEpsilon,
-        hitFraction,
-        hitNormal);
+  } else {
+    for (const Brush& brush : m_brushes) {
+      if (brush.hasBounds && !OverlapsAabb(sweepMin, sweepMax, brush.mins, brush.maxs)) {
+        continue;
+      }
+      ++brushCandidates;
+      TraceBrush(
+          brush,
+          sweep.startCenter,
+          end,
+          sweep.halfExtents,
+          m_surfaceClipEpsilon,
+          hitFraction,
+          hitNormal,
+          allSolid);
+    }
+    for (const PatchFacet& facet : m_patchFacets) {
+      if (!OverlapsAabb(sweepMin, sweepMax, facet.mins, facet.maxs)) {
+        continue;
+      }
+      ++patchCandidates;
+      TracePatchFacet(
+          facet,
+          sweep.startCenter,
+          end,
+          sweep.halfExtents,
+          m_surfaceClipEpsilon,
+          hitFraction,
+          hitNormal);
+    }
   }
   T8_TELEMETRY_ADD("character.q3SweepBox.brushCandidates", static_cast<double>(brushCandidates));
   T8_TELEMETRY_ADD("character.q3SweepBox.patchCandidates", static_cast<double>(patchCandidates));
@@ -625,6 +718,170 @@ bool Q3BspCollisionWorld::QueryTriggerTouch(const CharacterTriggerQuery& query, 
   }
 
   return false;
+}
+
+int RunQ3CollisionSelfTest() {
+  constexpr const char* kCollisionPath = "Scenes/Q3/q3dm6.t8q3clip";
+  Q3BspCollisionWorld world;
+  std::string error;
+  if (!world.Load(kCollisionPath, &error)) {
+    T8_LOG_ERROR("[Q3CollisionSelfTest] FAIL: cannot load %s: %s", kCollisionPath, error.c_str());
+    return 1;
+  }
+
+  XVECTOR3 lo(1e30f, 1e30f, 1e30f, 1.0f);
+  XVECTOR3 hi(-1e30f, -1e30f, -1e30f, 1.0f);
+  for (const auto& facet : world.m_patchFacets) {
+    lo.x = (std::min)(lo.x, facet.mins.x);
+    lo.y = (std::min)(lo.y, facet.mins.y);
+    lo.z = (std::min)(lo.z, facet.mins.z);
+    hi.x = (std::max)(hi.x, facet.maxs.x);
+    hi.y = (std::max)(hi.y, facet.maxs.y);
+    hi.z = (std::max)(hi.z, facet.maxs.z);
+  }
+  if (world.m_patchFacets.empty()) {
+    for (const auto& brush : world.m_brushes) {
+      if (!brush.hasBounds) continue;
+      lo.x = (std::min)(lo.x, brush.mins.x);
+      lo.y = (std::min)(lo.y, brush.mins.y);
+      lo.z = (std::min)(lo.z, brush.mins.z);
+      hi.x = (std::max)(hi.x, brush.maxs.x);
+      hi.y = (std::max)(hi.y, brush.maxs.y);
+      hi.z = (std::max)(hi.z, brush.maxs.z);
+    }
+  }
+
+  std::mt19937 rng(1);
+  std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+  std::vector<CharacterBoxSweep> sweeps(20000);
+  for (auto& sweep : sweeps) {
+    sweep.startCenter = XVECTOR3(
+        lo.x + (hi.x - lo.x) * unit(rng),
+        lo.y + (hi.y - lo.y) * unit(rng),
+        lo.z + (hi.z - lo.z) * unit(rng));
+    const float length = unit(rng) < 0.5f ? 0.2f : 3.0f;
+    sweep.displacement = XVECTOR3((unit(rng) - 0.5f) * length,
+                                  (unit(rng) - 0.5f) * length,
+                                  (unit(rng) - 0.5f) * length);
+    sweep.halfExtents = XVECTOR3(0.47f, 0.87f, 0.47f);
+  }
+  const auto sameFloat = [](float a, float b) { return std::memcmp(&a, &b, sizeof(float)) == 0; };
+  const auto sameHit = [&](bool aReturn, const CharacterCollisionHit& a,
+                           bool bReturn, const CharacterCollisionHit& b) {
+    return aReturn == bReturn && a.hit == b.hit && sameFloat(a.fraction, b.fraction) &&
+        sameFloat(a.normal.x, b.normal.x) && sameFloat(a.normal.y, b.normal.y) &&
+        sameFloat(a.normal.z, b.normal.z) && sameFloat(a.position.x, b.position.x) &&
+        sameFloat(a.position.y, b.position.y) && sameFloat(a.position.z, b.position.z);
+  };
+  int hits = 0;
+  int differences = 0;
+  const auto start = std::chrono::steady_clock::now();
+  for (const auto& sweep : sweeps) {
+    CharacterCollisionHit grouped;
+    CharacterCollisionHit linear;
+    const bool groupedHit = world.SweepBox(sweep, grouped);
+    const bool linearHit = world.SweepBoxLinear(sweep, linear);
+    if (grouped.hit) ++hits;
+    if (!sameHit(groupedHit, grouped, linearHit, linear)) ++differences;
+  }
+  const double elapsedUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+  T8_LOG_INFO("[Q3CollisionSelfTest] brushes=%zu facets=%zu sweeps=%zu hits=%d differences=%d linear+grouped=%.1f us",
+              world.m_brushes.size(), world.m_patchFacets.size(), sweeps.size(), hits, differences, elapsedUs);
+  if (differences != 0 || hits == 0) {
+    T8_LOG_ERROR("[Q3CollisionSelfTest] FAIL: sweep equality differences=%d hits=%d", differences, hits);
+    return 1;
+  }
+
+  class ReferenceWorld final : public CharacterCollisionWorld {
+  public:
+    explicit ReferenceWorld(const Q3BspCollisionWorld& world) : m_world(world) {}
+    bool SweepCapsule(const CharacterCollisionSweep& sweep, CharacterCollisionHit& outHit) const override {
+      CharacterBoxSweep box;
+      box.startCenter = sweep.startCenter;
+      box.displacement = sweep.displacement;
+      box.halfExtents = BoxHalfExtentsForCapsuleApprox(sweep);
+      return m_world.SweepBoxLinear(box, outHit);
+    }
+    bool SweepBox(const CharacterBoxSweep& sweep, CharacterCollisionHit& outHit) const override {
+      return m_world.SweepBoxLinear(sweep, outHit);
+    }
+    bool QueryTriggerTouch(const CharacterTriggerQuery& query, CharacterTriggerTouch& outTouch) const override {
+      return m_world.QueryTriggerTouch(query, outTouch);
+    }
+  private:
+    const Q3BspCollisionWorld& m_world;
+  } referenceWorld(world);
+
+  const KinematicCharacterSettings settings = MakeQuake3CharacterSettings();
+  const XVECTOR3 halfExtents(settings.capsuleRadius,
+                             settings.capsuleHalfHeight + settings.capsuleRadius,
+                             settings.capsuleRadius);
+  bool foundStart = false;
+  XVECTOR3 startCenter(0.0f, 0.0f, 0.0f, 1.0f);
+  for (int iz = 0; iz < 8 && !foundStart; ++iz) {
+    for (int ix = 0; ix < 8 && !foundStart; ++ix) {
+      const float x = lo.x + (hi.x - lo.x) * (static_cast<float>(ix) + 0.5f) / 8.0f;
+      const float z = lo.z + (hi.z - lo.z) * (static_cast<float>(iz) + 0.5f) / 8.0f;
+      CharacterBoxSweep probe;
+      probe.startCenter = XVECTOR3(x, hi.y + 1.0f, z);
+      probe.displacement = XVECTOR3(0.0f, -(hi.y - lo.y) - 4.0f, 0.0f);
+      probe.halfExtents = halfExtents;
+      CharacterCollisionHit hit;
+      if (world.SweepBox(probe, hit) && hit.hit && hit.normal.y > 0.9f) {
+        startCenter = XVECTOR3(hit.position.x, hit.position.y + 0.01f, hit.position.z, 1.0f);
+        foundStart = true;
+      }
+    }
+  }
+  if (!foundStart) {
+    T8_LOG_ERROR("[Q3CollisionSelfTest] FAIL: no floor start position found in map bounds");
+    return 1;
+  }
+
+  KinematicCharacterController groupedController(settings);
+  KinematicCharacterController linearController(settings);
+  groupedController.Reset();
+  linearController.Reset();
+  groupedController.SetPosition(startCenter);
+  linearController.SetPosition(startCenter);
+  CharacterControllerContext groupedContext{&world};
+  CharacterControllerContext linearContext{&referenceWorld};
+  KinematicCharacterInput input;
+  const float dt = 1.0f / 60.0f;
+  float maxDisplacementSq = 0.0f;
+  bool movementDifferences = false;
+  for (int frame = 0; frame < 360; ++frame) {
+    input.moveForward = frame >= 20 && frame < 110;
+    input.moveRight = frame >= 60 && frame < 140;
+    input.moveBackward = frame >= 160 && frame < 220;
+    input.moveLeft = frame >= 200 && frame < 260;
+    input.jump = frame == 90 || frame == 100 || frame == 230;
+    groupedController.UpdateQuake3(dt, input, groupedContext);
+    linearController.UpdateQuake3(dt, input, linearContext);
+    const XVECTOR3& gp = groupedController.GetPosition();
+    const XVECTOR3& lp = linearController.GetPosition();
+    const XVECTOR3& gv = groupedController.GetVelocity();
+    const XVECTOR3& lv = linearController.GetVelocity();
+    if (!sameFloat(gp.x, lp.x) || !sameFloat(gp.y, lp.y) || !sameFloat(gp.z, lp.z) ||
+        !sameFloat(gv.x, lv.x) || !sameFloat(gv.y, lv.y) || !sameFloat(gv.z, lv.z) ||
+        groupedController.IsGrounded() != linearController.IsGrounded()) {
+      movementDifferences = true;
+      T8_LOG_ERROR("[Q3CollisionSelfTest] FAIL: movement diverged at frame %d", frame);
+      break;
+    }
+    const float dx = gp.x - startCenter.x;
+    const float dz = gp.z - startCenter.z;
+    maxDisplacementSq = (std::max)(maxDisplacementSq, dx * dx + dz * dz);
+  }
+  if (movementDifferences) return 1;
+  if (maxDisplacementSq <= 0.0001f) {
+    T8_LOG_ERROR("[Q3CollisionSelfTest] FAIL: movement test did not move (start %.3f %.3f %.3f)",
+                 startCenter.x, startCenter.y, startCenter.z);
+    return 1;
+  }
+  T8_LOG_INFO("[Q3CollisionSelfTest] PASS: 20000 sweeps identical, movement identical over 360 frames from (%.2f, %.2f, %.2f), moved %.2f m",
+              startCenter.x, startCenter.y, startCenter.z, std::sqrt(maxDisplacementSq));
+  return 0;
 }
 
 } // namespace t850

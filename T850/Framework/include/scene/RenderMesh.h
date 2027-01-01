@@ -212,6 +212,38 @@ namespace t850 {
       t850::WaterGpuParams WaterParams;
     };
 
+    // Frame constants depend only on the camera, the lights and the mesh's parallax
+    // settings, not on the mesh geometry. Static, skinned and mutable meshes fetch one
+    // CPU block and one constant buffer per distinct input set instead of refilling it
+    // for every geometry and pass. Fill the returned data only when fill is true, then
+    // call Commit; bind gpu with MeshDrawStateTracker::BindConstantBuffer(). OpenGL
+    // keeps its combined-buffer path and does not use this cache.
+    //
+    // The cache holds process-global GPU objects: ReleaseAll() must run on the render
+    // thread during driver shutdown before the backend device, Vulkan allocator or
+    // WebGPU state/context is destroyed (BaseDriver::DestroyShaders() calls it for
+    // every backend). Device/API-object address checks in Acquire() are only a second
+    // guard; addresses can be reused after device recovery or ChangeAPI.
+    struct SharedFrameConstants {
+      enum class Kind : uint32_t { Static = 0, Mutable = 1 };
+
+      static SharedFrameConstants* Acquire(Device* device, Kind kind, const Camera& camera,
+                                           const SceneProps& props, const float (&parallax)[8],
+                                           bool& fill);
+      // Releases both cached GPU buffers and clears gpu/device/key/valid. Safe when
+      // nothing was acquired and idempotent; render-thread-affine.
+      static void ReleaseAll();
+      void Commit(const DeviceContext& deviceContext);
+
+      MeshFrameCBuffer data;
+      ConstantBuffer* gpu = nullptr;
+    };
+
+    // Fills frame for kind exactly as the mesh class that owns that kind did before.
+    static void FillSharedFrameConstants(SharedFrameConstants::Kind kind, const Camera& camera,
+                                         const SceneProps& props, const float (&parallax)[8],
+                                         MeshFrameCBuffer& frame);
+
     struct AABB {
       XVECTOR3 min;
       XVECTOR3 max;

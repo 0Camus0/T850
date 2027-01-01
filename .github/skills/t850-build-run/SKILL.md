@@ -193,6 +193,17 @@ Expected current result: 78 registered checks pass, exit 0.
 Any fail blocks completion. For external editor hosts, also use the
 `t850-editor-extensions` skill and the external sample self-test/native workflow.
 
+### Quake collision self-test
+
+Run from the output directory (loads `Scenes/Q3/q3dm6.t8q3clip`):
+
+```powershell
+.\DayScene.exe --q3-collision-selftest --unattended
+```
+
+Expected: `[Q3CollisionSelfTest] PASS` and exit 0; it compares 20,000 grouped/linear sweeps
+(0 differences) and 360 frames of Quake3 character movement on the real map.
+
 ### WebGPU recovery
 
 The default consecutive recreation budget is 3. Override it with

@@ -64,6 +64,25 @@ void ComputeSkeletonCombinedParentFirst(xF::xSkeleton& skeleton, int requestedBo
   }
 }
 
+// Keys are sorted by time, so starting at the last hit returns the same segment as
+// a search from key 0. Time moving before that key falls back to key 0.
+template <typename Key>
+unsigned int FindKeySegment(const std::vector<Key>& keys, unsigned int maxIndex,
+                            float tickTime, unsigned int& cursor) {
+  unsigned int first = 0;
+  if (cursor + 1 < maxIndex &&
+      tickTime >= static_cast<float>(keys[cursor].t.i_atTime)) {
+    first = cursor;
+  }
+  unsigned int idx = 0;
+  for (unsigned int j = first; j + 1 < maxIndex; j++) {
+    idx = j;
+    if (tickTime < static_cast<float>(keys[j + 1].t.i_atTime)) break;
+  }
+  cursor = idx;
+  return idx;
+}
+
 }
 
 AnimationController::AnimationController() {
@@ -293,11 +312,7 @@ void AnimationController::InterpolateKeys(float tickTime) {
       k.PositionKey.Position = bone.PositionKeys[0].Position;
     } else {
       // Find the two surrounding keyframes for tickTime
-      unsigned int idx = 0;
-      for (unsigned int j = 0; j + 1 < k.MaxIndexPos; j++) {
-        if (tickTime < static_cast<float>(bone.PositionKeys[j + 1].t.i_atTime)) { idx = j; break; }
-        idx = j;
-      }
+      unsigned int idx = FindKeySegment(bone.PositionKeys, k.MaxIndexPos, tickTime, k.LocalIndexPos);
       unsigned int nextIdx = idx + 1;
       if (nextIdx >= k.MaxIndexPos) nextIdx = 0; // wrap for loop interpolation
       float curTick  = static_cast<float>(bone.PositionKeys[idx].t.i_atTime);
@@ -320,11 +335,7 @@ void AnimationController::InterpolateKeys(float tickTime) {
     } else if (k.MaxIndexRot == 1) {
       k.RotationKey.Rot = bone.RotationKeys[0].Rot;
     } else {
-      unsigned int idx = 0;
-      for (unsigned int j = 0; j + 1 < k.MaxIndexRot; j++) {
-        if (tickTime < static_cast<float>(bone.RotationKeys[j + 1].t.i_atTime)) { idx = j; break; }
-        idx = j;
-      }
+      unsigned int idx = FindKeySegment(bone.RotationKeys, k.MaxIndexRot, tickTime, k.LocalIndexRot);
       unsigned int nextIdx = idx + 1;
       if (nextIdx >= k.MaxIndexRot) nextIdx = 0;
       float curTick  = static_cast<float>(bone.RotationKeys[idx].t.i_atTime);
@@ -345,11 +356,7 @@ void AnimationController::InterpolateKeys(float tickTime) {
     } else if (k.MaxIndexSc == 1) {
       k.ScaleKey.Scale = bone.ScaleKeys[0].Scale;
     } else {
-      unsigned int idx = 0;
-      for (unsigned int j = 0; j + 1 < k.MaxIndexSc; j++) {
-        if (tickTime < static_cast<float>(bone.ScaleKeys[j + 1].t.i_atTime)) { idx = j; break; }
-        idx = j;
-      }
+      unsigned int idx = FindKeySegment(bone.ScaleKeys, k.MaxIndexSc, tickTime, k.LocalIndexSc);
       unsigned int nextIdx = idx + 1;
       if (nextIdx >= k.MaxIndexSc) nextIdx = 0;
       float curTick  = static_cast<float>(bone.ScaleKeys[idx].t.i_atTime);

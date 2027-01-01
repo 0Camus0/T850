@@ -71,6 +71,9 @@ Do not fix a frame-index mismatch by adding an unexplained extra buffer slot. Pr
 - Resource registry owns managed textures; scenes do not destroy registry-owned textures.
 - Cache entries are immutable after acquisition; create variants instead of mutating shared materials.
 - Backend upload staging must remain alive until its submission fence signals.
+- Shared frame constants (`RenderMesh::SharedFrameConstants`) are render-thread-affine and reused by mesh kind and exact camera/light/parallax key. `Commit()` updates the system copy and forgets tracker slot 0 so the next bind re-emits `Set()`; D3D12 root bindings rebind through `MeshDrawStateTracker::BindConstantBuffer()` after `OnShaderChanged()` clears tracked slots.
+- Shared frame constants are process-global GPU objects: `SharedFrameConstants::ReleaseAll()` releases both cached buffers and clears the entries, is safe when empty and idempotent, and runs from `BaseDriver::DestroyShaders()` (the common path of all six backends' `DestroyDriver()`, after the last GPU work and before device/Vulkan-allocator/WebGPU context-state destruction; covers `ChangeAPI`, Android runtime recreation and WebGPU device recovery). Device/API-object address equality in `Acquire()` is only a second guard because addresses are reused after driver recreation.
+- Rule: never add a process-global GPU object without a release in the driver shutdown path; do not rely on process exit or pointer-address changes to retire it.
 - Replaced VB/IB resources retire after all referencing in-flight frames complete.
 - Descriptor handles/ImGui texture IDs are backend-owned and released through that backend.
 - CPU snapshots are optional only when no caller needs their geometry after upload; retain counts, bounds, sections, materials, and version explicitly.
@@ -88,6 +91,13 @@ For a resource created with initial data:
 5. associate staging with a fence;
 6. allow destination use only after queue ordering guarantees it;
 7. reclaim staging when the fence completes.
+
+Constant buffers on the split-buffer path upload through `ConstantBuffer::sysMemCpy`;
+`ConstantBuffer::Set()` copies that copy into the per-frame uniform ring on D3D12/Vulkan/Metal
+and that ring is what the shader reads. `UpdateFromBuffer()` therefore does not need to write
+the standalone buffer allocation (Metal, Vulkan and D3D12 skip it); D3D11 binds its default
+`ID3D11Buffer` directly and still calls `UpdateSubresource`, and WebGPU uploads its wgpu buffer.
+GL copies into `sysMemCpy` for immediate `glUniform*` calls.
 
 Batching rules:
 

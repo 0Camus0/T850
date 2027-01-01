@@ -529,6 +529,10 @@ themselves right after their dump request (exit 0 for PASS/SKIP, 1 for FAIL; the
 dump is still written before exit) and log `[BackyardPickTest] PASS|SKIP|FAIL` or
 `[BackyardPadTest] PASS|SKIP|FAIL`.
 
+`--q3-collision-selftest` is parsed with the early-exit tools: it loads the Quake map
+collision clip, checks grouped vs linear `SweepBox` equality on 20,000 deterministic sweeps and
+360 frames of `UpdateQuake3()` movement, then exits without starting the renderer.
+
 **How many pressure sweeps run by default.** `WaterTunables::EffectivePressureIterations()` decides,
 and it is the same call the headless gates use:
 
@@ -599,11 +603,19 @@ These run before renderer startup:
 
 ```powershell
 .\DayScene.exe --game-selftest
+.\DayScene.exe --q3-collision-selftest
 .\DayScene.exe --validateGltf Models/DamagedHelmet.glb
 .\DayScene.exe --dumpShaderPermutations --shaderPermutationOutput shader_permutations.json
 ```
 
-`--game-selftest` returns 0 only when every gameplay test passes. `--validateGltf` returns nonzero when parsing or structural validation fails. The standalone compute, fluid, Backyard and WebGPU-recovery self-tests return 0 on PASS/SKIP/completion and 1 on failure; an interrupted run (window close or SIGTERM/SIGINT) logs `<tag> interrupted (...)` instead of `PASS` and returns 130 when no failure had been recorded, or 1 when a gate had already failed (see “Self-test windows and interruption”).
+`--game-selftest` returns 0 only when every gameplay test passes. `--q3-collision-selftest`
+loads `Scenes/Q3/q3dm6.t8q3clip`, compares grouped and linear collision sweeps (20,000 cases)
+and 360 frames of Quake3 character movement, and returns 0 only on equality. `--validateGltf`
+returns nonzero when parsing or structural validation fails. The standalone compute, fluid,
+Backyard and WebGPU-recovery self-tests return 0 on PASS/SKIP/completion and 1 on failure; an
+interrupted run (window close or SIGTERM/SIGINT) logs `<tag> interrupted (...)` instead of
+`PASS` and returns 130 when no failure had been recorded, or 1 when a gate had already failed
+(see “Self-test windows and interruption”).
 
 ## Validation Rules
 

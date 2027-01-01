@@ -106,6 +106,12 @@ sampler pairing and no read/write aliases. D3D uses DXBC reflection; Vulkan and 
 use pinned, unmodified Khronos SPIRV-Reflect; WebGPU uses its existing reflection.
 Storage formats and non-array, non-MS 2D texture interfaces are checked. Native
 views are checked before dispatch, including Vulkan cubemap rejection.
+`ValidateBindings` uses a consumed-bit mask and fixed stack arrays for up to 32
+bindings (no per-dispatch heap allocation); larger layouts use the generic
+unordered-set path with the same rules. `PbfFluid` calls `DispatchCompute`
+directly, relying on the backend's single validation pass, and
+`--compute-selftest` checks duplicate, missing, surplus and read/write-alias
+binding cases on the CPU before the GPU tests.
 
 On D3D, shader registers are the reflected identity. On portable APIs, the
 reflected binding index is authoritative and the descriptor maps it to the

@@ -75,9 +75,11 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - `scripts/validation/backyard8_regression.py --api metal`: PASS — 9/9 captures
   (pixel diff 0.000%–0.874% vs the D3D12 references) and both water-level
   checks (lake −0.0434 m, water −0.1683 m) pass.
-- `--game-selftest`: 78 PASS, exit 0. `--compute-selftest --api metal`: PASS
-  (arithmetic, storage images, 3D storage textures, particle depth, sampler
-  lifetime). `--fluid-selftest --api metal`: PASS. `--scene 7
+- `--game-selftest`: 78 PASS, exit 0. `--q3-collision-selftest`: PASS
+  (20,000 grouped/linear sweeps, 0 differences; movement identical).
+  `--compute-selftest --api metal`: PASS (binding rules, arithmetic, storage
+  images, 3D storage textures, particle depth, sampler lifetime).
+  `--fluid-selftest --api metal`: PASS. `--scene 7
   --backyard-selftest --api metal`: 13 gates, `PASS: api=metal`.
 - `MTL_DEBUG_LAYER=1` scene 0/1 and T8ditor runs: no validation assertions.
 - T8ditor `--api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30`:

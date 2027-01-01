@@ -949,12 +949,12 @@ bool PbfFluid::SeedParticles(BaseDriver* driver) {
 namespace {
   bool Dispatch(BaseDriver* driver, ComputePipeline& pipeline, const char* stage,
                 const std::vector<ComputeBindingDesc>& bindings, uint32_t gx, uint32_t gy, uint32_t gz) {
-    if (!pipeline.ValidateBindings(bindings)) {
-      T8_LOG_ERROR("[PBF] %s: binding validation failed (bound=%zu expected=%zu)", stage,
-                   bindings.size(), pipeline.bindingLayout.size());
-      return false;
-    }
-    return driver->DispatchCompute(pipeline, bindings, gx, gy, gz);
+    // DispatchCompute validates the bindings on every backend; this wrapper only adds stage context.
+    if (driver->DispatchCompute(pipeline, bindings, gx, gy, gz))
+      return true;
+    T8_LOG_ERROR("[PBF] %s: compute dispatch rejected (bound=%zu expected=%zu)", stage,
+                 bindings.size(), pipeline.bindingLayout.size());
+    return false;
   }
 }
 

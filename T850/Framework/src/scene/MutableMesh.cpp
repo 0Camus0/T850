@@ -288,39 +288,6 @@ void MutableMesh::Transform(float* transform) {
   if (transform) std::memcpy(&m_transform.m[0][0], transform, sizeof(m_transform.m));
 }
 
-void MutableMesh::FillFrameConstants(const Camera& camera, RenderMesh::MeshFrameCBuffer& frame) const {
-  frame = RenderMesh::MeshFrameCBuffer{};
-  frame.CameraPos = camera.Eye;
-  frame.CameraInfo = XVECTOR3(camera.NPlane, camera.FPlane, camera.ProjectionFov(), 0.0f);
-  if (!pScProp || pScProp->Lights.empty()) return;
-
-  frame.Light0Pos = pScProp->Lights[0].Position;
-  frame.Light0Col = pScProp->Lights[0].Color;
-  frame.Light0Dir = pScProp->Lights[0].Direction;
-  const unsigned int activeLights = static_cast<unsigned int>((std::max)(0, pScProp->ActiveLights));
-  const unsigned int availableLights = static_cast<unsigned int>((std::min<std::size_t>)(128, pScProp->Lights.size()));
-  const unsigned int lightCount = (std::min)(activeLights, availableLights);
-  unsigned int packed = 0;
-  for (unsigned int index = 0; index < lightCount; ++index) {
-    const Light& light = pScProp->Lights[index];
-    if (!light.Enabled) continue;
-    frame.LightPositions[packed] = light.Type == LIGHT_DIRECTIONAL
-        ? XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f)
-        : XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
-    frame.LightColors[packed] = XVECTOR3(
-        light.Color.x, light.Color.y, light.Color.z,
-        light.Intensity * (std::max)(0.0f, pScProp->LightIntensityScale));
-    XVECTOR3& radii = frame.LightRadius[packed >> 2];
-    const float radius = light.radius * (std::max)(0.0f, pScProp->LightRadiusScale);
-    if ((packed & 3u) == 0u) radii.x = radius;
-    else if ((packed & 3u) == 1u) radii.y = radius;
-    else if ((packed & 3u) == 2u) radii.z = radius;
-    else radii.w = radius;
-    ++packed;
-  }
-  frame.CameraInfo.w = static_cast<float>(packed);
-}
-
 void MutableMesh::FillMaterialConstants(
     const MutableMeshMaterial& material, RenderMesh::MeshMaterialCBuffer& constants) const {
   constants = RenderMesh::MeshMaterialCBuffer{};
@@ -381,12 +348,33 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
   instance.World = m_transform;
   instance.WVP = m_transform * camera->VP;
   instance.WorldView = m_transform * camera->View;
-  RenderMesh::MeshFrameCBuffer frame;
-  FillFrameConstants(*camera, frame);
 
   MeshDrawStateTracker& tracker = MeshDrawStateTracker::Get();
   const bool ownsScope = !tracker.InScope();
   if (ownsScope) tracker.Begin();
+  const bool usesGLSL = context.driver->UsesGLSL();
+  const float parallax[8] = {};
+  RenderMesh::MeshFrameCBuffer frame;
+  RenderMesh::SharedFrameConstants* sharedFrame = nullptr;
+  if (!usesGLSL) {
+    bool fill = false;
+    sharedFrame = RenderMesh::SharedFrameConstants::Acquire(
+        context.device, RenderMesh::SharedFrameConstants::Kind::Mutable,
+        *camera, *pScProp, parallax, fill);
+    if (sharedFrame) {
+      if (fill) {
+        RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                             *camera, *pScProp, parallax, sharedFrame->data);
+        sharedFrame->Commit(*context.deviceContext);
+      }
+    } else {
+      RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                           *camera, *pScProp, parallax, frame);
+    }
+  } else {
+    RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                         *camera, *pScProp, parallax, frame);
+  }
   tracker.BindIndexedGeometry(
       *context.deviceContext, m_vertexBuffer, sizeof(MutableMeshVertex), 0,
       m_indexBuffer, IndexBufferFormat::R32, Topology::TRIANLE_LIST);
@@ -409,7 +397,7 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
 
     RenderMesh::MeshMaterialCBuffer materialConstants;
     FillMaterialConstants(material, materialConstants);
-    if (context.driver->UsesGLSL()) {
+    if (usesGLSL) {
       RenderMesh::CBuffer combined{};
       CopyInstance(combined, instance);
       CopyFrame(combined, frame);
@@ -417,8 +405,12 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
       tracker.UpdateAndBindConstantBuffer(
           *context.deviceContext, m_combinedCB, 0, &combined, sizeof(combined));
     } else {
-      tracker.UpdateAndBindConstantBuffer(
-          *context.deviceContext, m_frameCB, 0, &frame, sizeof(frame));
+      if (sharedFrame) {
+        tracker.BindConstantBuffer(*context.deviceContext, sharedFrame->gpu, 0);
+      } else {
+        tracker.UpdateAndBindConstantBuffer(
+            *context.deviceContext, m_frameCB, 0, &frame, sizeof(frame));
+      }
       tracker.UpdateAndBindConstantBuffer(
           *context.deviceContext, m_instanceCB, 1, &instance, sizeof(instance));
       tracker.UpdateAndBindConstantBuffer(

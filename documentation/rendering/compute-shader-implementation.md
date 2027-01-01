@@ -67,6 +67,12 @@ flowchart LR
   a device that cannot take the wide dispatch keeps the fixed-capacity
   grid path instead of a partially bound dispatch.
 
+`BaseDriver::DestroyShaders()` is the common shutdown hook called by every backend's
+`DestroyDriver()` after its last GPU work and before the device, Vulkan allocator or WebGPU
+context/state is destroyed; it releases process-global GPU caches such as
+`RenderMesh::SharedFrameConstants`. No process-global GPU object may outlive its driver
+without an explicit release there.
+
 The base implementations fail explicitly. This keeps unsupported backends safe and makes
 capability selection a render-graph concern instead of a scene-side API switch.
 
@@ -822,9 +828,11 @@ DayScene and T8ditor share the parser; `auto` is rejected.
 `--compute-selftest` starts a minimal application and defaults to D3D12 on Windows or Vulkan
 on Linux unless an API is explicit. Linux runs the same minimal application through its
 Vulkan framework; before 2026-11-02 `LinuxFramework::OnCreateApplication` ran the interactive
-loop itself, so every self-test flag on Linux silently ran the scene instead. The self-test validates arithmetic buffer compute, then writes and reads
-deterministic RGBA8 images at `1x1`, `7x5`, and `257x129`, checking every pixel after GPU
-readback.
+loop itself, so every self-test flag on Linux silently ran the scene instead. The self-test first
+validates the CPU binding rules (`ComputePipeline::ValidateBindings`: valid, missing, surplus,
+duplicate layout/write, read/write alias and constant-count mismatch), then validates
+arithmetic buffer compute, then writes and reads deterministic RGBA8 images at `1x1`, `7x5`,
+and `257x129`, checking every pixel after GPU readback.
 `--compute-selftest-wait N` adds capture windows before and after dispatch.
 
 Visual Studio projects, filters, desktop CMake, and Android CMake register all new Framework

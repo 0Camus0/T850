@@ -757,7 +757,77 @@ namespace {
     return 0;
   }
 
+  bool ValidateBindingRules() {
+    const std::array<uint32_t, 4> constants = {1u, 2u, 3u, 4u};
+    ComputeBuffer readWriteBuffer;
+    readWriteBuffer.descriptor.access = ComputeBufferAccess::ReadWrite;
+    ComputeBuffer readOnlyBuffer;
+    readOnlyBuffer.descriptor.access = ComputeBufferAccess::ReadOnly;
+    const ComputeBindingDesc constantsBinding{ComputeBindingType::Constants32, 0, nullptr, constants.data(), 4};
+    const auto valid = [&](const std::vector<ComputeBindingLayoutDesc>& layout,
+                           const std::vector<ComputeBindingDesc>& bindings,
+                           bool expected, const char* label) {
+      ComputePipeline pipeline;
+      pipeline.bindingLayout = layout;
+      const bool actual = pipeline.ValidateBindings(bindings);
+      if (actual != expected) {
+        T8_LOG_ERROR("[ComputeSelfTest] binding rule '%s': expected %d got %d", label, expected ? 1 : 0, actual ? 1 : 0);
+        return false;
+      }
+      return true;
+    };
+    const std::vector<ComputeBindingLayoutDesc> chainLayout = {
+      {ComputeBindingType::Constants32, 0, 0, 4},
+      {ComputeBindingType::ReadWriteBuffer, 0, 1, 0},
+      {ComputeBindingType::ReadOnlyBuffer, 1, 2, 0}};
+    const std::vector<ComputeBindingDesc> chain = {
+      constantsBinding,
+      {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer},
+      {ComputeBindingType::ReadOnlyBuffer, 1, &readOnlyBuffer}};
+    bool ok = valid(chainLayout, chain, true, "valid");
+    auto missing = chain;
+    missing.pop_back();
+    ok = valid(chainLayout, missing, false, "missing binding") && ok;
+    auto surplus = chain;
+    surplus.push_back({ComputeBindingType::ReadOnlyBuffer, 2, &readOnlyBuffer});
+    ok = valid(chainLayout, surplus, false, "surplus binding") && ok;
+    auto duplicate = chain;
+    duplicate[2] = {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer};
+    ok = valid({chainLayout[0], chainLayout[1], chainLayout[1]}, duplicate, false, "duplicate layout entry") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadWriteBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadWriteBuffer, 1, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer},
+                {ComputeBindingType::ReadWriteBuffer, 1, &readWriteBuffer}},
+               false, "duplicate write buffer alias") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadOnlyBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadWriteBuffer, 0, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadOnlyBuffer, 0, &readWriteBuffer},
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer}},
+               false, "read/write buffer alias") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadOnlyBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadOnlyBuffer, 1, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadOnlyBuffer, 0, &readOnlyBuffer},
+                {ComputeBindingType::ReadOnlyBuffer, 1, &readOnlyBuffer}},
+               true, "duplicate read buffer") && ok;
+    ok = valid({chainLayout[0], chainLayout[1]},
+               {constantsBinding, {ComputeBindingType::ReadWriteBuffer, 0, &readOnlyBuffer}},
+               false, "write buffer without write access") && ok;
+    ok = valid({chainLayout[0], chainLayout[1]},
+               {{ComputeBindingType::Constants32, 0, nullptr, constants.data(), 3},
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer}},
+               false, "constant count mismatch") && ok;
+    if (ok) T8_LOG_INFO("[ComputeSelfTest] PASS: binding validation rules (duplicate, missing, surplus, alias)");
+    return ok;
+  }
+
   int RunComputeSelfTests(BaseDriver* driver, SelfTestEvents* events) {
+    if (!ValidateBindingRules()) {
+      T8_LOG_ERROR("[ComputeSelfTest] FAIL: binding validation rules");
+      return 1;
+    }
     const std::array<float, 16> texels{};
     for (unsigned cycle = 0; cycle < 4; ++cycle) {
       if (events && events->Tick("sampler lifetime", cycle * 3 + 1, 12)) break;

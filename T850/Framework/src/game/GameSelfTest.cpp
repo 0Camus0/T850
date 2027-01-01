@@ -67,6 +67,8 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -2371,6 +2373,99 @@ public:
   BaseRT* CreateRT(int, int, int, int, int, bool, bool) override { return nullptr; }
 };
 
+void TestSharedFrameConstantsLifecycle() {
+  struct FakeSharedFrameBuffer final : ConstantBuffer {
+    int id = 0;
+    int releaseCalls = 0;
+    void* GetAPIObject() const override { return nullptr; }
+    void** GetAPIObjectReference() const override { return nullptr; }
+    void UpdateFromSystemCopy(const DeviceContext&) override {}
+    void UpdateFromBuffer(const DeviceContext&, const void*) override {}
+    void release() override { ++releaseCalls; }
+    void Create(const Device&, BufferDesc, void*) override {}
+    void Set(const DeviceContext&, unsigned slot = 0) override { (void)slot; }
+  };
+  std::vector<std::unique_ptr<FakeSharedFrameBuffer>> buffers;
+  int nextBufferId = 0;
+  class FakeSharedFrameDevice final : public Device {
+  public:
+    FakeSharedFrameDevice(std::vector<std::unique_ptr<FakeSharedFrameBuffer>>& buffers,
+                          int& nextBufferId) : buffers(buffers), nextBufferId(nextBufferId) {}
+    unsigned created = 0;
+    void* GetAPIObject() const override { return nullptr; }
+    void** GetAPIObjectReference() const override { return nullptr; }
+    void release() override {}
+    Buffer* CreateBuffer(BufferType::E, BufferDesc, void*) override {
+      ++created;
+      auto buffer = std::make_unique<FakeSharedFrameBuffer>();
+      buffer->id = ++nextBufferId;
+      FakeSharedFrameBuffer* raw = buffer.get();
+      buffers.push_back(std::move(buffer));
+      return raw;
+    }
+    ShaderBase* CreateShader(std::string, std::string, ShaderKey,
+                             const std::string&, const std::string&) override { return nullptr; }
+    Texture* CreateTexture(std::string) override { return nullptr; }
+    Texture* CreateTextureFromMemory(const unsigned char*, int, int, int, std::string) override { return nullptr; }
+    Texture* CreateCubeMap(const unsigned char*, int, int) override { return nullptr; }
+    Texture* CreateFloatTexture(int, int, const float*) override { return nullptr; }
+    Texture* CreateFloatCubeMap(int, int, const float*) override { return nullptr; }
+    BaseRT* CreateRT(int, int, int, int, int, bool, bool) override { return nullptr; }
+  private:
+    std::vector<std::unique_ptr<FakeSharedFrameBuffer>>& buffers;
+    int& nextBufferId;
+  };
+
+  using Shared = RenderMesh::SharedFrameConstants;
+  Shared::ReleaseAll();
+  Shared::ReleaseAll();
+  Camera camera;
+  camera.InitPerspective(XVECTOR3(0.0f, 0.0f, 5.0f), 60.0f, 16.0f / 9.0f, 0.1f, 100.0f);
+  SceneProps props;
+  const float parallax[8] = {};
+  alignas(FakeSharedFrameDevice) unsigned char storage[sizeof(FakeSharedFrameDevice)];
+  auto* firstDevice = new (storage) FakeSharedFrameDevice(buffers, nextBufferId);
+  bool fill = false;
+  auto* staticBlock = Shared::Acquire(firstDevice, Shared::Kind::Static, camera, props, parallax, fill);
+  Require(staticBlock && fill && firstDevice->created == 1 && staticBlock->gpu,
+          "shared frame cache did not create the static buffer");
+  bool reuseFill = true;
+  auto* staticAgain = Shared::Acquire(firstDevice, Shared::Kind::Static, camera, props, parallax, reuseFill);
+  Require(staticAgain == staticBlock && !reuseFill && firstDevice->created == 1,
+          "shared frame cache did not reuse the static buffer for the same key");
+  auto* mutableBlock = Shared::Acquire(firstDevice, Shared::Kind::Mutable, camera, props, parallax, fill);
+  Require(mutableBlock && fill && firstDevice->created == 2 && mutableBlock->gpu &&
+          mutableBlock->gpu != staticBlock->gpu,
+          "shared frame cache did not create a distinct mutable buffer");
+  auto* firstStaticBuffer = static_cast<FakeSharedFrameBuffer*>(staticBlock->gpu);
+  auto* firstMutableBuffer = static_cast<FakeSharedFrameBuffer*>(mutableBlock->gpu);
+  Shared::ReleaseAll();
+  Require(firstStaticBuffer->releaseCalls == 1 && firstMutableBuffer->releaseCalls == 1 &&
+          !staticBlock->gpu && !mutableBlock->gpu,
+          "shared frame cache did not release both GPU buffers");
+  Shared::ReleaseAll();
+  Require(firstStaticBuffer->releaseCalls == 1 && firstMutableBuffer->releaseCalls == 1,
+          "shared frame buffer release was not idempotent");
+
+  const auto firstAddress = reinterpret_cast<uintptr_t>(firstDevice);
+  firstDevice->~FakeSharedFrameDevice();
+  auto* secondDevice = new (storage) FakeSharedFrameDevice(buffers, nextBufferId);
+  Require(reinterpret_cast<uintptr_t>(secondDevice) == firstAddress,
+          "shared frame lifecycle fixture did not reuse the device address");
+  bool refill = false;
+  auto* secondBlock = Shared::Acquire(secondDevice, Shared::Kind::Static, camera, props, parallax, refill);
+  Require(secondBlock && refill && secondDevice->created == 1 && secondBlock->gpu &&
+          static_cast<FakeSharedFrameBuffer*>(secondBlock->gpu)->id != firstStaticBuffer->id,
+          "released shared frame cache reused a stale buffer on a new device at the same address");
+  auto* secondBuffer = static_cast<FakeSharedFrameBuffer*>(secondBlock->gpu);
+  NullTestDriver shutdownDriver;
+  shutdownDriver.DestroyShaders();
+  Require(secondBuffer->releaseCalls == 1 && !secondBlock->gpu,
+          "BaseDriver::DestroyShaders did not release the shared frame cache");
+  Shared::ReleaseAll();
+  secondDevice->~FakeSharedFrameDevice();
+}
+
 void TestShaderProgramIdentity() {
   NullTestDriver driver;
   ShaderIdentityTestDevice device;
@@ -2437,6 +2532,7 @@ void TestShaderProgramIdentity() {
     Require(driver.GetShader(driver.GetShaderIdx(quad)->programKey) == driver.GetShaderIdx(quad) &&
       driver.GetShader(driver.GetShaderIdx(meshWgsl)->programKey) == driver.GetShaderIdx(meshWgsl),
       "destroying one shader program removed another family or flow");
+  TestSharedFrameConstantsLifecycle();
   driver.DestroyShaders();
 }
 

@@ -47,6 +47,16 @@ NOT_PORTABLE = [
 ]
 IPV4 = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
 NON_WINDOWS = re.compile(r"STEAM_DECK|LINUX|UNIX|ANDROID|APPLE|NOT\s+(WIN32|MSVC)", re.I)
+# Windows headers define these as macros (minwindef.h: near, far; rpcndr.h: small;
+# objbase.h/unknwn.h: interface), so a declaration using one breaks MSVC before the compiler
+# sees the name. Only unqualified declarations count; comments, strings and member access
+# (camera.near, Foo::near) are left alone.
+WINDOWS_MACRO_NAMES = ("near", "far", "small", "interface")
+WINDOWS_MACRO_HEADER = {"near": "minwindef.h", "far": "minwindef.h",
+                        "small": "rpcndr.h", "interface": "objbase.h/unknwn.h"}
+_WINDOWS_MACRO_RE = re.compile(r"(?<![A-Za-z0-9_$])(" + "|".join(WINDOWS_MACRO_NAMES) + r")(?![A-Za-z0-9_$])")
+_NOT_A_TYPE_WORD = {"return", "delete", "throw", "new", "case", "goto", "else", "do",
+                    "co_return", "co_yield", "co_await", "sizeof", "alignof", "typeid", "noexcept"}
 ANDROID_HINT = (" (Android builds from its own list: add it there, or pass --desktop-only <path> "
                 "and say why in the commit message)")
 
@@ -545,6 +555,104 @@ def check_android_sdl(repo, changed, check):
                 f"{rel}:{number}: active SDL include <{header}> under OS_ANDROID; "
                 f"Android has no SDL3 headers/library{via}")
 
+def _strip_cpp_line(text):
+    """Drop // and /* */ comments and string/char literal contents from one line."""
+    out, i, n, quote = [], 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+                out.append(" ")
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(" ")
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            break
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            j = text.find("*/", i + 2)
+            if j < 0:
+                break
+            out.append(" ")
+            i = j + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _drop_template_suffix(text):
+    while text.endswith(">"):
+        depth, i = 0, len(text) - 1
+        while i >= 0:
+            if text[i] == ">":
+                depth += 1
+            elif text[i] == "<":
+                depth -= 1
+                if depth == 0:
+                    break
+            i -= 1
+        if i < 0 or depth:
+            break
+        text = text[:i].rstrip()
+    return text
+
+
+def _prev_decl_word(prefix):
+    """The type word immediately before a declarator name, or None for a use/expression."""
+    raw = prefix.rstrip()
+    if not raw or raw.endswith(("::", "->", ".")):
+        return None
+    deco_start = len(raw)
+    while deco_start > 0 and raw[deco_start - 1] in "*&":
+        deco_start -= 1
+    deco, word_part = raw[deco_start:], raw[:deco_start]
+    gap = word_part[len(word_part.rstrip()):]
+    word_part = _drop_template_suffix(word_part.rstrip())
+    m = re.search(r"([A-Za-z_]\w*)$", word_part)
+    if not m:
+        return None
+    if deco and gap:
+        return None  # "a * near" is arithmetic, not "Type* near"
+    return None if m.group(1) in _NOT_A_TYPE_WORD else m.group(1)
+
+
+def windows_macro_declarations(text):
+    """Names among near/far/small/interface declared on one C++ line."""
+    code = _strip_cpp_line(text)
+    if not code.strip() or code.lstrip().startswith("#"):
+        return []
+    found = []
+    for m in _WINDOWS_MACRO_RE.finditer(code):
+        start, end = m.span(1)
+        prefix, suffix = code[:start], code[end:].lstrip()
+        if prefix.rstrip().endswith(("::", "->", ".")) or _prev_decl_word(prefix) is None:
+            continue
+        if suffix[:1] in ("=", ";", "{", "[", ",", ")", ":", "(") and not suffix.startswith("::"):
+            found.append(m.group(1))
+        elif not suffix:
+            found.append(m.group(1))
+    return list(dict.fromkeys(found))
+
+
+def check_windows_macros(lines, check):
+    for path, rows in sorted(lines.items()):
+        if not path.endswith((".cpp", ".h", ".hpp")):
+            continue
+        for number, text in rows:
+            for name in windows_macro_declarations(text):
+                check.errors.append(
+                    f"{path}:{number}: declares '{name}', a Windows header macro "
+                    f"({WINDOWS_MACRO_HEADER[name]}); rename the identifier")
+
+
 def check_skills(repo, check):
     """Every .github/skills/*/SKILL.md: valid header, listed in AGENTS.md and
     in the t850-engine router, relative links resolve, and the .opencode /
@@ -742,6 +850,9 @@ def main():
                 m = pattern.search(code)
                 if m:
                     c.errors.append(f"{path}:{number}: '{m.group(0).strip()}': {why}")
+
+    c = Check("windows-macros"); checks.append(c)
+    check_windows_macros(lines, c)
 
     for name, pattern, script in (("gl-twins", TWIN_INPUTS, "check_gl_twins.py"),
                                   ("fluid-constants", FLUID_INPUTS, "check_fluid_constants.py")):

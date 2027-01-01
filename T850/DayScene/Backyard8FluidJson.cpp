@@ -241,7 +241,7 @@ int RunBackyard8QualitySelfTest() {
               << name << "\n";
     if (!ok) ++failures;
   };
-  const auto near = [](float a, float b) { return std::fabs(a - b) <= 1e-4f; };
+  const auto nearlyEqual = [](float a, float b) { return std::fabs(a - b) <= 1e-4f; };
   // Name parsing.
   Backyard8DeckQuality q;
   check(ParseBackyard8DeckQuality("full", q) && q == Backyard8DeckQuality::Full, "parse full");
@@ -359,10 +359,10 @@ int RunBackyard8QualitySelfTest() {
     Backyard8DeviceOverride override;
     override.restDensityScale = 0.8742f;
     ApplyBackyard8DeviceOverride(cfg, override);
-    const bool applied = near(cfg.solver.restDensityScale, 0.8742f);
+    const bool applied = nearlyEqual(cfg.solver.restDensityScale, 0.8742f);
     Backyard8DeviceOverride absent;
     ApplyBackyard8DeviceOverride(cfg, absent);
-    check(applied && near(cfg.solver.restDensityScale, 0.8742f),
+    check(applied && nearlyEqual(cfg.solver.restDensityScale, 0.8742f),
           "restDensityScale override applied when present, absent keeps base");
   }
   // Shipped JSON, platform-aware. Run from the DayScene output directory
@@ -416,7 +416,7 @@ int RunBackyard8QualitySelfTest() {
 #endif
     check(readShipped && erased && missingLoaded && missingActive == expectedActive &&
           !missingCfg.deck.quality.restDensityScale.has_value() &&
-          near(missingCfg.solver.restDensityScale, 0.907f),
+          nearlyEqual(missingCfg.solver.restDensityScale, 0.907f),
           "JSON missing level restDensityScale keeps the solver value");
     check(replaced && invalidRejected &&
           invalidError.find("deck.quality.restDensityScale") != std::string::npos,
@@ -433,14 +433,14 @@ int RunBackyard8QualitySelfTest() {
       baseDefaults.particles.depthBias / baseDefaults.solver.particleRadius;
   const auto androidScaled = [&](const Backyard8FluidConfig& cfg) {
     return cfg.solver.particleRadius > 0.0f &&
-           near(cfg.particles.radius / cfg.solver.particleRadius, baseParticleRatio) &&
-           near(cfg.particles.depthBias / cfg.solver.particleRadius, baseDepthRatio);
+           nearlyEqual(cfg.particles.radius / cfg.solver.particleRadius, baseParticleRatio) &&
+           nearlyEqual(cfg.particles.depthBias / cfg.solver.particleRadius, baseDepthRatio);
   };
   const auto androidApplied = [&](const Backyard8FluidConfig& cfg, const std::string& active) {
     const Backyard8DeviceOverride& a = cfg.android;
     return active == "android" && cfg.solver.solverIterations == a.solverIterations &&
            cfg.solver.substeps == a.substeps && cfg.solver.particleRadius == a.particleRadius &&
-           near(cfg.solver.restDensityScale, 0.907f) &&
+           nearlyEqual(cfg.solver.restDensityScale, 0.907f) &&
            cfg.screenSpace.smoothingIterations == a.smoothingIterations &&
            cfg.screenSpace.thicknessDownsample == a.thicknessDownsample &&
            cfg.scene.maxStepsPerFrame == a.maxStepsPerFrame &&
@@ -458,11 +458,11 @@ int RunBackyard8QualitySelfTest() {
     check(loaded && androidScaled(cfg),
           "Android scales particle radius and depth bias with the solver radius");
     check(loaded && cfg.deck.quality.restDensityScale.has_value() &&
-          near(*cfg.deck.quality.restDensityScale, 0.8742f) &&
+          nearlyEqual(*cfg.deck.quality.restDensityScale, 0.8742f) &&
           cfg.deck.balanced.restDensityScale.has_value() &&
-          near(*cfg.deck.balanced.restDensityScale, 0.8981f) &&
+          nearlyEqual(*cfg.deck.balanced.restDensityScale, 0.8981f) &&
           cfg.deck.fast.restDensityScale.has_value() &&
-          near(*cfg.deck.fast.restDensityScale, 0.904f),
+          nearlyEqual(*cfg.deck.fast.restDensityScale, 0.904f),
           "Android finds the per-level restDensityScale values");
   }
   for (const char* name : {"full", "quality", "balanced", "fast"}) {
@@ -507,13 +507,13 @@ int RunBackyard8QualitySelfTest() {
     std::string error, active;
     baseLoaded = LoadBackyard8FluidConfig(kPath, baseCfg, error, "", false, active);
     check(baseLoaded && active == "base" && baseCfg.solver.solverIterations == 6 &&
-          baseCfg.solver.substeps == 2 && near(baseCfg.solver.restDensityScale, 0.907f) &&
+          baseCfg.solver.substeps == 2 && nearlyEqual(baseCfg.solver.restDensityScale, 0.907f) &&
           baseCfg.screenSpace.smoothingIterations == 6 &&
           baseCfg.deck.quality.particleRadius > 0.0f &&
           baseCfg.deck.fast.particleRadius > 0.0f,
           "non-Deck load keeps base (6x2, rest density 0.907, smoothing 6) and finds deck block");
-    check(baseLoaded && near(baseCfg.particles.radius, baseDefaults.particles.radius) &&
-          near(baseCfg.particles.depthBias, baseDefaults.particles.depthBias),
+    check(baseLoaded && nearlyEqual(baseCfg.particles.radius, baseDefaults.particles.radius) &&
+          nearlyEqual(baseCfg.particles.depthBias, baseDefaults.particles.depthBias),
           "non-Deck base keeps particle radius and depth bias unchanged");
   }
   const float baseParticleRatio = baseCfg.solver.particleRadius > 0.0f
@@ -532,7 +532,7 @@ int RunBackyard8QualitySelfTest() {
           cfg.solver.substeps == level.substeps &&
           cfg.solver.particleRadius == level.particleRadius &&
           level.restDensityScale.has_value() &&
-          near(cfg.solver.restDensityScale, *level.restDensityScale) &&
+          nearlyEqual(cfg.solver.restDensityScale, *level.restDensityScale) &&
           cfg.screenSpace.smoothingIterations == baseCfg.screenSpace.smoothingIterations &&
           cfg.screenSpace.thicknessDownsample ==
               baseCfg.screenSpace.thicknessDownsample &&
@@ -546,12 +546,12 @@ int RunBackyard8QualitySelfTest() {
            "' applies radius + restDensityScale + 6x2 and keeps base rendering")
               .c_str());
     check(ok && baseCfg.solver.particleRadius > 0.0f && cfg.solver.particleRadius > 0.0f &&
-          near(cfg.particles.radius / cfg.solver.particleRadius, baseParticleRatio) &&
-          near(cfg.particles.depthBias / cfg.solver.particleRadius, baseDepthRatio) &&
-          near(cfg.particles.radius,
+          nearlyEqual(cfg.particles.radius / cfg.solver.particleRadius, baseParticleRatio) &&
+          nearlyEqual(cfg.particles.depthBias / cfg.solver.particleRadius, baseDepthRatio) &&
+          nearlyEqual(cfg.particles.radius,
                baseCfg.particles.radius * (cfg.solver.particleRadius /
                                             baseCfg.solver.particleRadius)) &&
-          near(cfg.particles.depthBias,
+          nearlyEqual(cfg.particles.depthBias,
                baseCfg.particles.depthBias * (cfg.solver.particleRadius /
                                               baseCfg.solver.particleRadius)),
           (std::string("Deck level '") + name +
@@ -567,11 +567,11 @@ int RunBackyard8QualitySelfTest() {
           cfg.solver.solverIterations == baseCfg.solver.solverIterations &&
           cfg.solver.substeps == baseCfg.solver.substeps &&
           cfg.solver.particleRadius == baseCfg.solver.particleRadius &&
-          near(cfg.solver.restDensityScale, baseCfg.solver.restDensityScale) &&
+          nearlyEqual(cfg.solver.restDensityScale, baseCfg.solver.restDensityScale) &&
           cfg.scene.fixedStep == baseCfg.scene.fixedStep &&
           cfg.scene.maxStepsPerFrame == baseCfg.scene.maxStepsPerFrame &&
-          near(cfg.particles.radius, baseCfg.particles.radius) &&
-          near(cfg.particles.depthBias, baseCfg.particles.depthBias),
+          nearlyEqual(cfg.particles.radius, baseCfg.particles.radius) &&
+          nearlyEqual(cfg.particles.depthBias, baseCfg.particles.depthBias),
           "Deck level 'full' keeps the unmodified base settings");
   }
   {
@@ -580,7 +580,7 @@ int RunBackyard8QualitySelfTest() {
     check(LoadBackyard8FluidConfig(kPath, cfg, error, "", true, active) &&
           cfg.deck.defaultQuality == "quality" && active == "quality" &&
           cfg.deck.quality.restDensityScale.has_value() &&
-          near(cfg.solver.restDensityScale, *cfg.deck.quality.restDensityScale),
+          nearlyEqual(cfg.solver.restDensityScale, *cfg.deck.quality.restDensityScale),
           "Deck without a name uses deck.defaultQuality (quality)");
     Backyard8FluidConfig rejected;
     std::string rejectedError, rejectedActive;
@@ -596,11 +596,11 @@ int RunBackyard8QualitySelfTest() {
           cfg.deck.quality.smoothingIterations == -1 && cfg.deck.quality.anisotropy == -1 &&
           cfg.deck.quality.whitewater == -1 &&
           cfg.deck.quality.restDensityScale.has_value() &&
-          near(*cfg.deck.quality.restDensityScale, 0.8742f) &&
+          nearlyEqual(*cfg.deck.quality.restDensityScale, 0.8742f) &&
           cfg.deck.balanced.restDensityScale.has_value() &&
-          near(*cfg.deck.balanced.restDensityScale, 0.8981f) &&
+          nearlyEqual(*cfg.deck.balanced.restDensityScale, 0.8981f) &&
           cfg.deck.fast.restDensityScale.has_value() &&
-          near(*cfg.deck.fast.restDensityScale, 0.904f),
+          nearlyEqual(*cfg.deck.fast.restDensityScale, 0.904f),
           "levels differ by radius (0.13/0.145/0.16) and restDensityScale "
           "(0.8742/0.8981/0.904) at shared 6x2, rendering at base");
   }

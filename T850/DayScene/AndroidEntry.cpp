@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <exception>
 #include <vector>
 #include <string>
 

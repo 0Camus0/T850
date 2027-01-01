@@ -14,6 +14,8 @@
 #include <utils/Log.h>
 #include <debug/RenderTrace.h>
 
+#include <cstdio>
+
 namespace t850 {
 
   extern Device*        T8Device;

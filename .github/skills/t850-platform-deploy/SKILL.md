@@ -111,6 +111,10 @@ If the script says Podman is required, report environment-blocked before CMake.
 
 The wrapper forces Vulkan, configures runtime libraries, assets/symlinks, SDL, and cloud download.
 
+Scene 8 on the Deck takes `--backyard8-quality quality|balanced|fast`
+(after `--` for the wrapper) for scene 8 runs; see the `deck` block
+note in `t850-deck-performance`. The default is `balanced`.
+
 ### Package
 
 ```bash

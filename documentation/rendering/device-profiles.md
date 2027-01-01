@@ -204,6 +204,10 @@ an enabled pass reads is a validation error (DP-05, DP-10) unless it renders in 
    with `--deviceProfile android/default`, not only under the desktop one.
    - The gates count simulated time, so a substep budget that cannot cover a step must not shorten a
      gate silently. Gate 13's log has to show the budget never limited it.
+   - **Scene 8.** Scene 8's Deck tuning does not go through `DeviceProfiles.json`:
+     the `deck` block in `Backyard8Fluid.json` (three named levels
+     applied only on a detected Steam Deck, shared override with `android`)
+     owns it, and `--backyard8-quality-selftest` covers its parsing/loader.
 5. **Web.** `web/default` resolves and the bundle still passes the browser compute self-test.
 6. **Validation gate.** `ValidateDeviceProfiles.ps1` green in CI.
 

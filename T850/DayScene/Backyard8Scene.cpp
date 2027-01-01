@@ -6,6 +6,7 @@
 #include <core/EngineContext.h>
 #include <imgui/DevGuiContext.h>
 #include <scene/ParticleSystem.h>
+#include <utils/DeviceInfo.h>
 #include <scene/PrimitiveManager.h>
 #include <scene/SceneDescriptor.h>
 #include <utils/Log.h>
@@ -48,6 +49,41 @@ double Backyard8Scene::s_windSpeed = -1.0;
 double Backyard8Scene::s_windHeading = 0.0;
 int Backyard8Scene::s_renderMode = -1;
 const char* Backyard8Scene::s_configPath = "Scenes/Backyard8Fluid.json";
+std::string Backyard8Scene::s_quality;
+
+bool Backyard8Scene::SetDeckQuality(const std::string& name, const char* source) {
+  t850::Backyard8DeckQuality parsed;
+  if (!t850::ParseBackyard8DeckQuality(name, parsed)) {
+    T8_LOG_ERROR("[Backyard8] %s '%s' is not 'quality', 'balanced' or 'fast'",
+                 source ? source : "--backyard8-quality", name.c_str());
+    return false;
+  }
+  s_quality = name;
+  return true;
+}
+
+void Backyard8Scene::AccumulateTiming(float deltaSeconds, int steps, bool capped,
+                                      float stepSeconds) {
+  if (deltaSeconds > 0.0f) m_timingWall += deltaSeconds;
+  m_timingSim += static_cast<float>(steps) * stepSeconds;
+  m_timingSteps += steps;
+  if (capped) ++m_timingCapped;
+  ++m_timingFrames;
+  if (m_timingWall < 5.0f) return;
+  T8_LOG_INFO("[Backyard8][timing] sim/wall = %.2f quality=%s deck=%d (%d frames), "
+              "steps %.2f/frame, capped %.0f%%, sim %.2f s / wall %.2f s",
+              m_timingWall > 0.0f ? m_timingSim / m_timingWall : 0.0f,
+              m_activeQuality.c_str(), m_deckProfileApplied ? 1 : 0, m_timingFrames,
+              m_timingFrames > 0 ? static_cast<float>(m_timingSteps) /
+                                       static_cast<float>(m_timingFrames)
+                                 : 0.0f,
+              m_timingFrames > 0 ? 100.0f * m_timingCapped /
+                                       static_cast<float>(m_timingFrames)
+                                 : 0.0f,
+              m_timingSim, m_timingWall);
+  m_timingWall = m_timingSim = 0.0f;
+  m_timingSteps = m_timingCapped = m_timingFrames = 0;
+}
 
 void Backyard8Scene::SetWind(double speed, double headingDeg) {
   s_windSpeed = speed;
@@ -62,9 +98,28 @@ Backyard8Scene::~Backyard8Scene() = default;
 
 bool Backyard8Scene::LoadFluidConfig() {
   if (m_configLoaded) return true;
-  std::string error;
-  if (!t850::LoadBackyard8FluidConfig(s_configPath, m_config, error) && !error.empty())
+  std::string error, activeQuality;
+  // Device check here, before any override: OS_ANDROID is compile-time in
+  // the loader; the Deck is a runtime probe (scene 7 / WaterTunables does
+  // the same), so a desktop Linux session must not be capped by mistake.
+  // T850_BACKYARD8_FORCE_DECK=1 forces the Deck levels for off-Deck checks;
+  // it changes only this scene's profile choice.
+  bool isSteamDeck = t850::GetDeviceInfo().steamDeck;
+#if !defined(OS_ANDROID)
+  if (const char* force = std::getenv("T850_BACKYARD8_FORCE_DECK");
+      force && std::string(force) == "1")
+    isSteamDeck = true;
+#endif
+  if (!t850::LoadBackyard8FluidConfig(s_configPath, m_config, error, s_quality, isSteamDeck,
+                                      activeQuality) &&
+      !error.empty())
     T8_LOG_ERROR("[Backyard8] Fluid config rejected: %s (using built-in defaults)", error.c_str());
+  m_activeQuality = activeQuality;
+#if defined(OS_ANDROID)
+  m_deckProfileApplied = false;
+#else
+  m_deckProfileApplied = isSteamDeck && m_activeQuality != "base";
+#endif
   m_configLoaded = true;
   if (s_startMode >= 0) m_config.scene.startMode = s_startMode;
   if (s_renderMode >= 0) m_config.particles.renderMode = s_renderMode;
@@ -548,6 +603,13 @@ void Backyard8Scene::OnUpdate(float deltaSeconds) {
     m_pbfAccumulator -= kStep;
     ++steps;
   }
+  // Capped when the step budget ran out with simulated time still pending
+  // (or the incoming delta was clamped away): the sim then runs slow
+  // motion instead of the frame running long.
+  const bool capped =
+      (steps >= kMaxStepsPerFrame && m_pbfAccumulator >= kStep) ||
+      (deltaSeconds > kStep * static_cast<float>(kMaxStepsPerFrame));
+  AccumulateTiming(deltaSeconds > 0.0f ? deltaSeconds : 0.0f, steps, capped, kStep);
 
   // Anisotropic particle shapes for the screen-space depth splat, from the committed positions
   // of this frame. The water shade (both surface reconstructions) reads them.

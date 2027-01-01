@@ -162,6 +162,35 @@ path unchanged. The same source built and run on Linux (Steam Deck, Vulkan)
 produces scene 0–7 dumps that are bit-identical to earlier Deck runs, fixes
 the Quake start position, and passes `--game-selftest` (78 PASS).
 
+## Scene 8 (Backyard8) Steam Deck quality levels
+
+Scene 8 carries its own Deck tuning in `Assets/Scenes/Backyard8Fluid.json`
+(`deck` block), separate from the scene 7 pressure-iteration
+cap in `WaterTunables.h`. Three levels — `quality`, `balanced`, `fast` —
+share the `android` block's nine override fields and apply only when the
+device probe reports a Steam Deck. Start a level by name:
+
+```bash
+./steamdeck/T850.sh --game-mode --scene 8 -- --backyard8-quality fast --unattended --log-level info
+```
+
+Precedence is CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
+`deck.defaultQuality` (`balanced`, the default). An invalid name exits 1
+instead of falling back silently. The levels differ only by particle
+radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a shared
+6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
+anisotropy and whitewater stay at desktop base values because those
+settings cost or gain nothing measurable. An override that changes
+`solver.particleRadius` scales `particles.radius` and `particles.depthBias`
+by the same ratio, so levels list only the solver radius; the rendered
+particle size follows the spacing and the render radius slider edits the
+scaled value.
+Watch the `Deck profile quality=<name>` line and the `[Backyard8][timing]
+sim/wall` line (every 5 s, all devices) — a value below 1.00 means the
+simulation is in slow motion. `T850_BACKYARD8_FORCE_DECK=1` exercises the
+Deck levels on a non-Deck host; `--backyard8-quality-selftest` checks the
+mechanism without hardware.
+
 ## Windows-to-Deck Orchestrator
 
 `LaunchSteamDeckSolution.bat` prepares a Windows host and a remote Deck over SSH.

@@ -154,6 +154,7 @@ int DaySceneMain(int arg, char** args) try {
   bool computeSelfTestApiExplicit = false;
   int computeSelfTestWaitSeconds = 0;
   bool webgpuRecoveryStressSelfTest = false;
+  bool qualityFromCli = false;
   bool backyardPickTest = false;
   bool backyardPadTest = false;
   for (int i = 1; i < arg; ++i) {
@@ -310,6 +311,21 @@ int DaySceneMain(int arg, char** args) try {
     }
     if (std::string_view(args[i]) == "--fluid-config" && i + 1 < arg)
       Backyard8Scene::SetConfigPath(args[++i]);
+    if (std::string_view(args[i]) == "--backyard8-quality") {
+      if (i + 1 >= arg) {
+        std::cerr << "[Backyard8] --backyard8-quality expects quality, balanced or fast\n";
+        return 1;
+      }
+      const std::string name(args[++i]);
+      if (!Backyard8Scene::SetDeckQuality(name)) {
+        std::cerr << "[Backyard8] Invalid --backyard8-quality '" << name
+                  << "' (expected quality, balanced or fast)\n";
+        return 1;
+      }
+      qualityFromCli = true;
+    }
+    if (std::string_view(args[i]) == "--backyard8-quality-selftest")
+      return t850::RunBackyard8QualitySelfTest();
     // Frame-limited runs use the framework's existing --benchmarkFrames / --dump-frame.
     if (std::string_view(args[i]) == "--backyard-spawn-seed" && i + 1 < arg) {
       backyardSpawnSeed = static_cast<uint32_t>((std::max)(std::stoul(args[++i]), 0ul));
@@ -354,6 +370,20 @@ int DaySceneMain(int arg, char** args) try {
   if (t850::config::HasHelpArgument(arg, args)) {
     t850::config::PrintHelp();
     return 0;
+  }
+
+  if (!qualityFromCli) {
+    // Env fallback, only when no CLI name was given: CLI > env > JSON
+    // deck.defaultQuality. An invalid env name exits nonzero, like the CLI.
+    // Checked after --help so a bad env value does not block help.
+    if (const char* envQuality = std::getenv("T850_BACKYARD8_QUALITY");
+        envQuality && *envQuality) {
+      if (!Backyard8Scene::SetDeckQuality(envQuality, "T850_BACKYARD8_QUALITY")) {
+        std::cerr << "[Backyard8] Invalid T850_BACKYARD8_QUALITY '" << envQuality
+                  << "' (expected quality, balanced or fast)\n";
+        return 1;
+      }
+    }
   }
 
   auto configPath = t850::config::FindConfigArgument(arg, args);

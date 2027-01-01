@@ -193,6 +193,23 @@ Expected current result: 78 registered checks pass, exit 0.
 Any fail blocks completion. For external editor hosts, also use the
 `t850-editor-extensions` skill and the external sample self-test/native workflow.
 
+### Scene 8 Deck quality
+
+```powershell
+.\DayScene.exe --unattended --backyard8-quality-selftest
+```
+
+Expected: all checks PASS (22 lines on desktop, 19 under `OS_ANDROID`),
+exit 0 — parsing, explicit-vs-JSON precedence (the env name is folded into
+the explicit slot by `App.cpp`, so the self-test does not cover env-vs-CLI
+itself), all three Deck levels from `Backyard8Fluid.json` (or the android
+block staying in force under `OS_ANDROID`), particle/depth-bias scaling,
+non-Deck base, invalid-name rejection.
+`--backyard8-quality <quality|balanced|fast>` selects a Deck level
+(invalid names exit 1); `T850_BACKYARD8_QUALITY` is the env fallback and
+`T850_BACKYARD8_FORCE_DECK=1` forces Deck levels off-Deck.
+Watch `[Backyard8][timing]` for sim/wall on scene 8 runs.
+
 ### Metal shader-flow checks (macOS)
 
 Build with CMake + Ninja (`documentation/platform/macos.md`), then run from

@@ -157,6 +157,44 @@ values equal the C++ defaults. Full key-by-key list and the Dev GUI sections ("S
 `debugView`: 1 normals, 2 surface depth, 3 water path, 4 coverage, 5 reflection, 6 refraction,
 7 whitewater (r foam, g aeration, b spray), 8 sun light under water, 9 wetness.
 
+### Steam Deck quality levels
+
+Next to the `android` block, `Backyard8Fluid.json` carries a `deck` block with
+three levels — `quality`, `balanced`, `fast` — plus `deck.defaultQuality`
+(`balanced`, the default). Each level uses the same nine override fields as
+`android` (`solverIterations`, `substeps`, `smoothingIterations`,
+`thicknessDownsample`, `maxStepsPerFrame`, `particleRadius`, `anisotropy`,
+`whitewater`, `fixedStep`; zero/negative keeps the base value) and is applied
+by the shared `ApplyBackyard8DeviceOverride` only when `GetDeviceInfo()`
+reports a Steam Deck. Select a level by name with `--backyard8-quality
+<name>` (CLI wins), `T850_BACKYARD8_QUALITY`, or `deck.defaultQuality`; an
+invalid name is rejected with the name in the log and exit code 1, never a
+silent fall-back. On desktop the name is logged but the base profile
+stays in force; on Android the existing `android` profile is applied and
+the explicit Deck name is not logged, so desktop/Android results do not
+change from the pre-deck-block behaviour. The levels differ only by
+particle radius (quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a
+shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
+anisotropy and whitewater stay at desktop base values because those
+settings cost or gain nothing measurable (the JSON levels carry only
+`solverIterations`, `substeps`, `maxStepsPerFrame`, `particleRadius`,
+`fixedStep`). When an override changes `solver.particleRadius`,
+`ApplyBackyard8DeviceOverride` scales `particles.radius` and
+`particles.depthBias` by the same ratio (new solver radius / base solver
+radius), so the drawn particle size follows the spacing without each level
+repeating those values; the Android override goes through the same shared
+function and gets the same scaling. The render radius slider edits the
+scaled `particles.radius` value. The loader logs
+`Deck profile quality=<name>` and the final config line carries
+`quality=<name>`; every device also logs `[Backyard8][timing] sim/wall`
+every 5 s of wall time with steps/frame and the capped share, so slow motion
+is visible off-Deck too. `T850_BACKYARD8_FORCE_DECK=1` forces the Deck levels
+on a non-Deck host. `--backyard8-quality-selftest`
+checks parsing, precedence, all three levels from the shipped JSON, the
+particle/depth-bias scaling and the non-Deck base without a video driver
+(under `OS_ANDROID` it instead checks the `android` block stays in force
+and is scaled for every name).
+
 `particles.splatFallback` (Dev GUI “keep splat underneath”) restores the old splat resolve as a
 debug fallback. It is off by default; turn it on for Proton D3D11 or while investigating a
 backend whose screen-space result is missing.

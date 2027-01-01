@@ -63,6 +63,15 @@ public:
   static void SetRenderMode(int mode) { s_renderMode = mode; }
   // --fluid-config <path>.
   static void SetConfigPath(const char* path) { if (path && *path) s_configPath = path; }
+  // --backyard8-quality quality|balanced|fast (also T850_BACKYARD8_QUALITY).
+  // Validates before the config loads; returns false for an unknown name so
+  // App can exit nonzero instead of silently falling back. The name only
+  // selects a Deck level: LoadFluidConfig applies it when GetDeviceInfo()
+  // reports a Steam Deck (or T850_BACKYARD8_FORCE_DECK=1 forces it for
+  // off-Deck checks); desktop keeps the base profile and Android
+  // keeps its android profile.
+  static bool SetDeckQuality(const std::string& name,
+                             const char* source = "--backyard8-quality");
 
 private:
   bool LoadFluidConfig();
@@ -105,9 +114,21 @@ private:
   static double s_windSpeed, s_windHeading;
   static int s_renderMode;
   static const char* s_configPath;
+  static std::string s_quality;  // empty = not supplied; validated by SetDeckQuality
+
+  // [Backyard8][timing] cadence: accumulate sim/wall/steps and log every
+  // 5 s of wall time on every device, so slow motion is visible off-Deck too.
+  void AccumulateTiming(float deltaSeconds, int steps, bool capped, float stepSeconds);
 
   t850::Backyard8FluidConfig m_config;
   bool m_configLoaded = false;
+  std::string m_activeQuality = "base";  // "base", "android" or a Deck level name
+  bool m_deckProfileApplied = false;
+  float m_timingWall = 0.0f;
+  float m_timingSim = 0.0f;
+  int m_timingSteps = 0;
+  int m_timingCapped = 0;
+  int m_timingFrames = 0;
   t850::ParticleSystemDesc m_particleDesc;
   t850::PbfFluid m_pbf;
   t850::PbfFluid::Diagnostics m_lastDiag;

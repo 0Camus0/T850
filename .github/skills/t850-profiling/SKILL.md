@@ -215,6 +215,17 @@ one ran. Alternate matched runs of the same binary (or compare inside one run wi
 that the profiling harness provides), pass `--backyard-spawn-seed 1` so the water content
 matches. `--regressionFixedDt` is limited to 60 FPS.
 
+Scene 8 (particle fluid) logs its own sim/wall cadence on every device:
+`[Backyard8][timing] sim/wall = <ratio> quality=<base|android|level> deck=<0|1>
+(<frames> frames), steps <n>/frame, capped <pct>%, sim <s> s / wall <s> s`
+every 5 s of wall time from `Backyard8Scene::AccumulateTiming`. A ratio
+below 1.00 is slow motion (the step budget dropped simulated time);
+`capped` shows how often `maxStepsPerFrame` cut a frame short. Read it
+alongside the `Deck profile quality=<name>` / final `quality=<name>`
+config lines — a Deck run should name the level it actually applied.
+Scene 7's `[Backyard][timing]` (600-frame cadence, substeps/frame) is the
+analogous line for the Eulerian solver.
+
 `--frames` is not a runtime limit. Telemetry-only runs need a verified stop
 condition and a process timeout; do not leave a diagnostic process running.
 For pure telemetry overhead measurements, do not enable GPU profiling just to

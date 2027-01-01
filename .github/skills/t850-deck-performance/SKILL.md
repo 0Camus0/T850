@@ -130,6 +130,36 @@ Deck runtime acceptance requires:
 - no `[ERROR]`, fatal, validation, device-loss, OOM, or missing required asset line;
 - expected runtime libraries and frame dump exist.
 
+## Scene 8 quality levels
+
+Scene 8's Deck tuning lives in `Assets/Scenes/Backyard8Fluid.json` (`deck`
+block, next to `android`). Three levels — `quality`, `balanced`, `fast` —
+share the `android` override fields and apply only when
+`GetDeviceInfo().steamDeck` is set. Start one by name:
+
+```powershell
+.\DayScene.exe --api vulkan --scene 8 --unattended --logLevel info `
+  --backyard8-quality fast --width 1280 --height 720
+```
+
+Precedence: CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
+`deck.defaultQuality` (`balanced`, the default). An invalid name exits 1 —
+do not fall back silently. The levels differ only by particle radius
+(quality 0.13 m, balanced 0.145 m, fast 0.16 m) at a shared 6 iterations /
+2 substeps / 1/30 s step; smoothing, thickness, anisotropy and
+whitewater stay at desktop base values because those settings cost or gain
+nothing measurable. When an override changes `solver.particleRadius`,
+`particles.radius` and `particles.depthBias` scale by the same ratio (new
+solver radius / base solver radius), so levels list only the solver radius;
+the render radius slider edits the scaled `particles.radius`. Read the `Deck profile quality=<name>` line
+and the `[Backyard8][timing] sim/wall` line (every 5 s, every device):
+below 1.00 is slow motion. `T850_BACKYARD8_FORCE_DECK=1` exercises Deck
+levels off-Deck; `--backyard8-quality-selftest` checks parsing, precedence,
+the levels and the particle/depth-bias scaling without hardware. Desktop
+keeps the base profile — an explicit name
+off-Deck is logged but not applied; Android keeps its `android` profile
+(the explicit Deck name is not logged there).
+
 ## Phase 2: Capture with PresentMon
 
 ### Install outside Git

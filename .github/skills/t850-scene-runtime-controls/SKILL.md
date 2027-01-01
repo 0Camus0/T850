@@ -29,6 +29,21 @@ Trace in this order:
 
 Do not assume `Scenes/<SceneName>.json` wins. For Minecraft, `.t8scene` profile sliders/checkboxes are applied after control-descriptor defaults and can override them.
 
+Scene 8 example: `Assets/Scenes/Backyard8Fluid.json` is strict
+(unknown keys rejected). Its `android` block applies only on `OS_ANDROID`
+and its `deck` block only when `GetDeviceInfo().steamDeck` is set, both
+through the shared `ApplyBackyard8DeviceOverride`. A Deck level is chosen
+by name: CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
+`deck.defaultQuality` (`balanced`, the default); invalid names exit 1
+instead of silently falling back. The scene passes the name and the Deck
+verdict into `LoadBackyard8FluidConfig` before any override, so do not
+re-read the device inside the override application. When an override
+changes `solver.particleRadius`, `ApplyBackyard8DeviceOverride` scales
+`particles.radius` and `particles.depthBias` by the same ratio; the render
+radius slider edits the scaled `particles.radius`. The active level is
+logged in the `Deck profile quality=<name>` / final `quality=<name>`
+lines and in every `[Backyard8][timing]` cadence line.
+
 Useful owners:
 
 ```text

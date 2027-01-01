@@ -31,7 +31,8 @@ never builds or runs anything.
 | `hlsl-portability` | an added `isfinite`, `isnan` or `isinf` (WebGPU aborts), or `Sample`, `SampleBias`, `SampleCmp`, `ddx` or `ddy` in a `CS_*.hlsl` kernel |
 | `windows-macros` | an added `.cpp`/`.h`/`.hpp` line declaring a variable, parameter or function named `near`, `far`, `small` or `interface` (macros in Windows headers; comments, strings, calls and member access like `camera.near` do not count) |
 | `shader-permutations` | warning only: `T850/Assets/Shaders/shader_permutations.json` graphics+compute entry count grows more than 20% in one change (check for duplicate or dead entries; the shader probe and shader compile time grow with the corpus) |
-| `gl-twins`, `fluid-constants` | `check_gl_twins.py` or `check_fluid_constants.py` failing, when kernels, twins, the manifest or `ComputeKernelRegistry.cpp` changed |
+| `shell-pipefail` | warns (does not fail) on an added `\| grep -q` in a `.sh` file that sets `pipefail` — grep `-q` can stop before the writer finishes and SIGPIPE the pipeline, so prefer a here-string or pure bash; comments and here-string lines are not flagged |
+| `gl-twins`, `fluid-constants` | `check_gl_twins.py` or `check_fluid_constants.py` failing, when kernels, twins, the manifest or `ComputeKernelRegistry.cpp` changed (graphics twins too: every `#if` name in `FS_Quad`/`FS_Mesh`/`VS_Quad`/`VS_Mesh`/`FS_WireMesh`.hlsl must appear in its `.wgsl` and `.glsl`, except the recorded equivalents in `GRAPHICS_TWIN_EXCEPTIONS`) |
 | `build-lists` | a new `.cpp` missing from its vcxproj, its filters, the desktop `CMakeLists.txt` or `cmake/AndroidBuild.cmake`, or a deleted one still listed |
 | `android-sdl` | an `SDL...` include active under `OS_ANDROID` in a source `cmake/AndroidBuild.cmake` compiles, or in a repo header such a source reaches (Android builds without SDL3 headers/library) |
 | `json`, `python` | changed JSON that does not parse, or changed Python that does not compile |

@@ -144,15 +144,35 @@ rm -f "${SIM_ZIP}" "${DEVICE_ZIP}"
 (cd "$(dirname -- "${SIM_APP}")" && zip -qry -X "${SIM_ZIP}" "$(basename -- "${SIM_APP}")")
 (cd "$(dirname -- "${DEVICE_APP}")" && zip -qry -X "${DEVICE_ZIP}" "$(basename -- "${DEVICE_APP}")")
 
+# Whole-line match for files, line-prefix match for folders (trailing /).
+# Pure bash, no pipe: a `printf ... | grep -q` pipeline under pipefail can
+# report a present entry as missing when grep -q stops before printf
+# finishes writing a large listing (printf then dies with SIGPIPE, 141).
+zip_entry_present() {
+  local required="$1" entries="$2" entry
+  case "${required}" in
+    */)
+      while IFS= read -r entry; do
+        [[ "${entry}" == "${required}"* ]] && return 0
+      done <<< "${entries}"
+      ;;
+    *)
+      while IFS= read -r entry; do
+        [[ "${entry}" == "${required}" ]] && return 0
+      done <<< "${entries}"
+      ;;
+  esac
+  return 1
+}
+
 for zip_file in "${SIM_ZIP}" "${DEVICE_ZIP}"; do
   [[ -s "${zip_file}" ]] || t850_die "iOS package was not created: ${zip_file}"
   entries="$(unzip -Z1 "${zip_file}")"
   for required in 'DayScene.app/DayScene' 'DayScene.app/Info.plist' 'DayScene.app/config.json' \
       'DayScene.app/Shaders/' 'DayScene.app/Models/' 'DayScene.app/Fonts/' 'DayScene.app/Textures/' \
       'DayScene.app/Scenes/' 'DayScene.app/Layouts/'; do
-    if ! printf '%s\n' "${entries}" | grep -Fq "${required}"; then
+    zip_entry_present "${required}" "${entries}" || \
       t850_die "$(basename -- "${zip_file}") is missing ${required}"
-    fi
   done
   t850_log "packaged $(basename -- "${zip_file}"): $(du -h "${zip_file}" | awk '{print $1}')"
 done

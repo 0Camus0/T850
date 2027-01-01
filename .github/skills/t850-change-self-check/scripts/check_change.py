@@ -30,7 +30,11 @@ PROTECTED = [
 ]
 SCRATCH = re.compile(r"\.(orig|rej|bak)$|(^|/)_probe|(^|/)__parity/|(^|/)dumps_")
 KERNEL = re.compile(r"^T850/Assets/Shaders/CS_[^/]+\.hlsl$")
-TWIN_INPUTS = re.compile(r"^T850/Assets/Shaders/(CS_[^/]+\.(hlsl|glsl)|compute_kernels\.json)$")
+# Compute kernels plus the hand-written graphics twins: check_gl_twins.py also
+# guards FS_Quad/FS_Mesh/VS_Quad/VS_Mesh/FS_WireMesh #if names in .wgsl/.glsl.
+TWIN_INPUTS = re.compile(
+    r"^T850/Assets/Shaders/(CS_[^/]+\.(hlsl|glsl)|compute_kernels\.json"
+    r"|(FS_Quad|FS_Mesh|VS_Quad|VS_Mesh|FS_WireMesh)\.(hlsl|wgsl|glsl))$")
 FLUID_INPUTS = re.compile(r"^T850/(Assets/Shaders/(CS_(Fluid|Particle|Pbf)[^/]*\.hlsl|compute_kernels\.json)"
                           r"|Framework/src/utils/ComputeKernelRegistry\.cpp)$")
 REFERENCES = re.compile(r"^T850/scripts/validation/backyard8_references\.json$")
@@ -699,6 +703,42 @@ def check_shader_permutation_growth(repo, merge_base, changed, check):
             "check for duplicate or dead permutations (the shader probe and shader compile time grow with the corpus)")
 
 
+SHELL_PIPEFAIL = re.compile(r"^\s*set\b.*\bpipefail\b")
+# A single pipe (not `||`) into grep with a q flag: grep -q stops at the first
+# match, so under pipefail a still-writing producer can SIGPIPE (141) and a
+# present entry reads as missing. Here-strings / file input do not have this.
+SHELL_PIPE_GREP_Q = re.compile(
+    r"(?<!\|)\|(?!\|)\s*grep\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*q[A-Za-z]*(?:\s|$)"
+    r"|(?<!\|)\|(?!\|)\s*grep\s+--quiet(?:\s|$)")
+
+
+def check_shell_pipefail(repo, lines, check):
+    """Warn on an added `| grep -q` in a .sh file that sets pipefail.
+
+    pipefail is read from the whole file, not just added lines: most scripts
+    set it once at the top and a later `| grep -q` addition still races.
+    Comments and here-string lines are not flagged.
+    """
+    for path, rows in sorted(lines.items()):
+        if not path.endswith(".sh"):
+            continue
+        try:
+            text = (repo / path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not any(SHELL_PIPEFAIL.match(line) for line in text.splitlines()):
+            continue
+        for number, added in rows:
+            stripped = added.strip()
+            if stripped.startswith("#") or "<<<" in added:
+                continue
+            if SHELL_PIPE_GREP_Q.search(added):
+                check.warnings.append(
+                    f"{path}:{number}: `| grep -q` under pipefail; grep -q can stop "
+                    "before the writer finishes and SIGPIPE the pipeline, so use "
+                    "a here-string or pure bash")
+
+
 def check_skills(repo, check):
     """Every .github/skills/*/SKILL.md: valid header, listed in AGENTS.md and
     in the t850-engine router, relative links resolve, and the .opencode /
@@ -902,6 +942,9 @@ def main():
 
     c = Check("shader-permutations"); checks.append(c)
     check_shader_permutation_growth(repo, merge_base, changed, c)
+
+    c = Check("shell-pipefail"); checks.append(c)
+    check_shell_pipefail(repo, lines, c)
 
     for name, pattern, script in (("gl-twins", TWIN_INPUTS, "check_gl_twins.py"),
                                   ("fluid-constants", FLUID_INPUTS, "check_fluid_constants.py")):

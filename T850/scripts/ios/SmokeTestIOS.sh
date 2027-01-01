@@ -329,7 +329,7 @@ launch_simctl() {
     fi
     if [[ "${attempt}" -eq 1 ]] && grep -Eq 'Unable to establish FIFO|Error 17, File exists|Error 17.*File exists' "${log}"; then
       local fifo_line
-      fifo_line="$(grep -E 'Unable to establish FIFO|Error 17' "${log}" | head -n 1)"
+      fifo_line="$(grep -m 1 -E 'Unable to establish FIFO|Error 17' "${log}")"
       t850_log "Simulator ${step}: simctl failed before the app started (${fifo_line}); starting once more"
       cp "${log}" "${log%.log}.attempt1.log" 2>/dev/null || true
       attempt=2
@@ -359,6 +359,11 @@ DEV_STATES=()
 # parenthesised groups, the UDID is the penultimate group and the state is
 # the final one.
 DEVICE_LINE_RE='^[[:space:]]+(.+) \(([0-9A-Fa-f-]+)\) \(([^)]*)\)'
+# Bound the list call too: an unbounded simctl here could hang the job
+# before any of the setup limits below ever apply.
+DEVICE_LIST_LOG="${TMP_DIR}/device-list.log"
+t850_run_bounded "${SETUP_TIMEOUT}" "${DEVICE_LIST_LOG}" xcrun simctl list devices available || \
+  t850_die "simctl list devices available timed out after ${SETUP_TIMEOUT} s (or failed); re-run once the Simulator is responsive."
 while IFS= read -r _device_line; do
   [[ "${_device_line}" =~ ${DEVICE_LINE_RE} ]] || continue
   _device_name="${BASH_REMATCH[1]}"
@@ -367,7 +372,7 @@ while IFS= read -r _device_line; do
   DEV_NAMES+=("${_device_name}")
   DEV_UDIDS+=("${BASH_REMATCH[2]}")
   DEV_STATES+=("${BASH_REMATCH[3]}")
-done < <(xcrun simctl list devices available)
+done < "${DEVICE_LIST_LOG}"
 
 # Bash 3.2 (stock macOS) has no ${var^^} / ${var,,}; fold case with tr.
 _upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
@@ -478,8 +483,11 @@ BUNDLE_ID="$(plutil -extract CFBundleIdentifier raw "${APP}/Info.plist" 2>/dev/n
 [[ -n "${BUNDLE_ID}" ]] || BUNDLE_ID="com.t850.dayscene"
 
 remove_app() {
-  t850_run_bounded 30 /dev/null xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" || true
-  t850_run_bounded 60 /dev/null xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" || true
+  # Teardown is best-effort, but on a slow runner a fixed 30/60 s alarm can
+  # fire before simctl answers; use the setup limit so a slow runner only
+  # ever fails after the large limits (the `|| true` keeps it non-fatal).
+  t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" || true
+  t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" || true
 }
 
 cleanup() {
@@ -488,7 +496,7 @@ cleanup() {
   fi
   remove_app
   if [[ "${WAS_BOOTED}" == "0" && -n "${UDID:-}" ]]; then
-    t850_run_bounded 60 /dev/null xcrun simctl shutdown "${UDID}" || true
+    t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl shutdown "${UDID}" || true
   fi
   rm -rf "${TMP_DIR}"
 }
@@ -504,11 +512,27 @@ simctl_step "install" "${SETUP_TIMEOUT}" install "${UDID}" "${APP}" || \
   t850_die "Failed to install ${APP} on Simulator ${UDID}."
 
 CONTAINER_LOG="${TMP_DIR}/app-container.log"
-if t850_run_bounded 30 "${CONTAINER_LOG}" xcrun simctl get_app_container "${UDID}" "${BUNDLE_ID}" data; then
-  DATA_DIR="$(head -n 1 "${CONTAINER_LOG}" | tr -d '\r')"
-fi
+DATA_DIR=""
+# The container query is a setup call (like boot/install), so it gets the
+# setup limit, not a fixed 30 s: on a slow runner a 30 s alarm ended the
+# call while install had just taken 72 s. Retry up to 3 times; a 142 from
+# t850_run_bounded (perl alarm) means the limit, not a simctl error.
+for _container_attempt in 1 2 3; do
+  _container_rc=0
+  t850_run_bounded "${SETUP_TIMEOUT}" "${CONTAINER_LOG}" xcrun simctl get_app_container "${UDID}" "${BUNDLE_ID}" data || _container_rc=$?
+  if [[ "${_container_rc}" -eq 0 ]]; then
+    DATA_DIR="$(head -n 1 "${CONTAINER_LOG}" | tr -d '\r')"
+    [[ -n "${DATA_DIR}" && -d "${DATA_DIR}" ]] && break
+    t850_log "Simulator get_app_container attempt ${_container_attempt}/3 returned no usable container (exit ${_container_rc}); retrying."
+  elif [[ "${_container_rc}" -eq 142 ]]; then
+    t850_log "Simulator get_app_container timed out after ${SETUP_TIMEOUT} s (attempt ${_container_attempt}/3); retrying."
+  else
+    t850_log "Simulator get_app_container attempt ${_container_attempt}/3 failed (exit ${_container_rc}); retrying."
+  fi
+  DATA_DIR=""
+done
 [[ -n "${DATA_DIR}" && -d "${DATA_DIR}" ]] || \
-  t850_die "Could not resolve the app data container for ${BUNDLE_ID} on Simulator ${UDID}."
+  t850_die "Could not resolve the app data container for ${BUNDLE_ID} on Simulator ${UDID} (timed out after ${SETUP_TIMEOUT} s per attempt, 3 attempts)."
 APP_SUPPORT="${DATA_DIR}/Library/Application Support/T850/DayScene"
 OWN_LOG="${APP_SUPPORT}/logs/T850.log"
 
@@ -585,9 +609,9 @@ if ! grep -Fq '[App] iOS launch arguments' "${SCENE_OWN_NEW}" || \
 fi
 
 if grep -Eq 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_OWN_NEW}"; then
-  MATCH="$(grep -E 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_OWN_NEW}" | head -3)"
+  MATCH="$(grep -m 3 -E 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_OWN_NEW}")"
   printf '%s\n' "${MATCH}"
-  MATCH_LINE="$(printf '%s\n' "${MATCH}" | head -1)"
+  MATCH_LINE="${MATCH%%$'\n'*}"
   t850_log "[SKIP] iOS Simulator Metal smoke skipped: no usable Metal device on this runner (${MATCH_LINE})"
   t850_log "[SKIP] --game-selftest passed (${PASS_COUNT} PASS); only the scene 4 Metal render was skipped."
   write_summary "- iOS Simulator smoke: **SKIPPED** — no usable Metal device (\`${MATCH_LINE}\`); \`--game-selftest\` passed ${PASS_COUNT}/${PASS_COUNT}."

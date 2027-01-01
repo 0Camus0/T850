@@ -37,6 +37,61 @@ grep -Fq -- "--device NAME_OR_UDID" <<< "${SMOKE_HELP}" || {
   exit 1
 }
 
+# --- Zip-entry check: no pipefail/SIGPIPE race, exact files, folder prefixes --
+# BuildIOS.sh used to feed `unzip -Z1` through `printf ... | grep -Fq` under
+# set -euo pipefail. grep -q can stop before printf finishes writing a large
+# listing, printf then gets SIGPIPE (141) and the pipeline reports a present
+# entry as missing. Test the zip_entry_present helper extracted from
+# BuildIOS.sh itself (no Xcode build needed), plus reproduce the old pipeline
+# on a 3000-entry list with the match first.
+if grep -Fq '"${entries}" | grep' "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh"; then
+  echo "FAIL BuildIOS.sh still uses the printf | grep zip-entry pipeline" >&2
+  exit 1
+fi
+BUILD_IOS_ZIP_FN="$(awk '/^zip_entry_present\(\) \{/ {in_fn=1} /^}/ && in_fn {print; exit} in_fn {print}' \
+  "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh")"
+[[ -n "${BUILD_IOS_ZIP_FN}" ]] || { echo "FAIL BuildIOS.sh does not define zip_entry_present" >&2; exit 1; }
+eval "${BUILD_IOS_ZIP_FN}"
+# Match first, then filler past the pipe buffer so an early grep -q leaves
+# printf still writing.
+ZIP_TEST_ENTRIES=$'DayScene.app/DayScene\nDayScene.app/Scenes/foo\nDayScene.app/Info.plist'
+for _zip_i in $(seq 1 3000); do ZIP_TEST_ENTRIES+=$'\n'"DayScene.app/filler-${_zip_i}"; done
+_old_zip_failures=0
+for _zip_try in $(seq 1 200); do
+  if ! printf '%s\n' "${ZIP_TEST_ENTRIES}" | grep -Fq 'DayScene.app/Scenes/'; then
+    _old_zip_failures=$((_old_zip_failures + 1))
+  fi
+done
+[[ "${_old_zip_failures}" -gt 0 ]] || {
+  echo "FAIL old zip-entry pipeline did not show the pipefail/SIGPIPE race in 200 tries" >&2
+  exit 1
+}
+zip_entry_present 'DayScene.app/DayScene' "${ZIP_TEST_ENTRIES}" || {
+  echo "FAIL zip_entry_present missed DayScene.app/DayScene" >&2; exit 1; }
+zip_entry_present 'DayScene.app/Scenes/' "${ZIP_TEST_ENTRIES}" || {
+  echo "FAIL zip_entry_present missed the DayScene.app/Scenes/ prefix" >&2; exit 1; }
+zip_entry_present 'DayScene.app/Info.plist' "${ZIP_TEST_ENTRIES}" || {
+  echo "FAIL zip_entry_present missed DayScene.app/Info.plist" >&2; exit 1; }
+_ONLY_SIBLING=$'DayScene.app/DayScene.something\nDayScene.app/Scenes.something/foo'
+if zip_entry_present 'DayScene.app/DayScene' "${_ONLY_SIBLING}"; then
+  echo "FAIL zip_entry_present matched DayScene.app/DayScene.something for DayScene.app/DayScene" >&2; exit 1
+fi
+if zip_entry_present 'DayScene.app/Scenes/' "${_ONLY_SIBLING}"; then
+  echo "FAIL zip_entry_present matched DayScene.app/Scenes.something/ for DayScene.app/Scenes/" >&2; exit 1
+fi
+if zip_entry_present 'DayScene.app/Missing/' "${ZIP_TEST_ENTRIES}"; then
+  echo "FAIL zip_entry_present matched a missing folder" >&2; exit 1
+fi
+_new_zip_failures=0
+for _zip_try in $(seq 1 200); do
+  zip_entry_present 'DayScene.app/Scenes/' "${ZIP_TEST_ENTRIES}" || _new_zip_failures=$((_new_zip_failures + 1))
+  zip_entry_present 'DayScene.app/DayScene' "${ZIP_TEST_ENTRIES}" || _new_zip_failures=$((_new_zip_failures + 1))
+done
+[[ "${_new_zip_failures}" -eq 0 ]] || {
+  echo "FAIL zip_entry_present failed ${_new_zip_failures} of 400 tries" >&2; exit 1; }
+printf 'ok - zip_entry_present: old pipeline missed %s/200, new helper exact/prefix passed 400/400\n' "${_old_zip_failures}"
+unset _zip_i _zip_try _old_zip_failures _new_zip_failures _ONLY_SIBLING ZIP_TEST_ENTRIES BUILD_IOS_ZIP_FN
+
 # --- Fake-xcrun device selection tests -------------------------------------
 # The fake xcrun answers `simctl list devices available` from a per-case
 # fixture and records every call, so these cases never touch a real
@@ -61,6 +116,12 @@ if [[ "${1:-}" == "simctl" ]]; then
     boot|bootstatus|terminate|uninstall|shutdown) exit 0 ;;
     install) [[ "${FAKE_INSTALL_FAIL:-}" == "1" ]] && exit 1 || exit 0 ;;
     get_app_container)
+      _container_call="$(grep -c "^simctl get_app_container" "${FAKE_XCRUN_LOG}" || true)"
+      if [[ "${FAKE_CONTAINER_ALWAYS_SLEEP:-}" == "1" ]]; then sleep 3; fi
+      if [[ "${FAKE_CONTAINER_SLEEP_FIRST:-}" == "1" && "${_container_call}" -eq 1 ]]; then sleep 3; fi
+      if [[ "${FAKE_CONTAINER_FAIL_FIRST:-}" == "1" && "${_container_call}" -eq 1 ]]; then
+        echo "fake xcrun: container not ready yet" >&2; exit 1
+      fi
       [[ -n "${FAKE_CONTAINER_DIR:-}" ]] || { echo "fake xcrun: no container" >&2; exit 1; }
       printf '%s\n' "${FAKE_CONTAINER_DIR}"
       exit 0 ;;
@@ -282,12 +343,15 @@ run_smoke_case() {
     FAKE_ERROR17="${FAKE_ERROR17:-}" FAKE_ERROR17_RC="${FAKE_ERROR17_RC:-}" \
     FAKE_CRASH_KIND="${FAKE_CRASH_KIND:-}" FAKE_NO_APP="${FAKE_NO_APP:-}" \
     FAKE_LAUNCH_RC="${FAKE_LAUNCH_RC:-}" \
+    FAKE_CONTAINER_SLEEP_FIRST="${FAKE_CONTAINER_SLEEP_FIRST:-}" \
+    FAKE_CONTAINER_FAIL_FIRST="${FAKE_CONTAINER_FAIL_FIRST:-}" \
+    FAKE_CONTAINER_ALWAYS_SLEEP="${FAKE_CONTAINER_ALWAYS_SLEEP:-}" \
     T850_IOS_SIM_CRASH_DIR="${WORK}/crash" \
     T850_IOS_SIM_CRASH_WAIT="${TEST_CRASH_WAIT:-0}" \
     T850_IOS_SMOKE_ARTIFACTS="${WORK}/failart" \
     PATH="${FAKE_BIN}:${PATH}" \
     env -u CI bash "${SOURCE_ROOT}/scripts/ios/SmokeTestIOS.sh" \
-    --app "${FAKE_APP}" --timeout 30 --launch-timeout 30 --setup-timeout 30 "$@" \
+    --app "${FAKE_APP}" --timeout 30 --launch-timeout 30 --setup-timeout "${SMOKE_SETUP_TIMEOUT:-30}" "$@" \
     > "${WORK}/out.log" 2>&1 || _rc=$?
   if [[ "${_expect}" == "0" && "${_rc}" -ne 0 ]]; then
     printf 'FAIL %s: expected exit 0, got %s:\n' "${_name}" "${_rc}"; cat "${WORK}/out.log" >&2; exit 1
@@ -310,6 +374,19 @@ assert_contains "${WORK}/out.log" "Using already booted Simulator device 'iPhone
 assert_xcrun_lacks '^simctl boot [0-9A-Fa-f-]' "booted iPhone used"
 assert_xcrun_lacks '^simctl shutdown ' "booted iPhone used"
 assert_xcrun_has "^simctl install ${U17} " "booted iPhone used"
+
+# Container-query retry cases (setup limit, not a fixed 30 s): the first
+# get_app_container call sleeps past a 1 s setup limit (alarm) or fails,
+# the retry must succeed; when every call sleeps past the limit the error
+# must say "timed out after 1 s" and only then fail.
+SMOKE_SETUP_TIMEOUT=1 FAKE_CONTAINER_SLEEP_FIRST=1 \
+  run_smoke_case "container query retries after setup-limit alarm" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "get_app_container timed out after 1 s" "container retry after alarm"
+FAKE_CONTAINER_FAIL_FIRST=1 \
+  run_smoke_case "container query retries after first failure" "${DEV_A}" 0
+SMOKE_SETUP_TIMEOUT=1 FAKE_CONTAINER_ALWAYS_SLEEP=1 \
+  run_smoke_case "container query fails only after 3 setup-limit timeouts" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "timed out after 1 s per attempt, 3 attempts" "container all-timeouts"
 
 # (b) Nothing booted: fresh fallback boots iPhone 17e first and shuts it
 # down. iPhone 17 is listed first so the 17e preference is not just order.

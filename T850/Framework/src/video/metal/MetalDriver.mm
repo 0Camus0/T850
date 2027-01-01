@@ -2040,11 +2040,13 @@ void MetalVertexBuffer::Set(const DeviceContext& deviceContext, const unsigned s
   const_cast<DeviceContext*>(&deviceContext)->actualVertexBuffer = this;
   MetalDriver::Impl* impl = DriverImpl();
   if (!impl) return;
-  const bool useRing = (m_ringBuffer != nullptr);
-  impl->pendingVB = useRing ? AsBuf(m_ringBuffer) : AsBuf(m_buffer);
-  impl->pendingVBOffset = useRing ? 0u : offset;
+  // The transient ring copy mirrors the whole buffer from byte 0 (see
+  // UpdateFromSystemCopy/UpdateFromBuffer), so the caller's offset applies
+  // to the ring buffer exactly as it does to the primary buffer.
+  m_lastSetOffset = offset;
+  impl->pendingVB = (m_ringBuffer != nullptr) ? AsBuf(m_ringBuffer) : AsBuf(m_buffer);
+  impl->pendingVBOffset = offset;
   impl->pendingVBStride = stride;
-  (void)offset;
 }
 
 void MetalVertexBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext) {
@@ -2068,7 +2070,7 @@ void MetalVertexBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext)
   MetalDriver::Impl* impl = drv->GetImpl();
   if (impl && (impl->pendingVB == oldBuffer || impl->pendingVB == oldRing)) {
     impl->pendingVB = AsBuf(m_ringBuffer);
-    impl->pendingVBOffset = 0;
+    impl->pendingVBOffset = m_lastSetOffset;
   }
 }
 
@@ -2084,9 +2086,9 @@ void MetalVertexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, con
   ReleaseObj(m_ringBuffer);
   m_ringBuffer = RetainObj(AsBuf(retained));
   m_ringSize = descriptor.byteWidth;
-  // Rebind immediately at the pending level; stride stays whatever the last Set recorded.
+  // Rebind immediately at the pending level; stride and offset stay whatever the last Set recorded.
   impl->pendingVB = AsBuf(m_ringBuffer);
-  impl->pendingVBOffset = 0;
+  impl->pendingVBOffset = m_lastSetOffset;
 }
 
 void MetalVertexBuffer::release() {
@@ -2133,9 +2135,13 @@ void MetalIndexBuffer::Set(const DeviceContext& deviceContext, const unsigned of
   const_cast<DeviceContext*>(&deviceContext)->actualIndexBuffer = this;
   MetalDriver::Impl* impl = DriverImpl();
   if (!impl) return;
-  const bool useRing = (m_ringBuffer != nullptr);
-  impl->pendingIB = useRing ? AsBuf(m_ringBuffer) : AsBuf(m_buffer);
-  impl->pendingIBOffset = useRing ? 0u : offset;
+  // The transient ring copy mirrors the whole buffer from byte 0 (see
+  // UpdateFromSystemCopy/UpdateFromBuffer), so the caller's offset applies
+  // to the ring buffer exactly as it does to the primary buffer. Dropping
+  // it to 0 here would start the draw at the first index after an update.
+  m_lastSetOffset = offset;
+  impl->pendingIB = (m_ringBuffer != nullptr) ? AsBuf(m_ringBuffer) : AsBuf(m_buffer);
+  impl->pendingIBOffset = offset;
   impl->pendingIB16 = (format == IndexBufferFormat::R16);
 }
 
@@ -2159,7 +2165,7 @@ void MetalIndexBuffer::UpdateFromSystemCopy(const DeviceContext& deviceContext) 
   MetalDriver::Impl* impl = drv->GetImpl();
   if (impl && (impl->pendingIB == oldBuffer || impl->pendingIB == oldRing)) {
     impl->pendingIB = AsBuf(m_ringBuffer);
-    impl->pendingIBOffset = 0;
+    impl->pendingIBOffset = m_lastSetOffset;
   }
 }
 
@@ -2179,7 +2185,7 @@ void MetalIndexBuffer::UpdateFromBuffer(const DeviceContext& deviceContext, cons
   MetalDriver::Impl* impl = drv->GetImpl();
   if (impl && (impl->pendingIB == oldBuffer || impl->pendingIB == oldRing)) {
     impl->pendingIB = AsBuf(m_ringBuffer);
-    impl->pendingIBOffset = 0;
+    impl->pendingIBOffset = m_lastSetOffset;
   }
 }
 

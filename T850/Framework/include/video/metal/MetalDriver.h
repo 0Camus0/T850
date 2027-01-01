@@ -69,6 +69,9 @@ public:
   void* m_buffer = nullptr;      // id<MTLBuffer>, retained
   void* m_ringBuffer = nullptr;  // transient id<MTLBuffer> for dynamic updates, retained
   uint32_t m_ringSize = 0;
+  // Offset recorded by the last Set(); the transient ring copy mirrors the
+  // whole buffer from byte 0, so the same offset applies to it.
+  uint32_t m_lastSetOffset = 0;
 private:
   friend class MetalDevice;
   void Create(const Device& device, BufferDesc desc, void* initialData = nullptr) override;
@@ -85,6 +88,9 @@ public:
 
   void* m_buffer = nullptr;  // id<MTLBuffer>, retained
   void* m_ringBuffer = nullptr;  // transient id<MTLBuffer> for dynamic updates, retained
+  // Offset recorded by the last Set(); the transient ring copy mirrors the
+  // whole buffer from byte 0, so the same offset applies to it.
+  uint32_t m_lastSetOffset = 0;
 private:
   friend class MetalDevice;
   void Create(const Device& device, BufferDesc desc, void* initialData = nullptr) override;

@@ -3,9 +3,10 @@
 Status: implemented 2026-12-29 (phases 0–4 and the parity/benchmark/doc part of
 phase 5); pipeline targets, target shaders, the 32-byte `ios` GBuffer packing,
 Metal GPU timestamp profiling and iOS runs are in place (iPhone 17e Simulator
-scenes 0, 1 and 4; iPhone 17 Simulator scenes 0, 1 and 2, scene 0 also
-landscape and rotated while running; no physical device tested; see pipeline
-targets below), with precompiled MSL and full scene coverage still to follow.
+scenes 0, 1 and 4; iPhone 17 Simulator scenes 0–8, all without errors on
+2026-12-31, Metal, self-tests included, scene 0 also landscape and rotated
+while running; no physical device tested; see pipeline targets below), with
+precompiled MSL still to follow.
 Native Metal is the macOS default (`--api metal`); `--api vulkan` keeps the
 MoltenVK fallback. See "Implementation status" below and the verification
 record in [macOS build and run](../platform/macos.md).
@@ -153,12 +154,12 @@ see [GPU timestamp profiling](gpu-timestamp-profiling.md)); iOS
 Simulator/device profiling runs remain open.
 
 Remaining phase 5–6 work: precompiled MSL / `MTLBinaryArchive` persistence, `--benchmarkMatrix` Metal
-runs, interactive T8ditor hosted viewports, full scene 0–8 coverage on the iOS
-Simulator (iPhone 17e Simulator scenes 0, 1 and 4; iPhone 17 Simulator scenes
-0, 1 and 2, scene 0 also landscape and rotated while running; no physical
-device tested: [iOS build and run](../platform/ios.md)), and re-verifying
-native WebGPU (it was not rebuilt/run for this work; its framework path is
-untouched).
+runs, interactive T8ditor hosted viewports, and re-verifying native WebGPU
+(it was not rebuilt/run for this work; its framework path is untouched).
+Scene 0–8 coverage on the iOS Simulator is done on the iPhone 17 Simulator
+(all nine without errors on 2026-12-31; the iPhone 17e Simulator still shows
+scenes 0, 1 and 4, and no physical device has been tested:
+[iOS build and run](../platform/ios.md)).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
 hand-written native MSL twin under `Assets/Shaders/*.metal` (90 shared
@@ -190,8 +191,9 @@ SPIRV-Cross symbols; `vtool` platform IOS / IOSSIMULATOR, minos 17.0); the
 macOS native-only build passes `--game-selftest` (78), compute/fluid self-tests
 and strict-metal scenes 1/7/8. The iPhone 17e Simulator draws scenes 0, 1 and
 4 undistorted (scenes 1 and 4 under `MTL_DEBUG_LAYER=1`), and the iPhone 17
-Simulator runs scenes 0, 1 and 2 on this code, with scene 0 also in landscape
-and rotated while running; no physical device has been tested. Details:
+Simulator ran all nine scenes 0–8 without errors on 31 December 2026 (Metal,
+self-tests included), with scene 0 also in landscape and rotated while running;
+no physical device has been tested. Details:
 [iOS build and run](../platform/ios.md).
 
 ## Pipeline targets, target shaders and samplers (2026-12-30)
@@ -257,8 +259,9 @@ Verified (Release, 2026-12-30):
   scene 4 with `HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`), and
   `--target macos` fails the startup check with
   `limit=maxColorBytesPerPixel needed=36 available=32`. On the iPhone 17
-  Simulator, scenes 0, 1 and 2 run on this code, with scene 0 also landscape
-  and rotated while running; no physical device has been tested.
+  Simulator, all nine scenes 0–8 ran without errors on 31 December 2026
+  (Metal, self-tests included), with scene 0 also landscape and rotated while
+  running; no physical device has been tested.
 - Same source built and run on Linux (Steam Deck, Vulkan): scenes 0–7 dumps
   are bit-identical to earlier Deck runs, the Quake start position is fixed,
   and `--game-selftest` reports 78 PASS. WebGPU was not rebuilt/run for this

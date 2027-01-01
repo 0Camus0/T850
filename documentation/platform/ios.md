@@ -1,6 +1,6 @@
 # iOS Build and Run (Native Metal, Translator-Free)
 
-Status: verified 2026-12-30 on arm64 macOS (Apple M5, Xcode 27.3
+Status: verified 2026-12-30/31 on arm64 macOS (Apple M5, Xcode 27.3
 iPhoneOS/iPhoneSimulator SDKs, AppleClang 21, CMake 4.5.2, pinned vcpkg
 submodule). Both the device (`arm64-ios`) and simulator (`arm64-ios-simulator`)
 targets build from empty build directories, link, stage and sign, and the
@@ -10,10 +10,10 @@ Argument forwarding, the bundled `cmake/ios/config.json` load and
 Simulator, scenes 0, 1 and 4 draw undistorted (scene 1 also under
 `MTL_DEBUG_LAYER=1`; scene 4 with `Scenes/HeightmapExample.t8scene` under
 `MTL_DEBUG_LAYER=1`) using the 32 B/px `ios` target with edge-clamped depth
-borders. On the iPhone 17 Simulator, scenes 0, 1 and 2 ran on this code, with
-scene 0 also tested in landscape and rotated while running. No physical
-iPhone or iPad has been tested. Full scene 0–8 coverage on the Simulator
-remains open (see Verification and Known limitations).
+borders. On the iPhone 17 Simulator, all nine scenes (0–8) ran without errors
+on 31 December 2026 (Metal, self-tests included), and scene 0 was also tested
+in landscape and rotated while running. No physical iPhone or iPad has been
+tested (see Verification and Known limitations).
 
 DayScene on iOS is **100% native Metal**: the app bundle contains the
 hand-written `Assets/Shaders/*.metal` files (with the target-specific
@@ -392,12 +392,13 @@ com.t850.dayscene --api metal ...`:
   `MTLSamplerBorderColorOpaqueWhite` debug-layer abort: Apple5/6 and the
   Simulator clamp depth borders to the edge with no border-colour descriptor.
 
-On the iPhone 17 Simulator, scenes 0, 1 and 2 ran on this code, and scene 0
-was also run in landscape and rotated while running. No physical iPhone or
-iPad has been tested. Simulator runs cover the iPhone 17e scenes 0, 1 and 4
-and the iPhone 17 scenes 0, 1 and 2 above; full scene 0–8 Simulator coverage
-remains open. The macOS-hosted Metal driver, compute and native shader paths
-shared by iOS were re-verified in the same tree with the default macOS
+On the iPhone 17 Simulator, all nine scenes (0–8) ran without errors on
+31 December 2026 (Metal, self-tests included), and scene 0 was also run in
+landscape and rotated while running. No physical iPhone or iPad has been
+tested. Simulator runs cover the iPhone 17e scenes 0, 1 and 4 and all nine
+scenes 0–8 on the iPhone 17 Simulator. The macOS-hosted Metal driver,
+compute and native shader paths shared by iOS were re-verified in the same
+tree with the default macOS
 self-tests and strict-metal scene gates (PASS) and with the translator-free
 macOS build (see Native Metal mode above).
 
@@ -489,9 +490,9 @@ scenes 0, 1 and 4 keep the camera aspect equal to the drawable. Forcing
 on the Simulator fails the startup limit check with
 `limit=maxColorBytesPerPixel needed=36 available=32`, logs the device
 failure and stops before creating assets/targets. On the iPhone 17 Simulator,
-scenes 0, 1 and 2 were run on this code; scene 0 was also run in landscape
-and rotated while running. No physical iPhone or iPad has been tested; full
-scene 0–8 coverage remains open.
+all nine scenes (0–8) were run without errors on 31 December 2026 (Metal,
+self-tests included); scene 0 was also run in landscape and rotated while
+running. No physical iPhone or iPad has been tested.
 
 Simulator commands use the derived device variable from the available
 devices list (no literal UDID):
@@ -587,10 +588,10 @@ See [CI and release packaging](../development/ci.md).
   so `MTL_DEBUG_LAYER=1` runs clean. The Simulator draws scenes 0, 1 and 4
   undistorted on the iPhone 17e (scene 1 also under `MTL_DEBUG_LAYER=1`;
   scene 4 with `HeightmapExample.t8scene` under `MTL_DEBUG_LAYER=1`) and
-  scenes 0, 1 and 2 on the iPhone 17 Simulator (scene 0 also landscape and
-  rotated while running); see Simulator verification above. No physical iPhone or
-  iPad has been tested. Full scene 0–8 rendering remains untested on the
-  Simulator.
+  scenes 0–8 on the iPhone 17 Simulator (all nine ran without errors on
+  31 December 2026, Metal, self-tests included; scene 0 also landscape and
+  rotated while running); see Simulator verification above. No physical iPhone
+  or iPad has been tested.
 - Minimum iOS 17.0 (MSL 3.0 / Metal 3 argument buffers; vcpkg triplets pinned
   to 17.0). `T850_METAL_NATIVE_ONLY` builds have no `--shaderFlow spirv`.
 - The bundle copies every asset directory (about 1.7 GB); no on-demand or

@@ -433,9 +433,9 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
   `--target ios` on the Mac selects the 32 B/px layout with packed emissive
   COLOR4 (`targets/ios` shaders, `shaders=target`). On the iPhone 17e Simulator
   scenes 0, 1 and 4 draw undistorted (scenes 1 and 4 under
-  `MTL_DEBUG_LAYER=1`); on the iPhone 17 Simulator, scenes 0, 1 and 2 run on
-  this code (scene 0 also landscape and rotated while running); no physical
-  device has been tested.
+  `MTL_DEBUG_LAYER=1`); on the iPhone 17 Simulator, all nine scenes 0–8 ran
+  without errors on 31 December 2026 (Metal, self-tests included; scene 0 also
+  landscape and rotated while running); no physical device has been tested.
 
 ## Adding or changing a shader
 

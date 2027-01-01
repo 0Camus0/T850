@@ -36,18 +36,17 @@ function Test-ZipEntries {
 }
 
 $allZipPackages = @(Get-ChildItem -LiteralPath $releaseRoot -File -Filter '*.zip')
-$windowsPackages = @($allZipPackages | Where-Object Name -Match '^T850-(Win32|x64|ARM64)-Release\.zip$')
-$webPackages = @($allZipPackages | Where-Object Name -EQ 'T850-Web-Release.zip')
-$macosPackages = @($allZipPackages | Where-Object Name -EQ 'T850-macOS-arm64-Release.zip')
-$iosSimulatorPackages = @($allZipPackages | Where-Object Name -EQ 'T850-iOS-Simulator-Release.zip')
-$iosDevicePackages = @($allZipPackages | Where-Object Name -Match '^T850-iOS-Device-Release-.*unsigned.*\.zip$')
-$unknownZipPackages = @($allZipPackages | Where-Object {
-    $_ -notin $windowsPackages -and
-    $_ -notin $webPackages -and
-    $_ -notin $macosPackages -and
-    $_ -notin $iosSimulatorPackages -and
-    $_ -notin $iosDevicePackages
-})
+# Explicit script blocks (not the Where-Object Name -Match/-EQ shorthand) so the
+# classification parses identically in Windows PowerShell 5.1 and PowerShell 7.
+$windowsPackages = @($allZipPackages | Where-Object { $_.Name -match '^T850-(Win32|x64|ARM64)-Release\.zip$' })
+$webPackages = @($allZipPackages | Where-Object { $_.Name -eq 'T850-Web-Release.zip' })
+$macosPackages = @($allZipPackages | Where-Object { $_.Name -eq 'T850-macOS-arm64-Release.zip' })
+$iosSimulatorPackages = @($allZipPackages | Where-Object { $_.Name -eq 'T850-iOS-Simulator-Release.zip' })
+$iosDevicePackages = @($allZipPackages | Where-Object { $_.Name -match '^T850-iOS-Device-Release-.*unsigned.*\.zip$' })
+# Compare file names, not FileInfo objects: name membership is the same
+# test in 5.1 and 7 and does not depend on object comparison.
+$knownZipNames = @($windowsPackages.Name) + @($webPackages.Name) + @($macosPackages.Name) + @($iosSimulatorPackages.Name) + @($iosDevicePackages.Name)
+$unknownZipPackages = @($allZipPackages | Where-Object { $_.Name -notin $knownZipNames })
 $androidPackages = @(Get-ChildItem -LiteralPath $releaseRoot -File -Filter '*.apk')
 $steamPackages = @(Get-ChildItem -LiteralPath $releaseRoot -File -Filter 'T850-SteamDeck-*.tar.gz')
 if (-not $windowsPackages.Count) { throw 'No Windows release ZIPs were found.' }
@@ -165,8 +164,8 @@ foreach ($package in $steamPackages) {
     }
 }
 
-$checksums = foreach ($package in Get-ChildItem -LiteralPath $releaseRoot -File |
-    Where-Object Name -NE 'SHA256SUMS.txt' | Sort-Object Name) {
+$checksums = [string[]]@(foreach ($package in Get-ChildItem -LiteralPath $releaseRoot -File |
+    Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object -Property Name) {
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
         $stream = [IO.File]::OpenRead($package.FullName)
@@ -176,7 +175,7 @@ $checksums = foreach ($package in Get-ChildItem -LiteralPath $releaseRoot -File 
         $hash.Dispose()
     }
     "$value  $($package.Name)"
-}
+})
 [IO.File]::WriteAllLines((Join-Path $releaseRoot 'SHA256SUMS.txt'), $checksums)
 
 Write-Host "Release package validation PASS: $($windowsPackages.Count) Windows, $($webPackages.Count) WebAssembly, $($androidPackages.Count) Android, $($steamPackages.Count) Steam Deck, $($macosPackages.Count) macOS, $($iosSimulatorPackages.Count) iOS Simulator, $($iosDevicePackages.Count) iOS device (unsigned)"

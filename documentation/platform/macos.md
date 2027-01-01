@@ -654,8 +654,9 @@ measurements, skip semantics and release validation.
 - arm64 Apple Silicon only; x86_64 macOS is not configured. iOS is configured
   as a translator-free Metal target (cross-compiled, bundle-verified; iPhone
   17e Simulator scenes 0, 1 and 4 draw undistorted, and iPhone 17 Simulator
-  scenes 0, 1 and 2 run, scene 0 also landscape and rotated while running; no
-  physical iPhone or iPad has been tested; see [iOS build and run](ios.md)).
+  scenes 0–8 all ran without errors on 31 December 2026 (Metal, self-tests
+  included), scene 0 also landscape and rotated while running; no physical
+  iPhone or iPad has been tested; see [iOS build and run](ios.md)).
 - MoltenVK fallback (`--api vulkan`): before 2026-12-31 scene 8's PBF solver
   did not initialise. MoltenVK's Metal3 argument-buffer MSL names the block
   struct after its first SSBO member, e.g. `struct Positions` + member

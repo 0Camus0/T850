@@ -213,7 +213,11 @@ Require exit 0, zero `[ERROR]`, `source=native` only under `metal` and
 for the iOS run. Compare dumps with `scripts/compare_dumps.py REF CAND`; match
 `NOISE_RAW(4x4)` between baseline and candidate, and add `--backyard-spawn-seed 1`
 for repeatable scene 7 dumps. Use `--target ios` to compile the `targets/ios`
-`FS_Mesh`/`FS_Quad` shaders on the Mac.
+`FS_Mesh`/`FS_Quad` shaders on the Mac. Scene 2 (`q3dm6_mod_3`) exercises MASK
+cutout materials and scene 1 is all OPAQUE; each material key prewarms only its
+own `NO_ALPHA_TEST` variant (scene 1 logs only `noAlphaTest=1`; scene 2 logs both
+`noAlphaTest=0` and `noAlphaTest=1` where keys are shared by MASK and
+OPAQUE/BLEND materials; `--logLevel debug` logs `PSO created ... noAlphaTest=...`).
 
 ### Quake collision self-test
 

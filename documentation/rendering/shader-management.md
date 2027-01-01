@@ -661,6 +661,11 @@ audit tool may also compare native bindings against the translated references.
 Cross-API parity is verified by running the same scenes under
 `--shaderFlow metal` and `--shaderFlow spirv` and comparing dumps.
 
+`FS_MeshCommon.inc` and the HLSL/GLSL/WGSL mesh shaders gate `ApplyAlphaMask` on
+`#ifndef NO_ALPHA_TEST`; the preprocessor define alone decides. An opaque
+`SHADOW_MAP` pipeline with `colorCount == 0` uses a nil fragment function (depth-only)
+because the alpha-mask discard is already compiled out.
+
 ## `ShaderKey`
 
 `ShaderKey` is a 64-bit permutation bitfield in `T850/Framework/Descriptors.h`. It combines vertex layout, material features, global toggles, and pass type, but it is not a complete shader-program or pipeline identity.
@@ -684,6 +689,8 @@ Important details:
 | Bits 15-19 | Effect toggles: parallax, shadows, SSAO, autofocus, god rays. |
 | Bits 20-25 | Mutually exclusive `PassType`. |
 | Bits 26-30 | Extended toggles: parallax shadow, glTF tangent convention, skinning modes. |
+| Bit 43 | `FLUID_SURFACE`: water surface solver permutation from the instance key. |
+| Bit 44 | `NO_ALPHA_TEST`: mesh material has no alpha-mask discard (alphaMode OPAQUE 0 or BLEND 2; MASK 1 omits it). |
 
 `ShaderKey::VERTEX_ATTRIB_MASK` includes the bits that affect vertex input layout. `MaterialAsset.featureKey` deliberately strips `VERTEX_ATTRIB_MASK` and `PASS_MASK`, so material cache entries do not multiply by vertex layout or render pass.
 
@@ -709,9 +716,12 @@ Important details:
 
 1. Start with `ShaderKey(0)`.
 2. Add vertex layout bits from `xMeshGeometry::VertexAttributes`.
-3. Add material/texture bits from `xMaterial::EffectInstance.pDefaults`.
+3. Add material/texture bits from `xMaterial::EffectInstance.pDefaults`, including
+   `alphaMode` (glTF: 0 OPAQUE, 1 MASK, 2 BLEND; default 0 if absent): set
+   `NO_ALPHA_TEST` for non-MASK, clear it for MASK.
 4. Add material conventions such as `GLTF_TANGENT_SPACE`.
-5. Precompile a base material key and common pass variants.
+5. Precompile the base material key and common pass/parallax variants for that one
+   `alphaMode` variant (`GatherInfo` writes `NO_ALPHA_TEST` into the key).
 
 ```mermaid
 flowchart TD
@@ -719,20 +729,25 @@ flowchart TD
   Material["xEffectDefault material entries"] --> FeatureBits["DIFFUSE_MAP, NORMAL_MAP, HEIGHT_MAP, etc."]
   VertexBits --> SubsetKey["SubSetInfo::key"]
   FeatureBits --> SubsetKey
-  SubsetKey --> Compile["BaseDriver::CreateShader"]
+  SubsetKey --> Compile["BaseDriver::CreateShader (one alphaMode variant)"]
   Compile --> Variants["FORWARD, GBUFFER, SHADOW_MAP, RADIAL_DEPTH"]
   Variants --> Cache["ShaderProgramCache"]
 ```
 
+`RenderMesh::Create()` keeps parsing `alphaMode` into the legacy `SubSetInfo::AlphaMode`
+field and the deduplicated `MaterialAsset`, but the key already carries
+`ShaderKey::NO_ALPHA_TEST` from `GatherInfo` (and its `featureKey` does too). The bit
+travels with the material/subset, never through a global.
+
 During draw, the final key is recomposed:
 
-1. Copy `SubSetInfo::key`.
+1. Copy `SubSetInfo::key` (already includes `NO_ALPHA_TEST`).
 2. Set the current global pass from `gKey.getPass()`.
 3. OR in low feature bits from `gKey` using `(1 << PASS_SHIFT) - 1`.
 4. If the subset has `HEIGHT_MAP` and runtime parallax is enabled, add `PARALLAX` for `FORWARD` or `GBUFFER`.
 5. Resolve the program from the renderer's retained `ShaderFamilyId`, final permutation, and active backend flow.
 
-`RenderSkinnedMesh` adds `HAS_SKINNING_TEX` to each subset key, creates a bone texture, and recompiles the same mesh shader sources with skinning defines enabled. It also creates pass variants for `FORWARD`, `GBUFFER`, `SHADOW_MAP`, and `RADIAL_DEPTH`. Its wireframe family uses its natural permutation; no reserved pass value is needed to avoid collisions.
+`RenderSkinnedMesh` adds `HAS_SKINNING_TEX` to each subset key, creates a bone texture, and recompiles the same mesh shader sources with skinning defines enabled using `subset.key` (so it carries the `GatherInfo` alpha variant) for `FORWARD`, `GBUFFER`, `SHADOW_MAP`, and `RADIAL_DEPTH`; its `Draw()` does not re-derive the bit. `MutableMesh::CompileShaders()` keeps both variants for `GBUFFER`, `SHADOW_MAP` and `RADIAL_DEPTH` (materials can change at run time) and only `NO_ALPHA_TEST` for `FORWARD`/`NONE` (where `DrawsInPass()` admits only BLEND); its draw key sets `NO_ALPHA_TEST` for OPAQUE and BLEND sections. `BackyardScene::EnsureWaterShaderPermutations()` creates the variant selected by the loaded water mesh's `alphaMode` (prewarming both only if the material is unresolved). Its wireframe family uses its natural permutation; no reserved pass value is needed to avoid collisions.
 
 Compute kernel metadata is separate from graphics permutation identity. The
 strict packaged `Shaders/compute_kernels.json` manifest owns compute source
@@ -757,6 +772,7 @@ Common define mappings:
 | `PassType::GBUFFER` | `G_BUFFER_PASS` |
 | `PassType::SHADOW_MAP` | `SHADOW_MAP_PASS` |
 | `PassType::RADIAL_DEPTH` | `RADIAL_DEPTH_PASS` |
+| `NO_ALPHA_TEST` | `NO_ALPHA_TEST` (removes the `ApplyAlphaMask` test/discard in `FS_Mesh.*`; MASK materials omit it) |
 
 For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#version 300 es` plus `ES_30`, depending on build/platform macros. D3D and Vulkan HLSL do not get GLSL version headers.
 

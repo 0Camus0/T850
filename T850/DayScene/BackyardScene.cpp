@@ -1154,14 +1154,44 @@ void BackyardScene::EnsureWaterShaderPermutations(t850::BaseDriver* driver) {
     t850::ShaderKey::HAS_NORMALS | t850::ShaderKey::HAS_TANGENTS |
     t850::ShaderKey::HAS_BINORMALS | t850::ShaderKey::HAS_TEXCOORD0 |
     t850::ShaderKey::GLTF_TANGENT_SPACE;
+  // GatherInfo decided the NO_ALPHA_TEST variant from the water material's alphaMode.
+  // Read the same alphaMode from the loaded water mesh; if its material is not known
+  // here, prewarm both variants.
+  bool waterMask = false;
+  bool waterNoAlphaTest = false;
+  if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle)) {
+    if (auto* mesh = dynamic_cast<t850::RenderMesh*>(water->pBase)) {
+      for (const auto& meshInfo : mesh->Info) {
+        for (const auto& subset : meshInfo.SubSets) {
+          const uint8_t alphaMode = subset.matAsset
+            ? subset.matAsset->params.alphaMode
+            : static_cast<uint8_t>(subset.AlphaMode);
+          if (alphaMode == 1) waterMask = true;
+          else waterNoAlphaTest = true;
+        }
+      }
+    }
+  }
+  const bool waterAlphaKnown = waterMask || waterNoAlphaTest;
   for (uint8_t pass : {t850::PassType::FORWARD, t850::PassType::GBUFFER,
                        t850::PassType::SHADOW_MAP, t850::PassType::RADIAL_DEPTH}) {
-    t850::ShaderKey key(baseBits | t850::ShaderKey::FLUID_SURFACE);
-    key.setPass(pass);
     T8_LOG_INFO("[Backyard] Precompiling water permutation pass=%u", static_cast<unsigned>(pass));
     // Names must match RenderMesh exactly: the shader family hash includes the
     // source text and these basenames, not the resource path.
-    driver->CreateShader(vertexSource, fragmentSource, key, vertexName, fragmentName);
+    auto createWaterVariant = [&](bool noAlphaTest) {
+      t850::ShaderKey key(baseBits | t850::ShaderKey::FLUID_SURFACE);
+      key.setPass(pass);
+      if (noAlphaTest) key.bits |= t850::ShaderKey::NO_ALPHA_TEST;
+      driver->CreateShader(vertexSource, fragmentSource, key, vertexName, fragmentName);
+    };
+    if (!waterAlphaKnown) {
+      // The material was not resolved from the loaded mesh: keep both variants.
+      createWaterVariant(false);
+      createWaterVariant(true);
+    } else {
+      if (waterMask) createWaterVariant(false);
+      if (waterNoAlphaTest) createWaterVariant(true);
+    }
   }
 }
 

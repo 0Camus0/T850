@@ -823,11 +823,13 @@ float SampleLightmap(VS_OUTPUT input)
 
 void ApplyAlphaMask(inout float4 color)
 {
+#ifndef NO_ALPHA_TEST
     if (AlphaParams.x > 0.5f && AlphaParams.x < 1.5f) {
         if (color.a < AlphaParams.y)
             discard;
         color.a = 1.0f;
     }
+#endif
 }
 
 float GetPackedLightRadius(int i)

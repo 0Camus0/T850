@@ -1497,6 +1497,7 @@ namespace t850 {
 
         bool bNoLight = false;
         bool bUseFresnel = false;
+        uint32_t alphaMode = 0;
 
         for (unsigned int k = 0; k < material->EffectInstance.pDefaults.size(); k++) {
           xEffectDefault *mDef = &material->EffectInstance.pDefaults[k];
@@ -1554,8 +1555,19 @@ namespace t850 {
 					matKey.bits |= ShaderKey::GLTF_TANGENT_SPACE;
 				}
 			}
+			if (mDef->NameParam == "alphaMode") {
+				alphaMode = mDef->CaseDWORD;
+			}
           }
         }
+
+        // Alpha mode is decided here, once, so GatherInfo prewarms and Create/Draw
+        // select the same variant: MASK (1) keeps ApplyAlphaMask's discard; OPAQUE
+        // (0) and BLEND (2) compile it out (NO_ALPHA_TEST).
+        if (alphaMode != 1)
+          matKey.bits |= ShaderKey::NO_ALPHA_TEST;
+        else
+          matKey.bits &= ~ShaderKey::NO_ALPHA_TEST;
 
 		if (bNoLight) {
 			stmp.MatID = 0;
@@ -1578,7 +1590,7 @@ namespace t850 {
         T8_LOG_VERBOSE("  Material %d: key=0x%016llX noLight=%d fresnel=%d matID=%d",
                  j, static_cast<unsigned long long>(matKey.bits), (int)bNoLight, (int)bUseFresnel, stmp.MatID);
 
-        // Pre-compile pass variants
+        // Pre-compile pass variants (matKey already carries this material's alphaMode variant)
         bool hasHeight = matKey.has(ShaderKey::HEIGHT_MAP);
         driver->CreateShader(vstr, fstr, matKey, vsName, fsName);
 

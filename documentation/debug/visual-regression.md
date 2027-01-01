@@ -327,7 +327,12 @@ For fragment-depth changes (`SV_Depth`/`gl_FragDepth`/`frag_depth` removed or mo
 report the count of pixels whose maximum channel delta exceeds 2/255 and 8/255 per target, as
 described in the `t850-visual-regression` skill. Match the `NOISE_RAW(4x4)` log line between
 baseline and candidate on macOS Metal, use `--backyard-spawn-seed 1` for repeatable scene 7
-dumps, and compare a repeated reference run for scene 8.
+dumps, and compare a repeated reference run for scene 8. When testing the alpha-mask variant
+(`ShaderKey::NO_ALPHA_TEST`), cutout/MASK materials must keep the discard branch on the old
+variant and stay identical; opaque/BLEND scenes keep the same depth and shadow-map depth but
+their G-buffer color/normal targets can differ by small shader-reassociation deltas (report
+changed, >2/255 and >8/255 counts per target; scene 2 has MASK cutouts, scene 1 is all
+OPAQUE).
 
 ## Difference Diagnosis
 

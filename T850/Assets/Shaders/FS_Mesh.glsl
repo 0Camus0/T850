@@ -555,11 +555,13 @@ highp float SampleLightmap()
 
 void ApplyAlphaMask(inout highp vec4 color)
 {
+#ifndef NO_ALPHA_TEST
     if (AlphaParams.x > 0.5 && AlphaParams.x < 1.5) {
         if (color.a < AlphaParams.y)
             discard;
         color.a = 1.0;
     }
+#endif
 }
 
 highp float GetPackedLightRadius(highp int i)

@@ -526,7 +526,11 @@ Mesh draws in `FORWARD_PASS`, `G_BUFFER_PASS` and `SHADOW_MAP_PASS` use the rast
 depth; `FS_Mesh` does not write `SV_Depth`/`gl_FragDepth`/`frag_depth`/`[[depth(any)]]`.
 `RADIAL_DEPTH_PASS` is the one mesh signature with a custom fragment depth (`gl_FragDepth`
 radial distance in `FS_Mesh.glsl`, GL only); GLES 3.0/3.1 also keeps `gl_FragDepth` in the
-G-buffer and shadow passes because it has no `glClipControl`.
+G-buffer and shadow passes because it has no `glClipControl`. Mesh material keys carry
+`NO_ALPHA_TEST` for OPAQUE/BLEND materials (discard compiled out) and omit it for MASK
+(cutout discard kept). `RenderMesh::GatherInfo` decides it once from `alphaMode` and
+prewarms only that variant per material key/pass; `MutableMesh` keeps both variants for
+its non-forward passes.
 
 `LIGHT_ADD` is a strict two-texture operation: the additive source must be bound at slot 0
 and the base scene at slot 1. A pass that only copies one render target must bind it at slot

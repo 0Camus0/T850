@@ -240,7 +240,11 @@ maximum `m`, and percent of total pixels for `RT_Dump_BackBuffer.ppm` and the in
 (`GBuffer_Depth`, `ShadowMap_Depth`, `ShadowAccum`, `Deferred`, `HDR_Final`). Match the
 `NOISE_RAW(4x4)` line between baseline and candidate on macOS Metal, use
 `--backyard-spawn-seed 1` for repeatable scene 7 dumps, and compare a repeated reference
-run for nondeterministic scene 8.
+run for nondeterministic scene 8. For alpha-mask variants (`ShaderKey::NO_ALPHA_TEST`),
+confirm cutout/MASK materials keep the discard branch and stay identical; opaque/BLEND
+scenes keep identical depth and shadow-map depth but can show small scattered
+shader-reassociation G-buffer deltas (report changed, >2 and >8 counts; scene 2
+`q3dm6_mod_3` has MASK materials, scene 1 is all OPAQUE).
 
 ## Difference Diagnosis
 

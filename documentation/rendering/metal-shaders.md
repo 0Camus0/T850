@@ -174,6 +174,14 @@ own `gl_FragDepth` value in `FS_Mesh.glsl` (the only mesh pass with a custom
 depth); GLES 3.0/3.1 also keeps `gl_FragDepth` in the G-buffer and shadow
 passes because it has no clip control.
 
+**Alpha-mask variant.** `FS_Mesh` gates `ApplyAlphaMask` on `#ifndef NO_ALPHA_TEST`
+(set by `ShaderKey::NO_ALPHA_TEST` for OPAQUE/BLEND materials; MASK keeps the
+test/discard) in `FS_Mesh.hlsl`, `FS_Mesh.glsl`, `FS_Mesh.wgsl` and the native
+`FS_MeshCommon.inc` include. The preprocessor define alone decides; Metal loads the
+plain fragment function (`newFunctionWithName:` only). For an opaque `SHADOW_MAP`
+pipeline with no color attachments (`colorCount == 0`) the fragment function is nil
+(depth-only).
+
 **Compute.** Each kernel declares its HLSL `[numthreads(x,y,z)]` in a comment:
 
 ```metal

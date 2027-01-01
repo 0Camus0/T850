@@ -196,11 +196,18 @@ bool MutableMesh::CompileShaders() {
   const uint8_t passes[] = {PassType::FORWARD, PassType::GBUFFER, PassType::SHADOW_MAP, PassType::RADIAL_DEPTH};
   for (uint64_t layout : layouts) {
     for (uint8_t pass : passes) {
-      ShaderKey key(layout);
-      key.setPass(pass);
-      context.driver->CreateShader(
-          m_vertexShaderSource, m_fragmentShaderSource, key, m_vertexShaderName, m_fragmentShaderName);
-      if (!context.driver->GetShader(key, m_shaderFamily)) return false;
+      // Materials can change at run time, so GBUFFER/SHADOW_MAP/RADIAL_DEPTH keep both
+      // variants (OPAQUE/MASK use those passes; DrawsInPass lets only BLEND into
+      // FORWARD/NONE, and BLEND always selects NO_ALPHA_TEST).
+      const int firstVariant = pass == PassType::FORWARD ? 1 : 0;
+      for (int variant = firstVariant; variant < 2; ++variant) {
+        ShaderKey key(layout);
+        key.setPass(pass);
+        if (variant != 0) key.bits |= ShaderKey::NO_ALPHA_TEST;
+        context.driver->CreateShader(
+            m_vertexShaderSource, m_fragmentShaderSource, key, m_vertexShaderName, m_fragmentShaderName);
+        if (!context.driver->GetShader(key, m_shaderFamily)) return false;
+      }
     }
   }
   m_shadersCompiled = true;
@@ -386,6 +393,7 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
     Texture* baseColor = section.materialIndex < m_materialTextures.size() && m_materialTextures[section.materialIndex]
       ? m_materialTextures[section.materialIndex] : Textures[0];
     if (material.usesBaseColorTexture && baseColor) key.bits |= ShaderKey::DIFFUSE_MAP;
+    if (material.alphaMode != MutableMeshAlphaMode::Mask) key.bits |= ShaderKey::NO_ALPHA_TEST;
     key.setPass(pass == PassType::NONE ? PassType::FORWARD : pass);
     ShaderBase* shader = context.driver->GetShader(key, m_shaderFamily);
     if (!shader) continue;

@@ -887,12 +887,19 @@ float SampleLightmap(thread const VSOutput& input, constant T850Args& args) {
 #endif
 }
 
+// Alpha-mask variant: the NO_ALPHA_TEST define alone decides; it compiles the
+// mask out for OPAQUE/BLEND materials, like every other API.
 void ApplyAlphaMask(thread float4& color, constant T850Args& args) {
+#ifndef NO_ALPHA_TEST
     if (T8_MAT(AlphaParams).x > 0.5f && T8_MAT(AlphaParams).x < 1.5f) {
         if (color.w < T8_MAT(AlphaParams).y)
             discard_fragment();
         color.w = 1.0f;
     }
+#else
+    (void)color;
+    (void)args;
+#endif
 }
 
 float GetPackedLightRadius(int i, constant T850Args& args) {

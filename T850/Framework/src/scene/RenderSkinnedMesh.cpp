@@ -588,7 +588,7 @@ namespace t850 {
 
       for (auto& meshInfo : Info) {
         for (auto& subset : meshInfo.SubSets) {
-          ShaderKey matKey = subset.key;
+          const ShaderKey matKey = subset.key;
           g_pBaseDriver->CreateShader(vstr, fstr, matKey, vsName, fsName);
           static const uint8_t passes[] = {
             PassType::FORWARD, PassType::GBUFFER,

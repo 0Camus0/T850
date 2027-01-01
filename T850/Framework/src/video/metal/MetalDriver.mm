@@ -2981,13 +2981,26 @@ bool MetalDriver::Impl::CreatePipelineFor(MetalShader* shader, id<MTLRenderPipel
   pd.label = [NSString stringWithFormat:@"T850 PSO target=%u blend=%u depth=%u cull=%u topo=%u stride=%u",
               targetId, key.blend, key.depth, key.cull, key.topology, key.vertexStride];
   pd.vertexFunction = (__bridge id<MTLFunction>)shader->m_vsFunction;
-  pd.fragmentFunction = (__bridge id<MTLFunction>)shader->m_fsFunction;
-  if (!pd.vertexFunction || !pd.fragmentFunction) {
+  const bool noAlphaTest = shader->key.has(ShaderKey::NO_ALPHA_TEST);
+  const uint8_t pass = shader->key.getPass();
+  // An opaque shadow caster has no discard and no color output: skip the fragment
+  // stage entirely. The pass check keeps this to the depth-only shadow pass.
+  const bool depthOnly = noAlphaTest && pass == PassType::SHADOW_MAP && key.layout.colorCount == 0;
+  id<MTLFunction> baseFragment = (__bridge id<MTLFunction>)shader->m_fsFunction;
+  if (!pd.vertexFunction || (!baseFragment && !depthOnly)) {
     T8_LOG_ERROR("[Metal] Render pipeline creation failed (VS='%s' FS='%s'): missing shader function (blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u depthFmt=%d)",
                  shader->m_vsName.c_str(), shader->m_fsName.c_str(),
                  key.blend, key.depth, key.cull, key.topology, key.vertexStride,
                  std::min<unsigned>(key.layout.colorCount, 8u), key.layout.depthFormat);
     return false;
+  }
+  if (depthOnly) {
+    pd.fragmentFunction = nil;
+    T8_LOG_DEBUG("[Metal] PSO depth-only: VS='%s' FS='%s' pass=%u",
+                 shader->m_vsName.c_str(), shader->m_fsName.c_str(), pass);
+  } else {
+    // NO_ALPHA_TEST is a preprocessor define; the plain fragment function is used.
+    pd.fragmentFunction = baseFragment;
   }
 
   if (!shader->m_vs.inputs.empty()) {
@@ -3064,8 +3077,9 @@ id<MTLRenderPipelineState> MetalDriver::Impl::GetOrCreatePipeline(MetalShader* s
   }
   void* retained = RetainObj(pso);
   psoCache.emplace(key, retained);
-  T8_LOG_DEBUG("[Metal] PSO created: shader=%p blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u", shader,
-               key.blend, key.depth, key.cull, key.topology, key.vertexStride, key.layout.colorCount);
+  T8_LOG_DEBUG("[Metal] PSO created: shader=%p blend=%u depth=%u cull=%u topo=%u stride=%u colors=%u pass=%u noAlphaTest=%u",
+               shader, key.blend, key.depth, key.cull, key.topology, key.vertexStride, key.layout.colorCount,
+               shader->key.getPass(), shader->key.has(ShaderKey::NO_ALPHA_TEST) ? 1u : 0u);
   return pso;
 }
 

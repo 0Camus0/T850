@@ -209,6 +209,24 @@ pass with a custom depth write (`gl_FragDepth` radial distance, implemented in
 it has no clip control; desktop GL relies on `glClipControl(GL_ZERO_TO_ONE)`. No mesh
 pipeline sets a depth bias or slope-scaled depth bias.
 
+Alpha-mask discard is a per-material variant: `ShaderKey::NO_ALPHA_TEST` is set for
+`alphaMode` OPAQUE (0) and BLEND (2), and omitted for MASK (1). `RenderMesh::GatherInfo()`
+reads `alphaMode` once and writes the bit into the material key; the same key prewarms
+only that material's variant for the base key, `FORWARD`, `GBUFFER`, `SHADOW_MAP`,
+`RADIAL_DEPTH` and parallax. `RenderMesh::Create()` keeps parsing `alphaMode` for the
+legacy field and `MaterialAsset` but does not change the key; `RenderMesh::Draw()` and
+`RenderSkinnedMesh::Draw()` start from `SubSetInfo::key` (which already carries the bit)
+and do not re-derive it. `RenderSkinnedMesh::Create()` recompiles its passes from
+`subset.key` and creates only that variant. `MutableMesh::CompileShaders()` keeps both
+variants for `GBUFFER`, `SHADOW_MAP` and `RADIAL_DEPTH` (materials can change at run
+time) and only `NO_ALPHA_TEST` for `FORWARD`/`NONE` (where `DrawsInPass()` admits only
+BLEND); its draw key sets the bit for non-MASK sections.
+`BackyardScene::EnsureWaterShaderPermutations()` creates the variant selected by the
+loaded water mesh's `alphaMode` (prewarming both only if the material is not resolved).
+`FS_Mesh.*` wraps `ApplyAlphaMask` in `#ifndef NO_ALPHA_TEST`; the define alone decides,
+and cutout (MASK) materials keep the discard branch unchanged. A separate
+`FORWARD_PASS` scene-depth discard is not alpha-mask and is kept for all variants.
+
 This is why transparent/transmission materials are drawn in a forward pass after deferred opaque work.
 
 ### Sorting
@@ -322,7 +340,7 @@ It calls:
 
 For each drawable subset, `RenderMesh::Draw()` builds the final shader key:
 
-1. Start from `SubSetInfo::key` (material features plus vertex-layout bits).
+1. Start from `SubSetInfo::key` (material features, `NO_ALPHA_TEST` from `GatherInfo`, plus vertex-layout bits).
 2. Set the global pass from `gKey.getPass()`.
 3. OR low feature/toggle bits from `gKey`.
 4. Add `PARALLAX` for `FORWARD` or `GBUFFER` when the subset has a height map and parallax is enabled.

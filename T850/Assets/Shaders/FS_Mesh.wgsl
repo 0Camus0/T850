@@ -637,10 +637,12 @@ fn SampleLightmap(input: FragmentInput) -> f32 {
 }
 fn ApplyAlphaMask(value: vec4<f32>) -> vec4<f32> {
     var color = value;
+#ifndef NO_ALPHA_TEST
     if (material.AlphaParams.x > 0.5 && material.AlphaParams.x < 1.5) {
         if (color.a < material.AlphaParams.y) { discard; }
         color.a = 1.0;
     }
+#endif
     return color;
 }
 fn GetPackedLightRadius(index: i32) -> f32 { return FRAME.LightRadius[index >> 2][index & 3]; }

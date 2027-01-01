@@ -1,6 +1,7 @@
 #include <video/webgpu/WebGPUShaderCompiler.h>
 #include <utils/ResourceLocator.h>
 #include <utils/ShaderDiskCache.h>
+#include <utils/ShaderPreprocessor.h>
 #include <glaze/glaze.hpp>
 #include <webgpu/webgpu_cpp.h>
 #include <dawn/native/D3DBackend.h>
@@ -224,121 +225,285 @@ ShaderArtifact Compile(const ShaderRequest& request, bool expectedHit, const std
   return artifact;
 }
 
-void CheckNativeContract(const ShaderRequest& request, const ShaderArtifact& wgsl) {
-  Microsoft::WRL::ComPtr<ID3DBlob> bytecode;
-  Microsoft::WRL::ComPtr<ID3DBlob> errors;
-  const std::string source = request.defines + "\n" + request.source;
-  const char* profile = request.stage == ShaderStage::Vertex ? "vs_5_0" : request.stage == ShaderStage::Fragment ? "ps_5_0" : "cs_5_0";
-  const auto status = D3DCompile(source.data(), source.size(), request.name.c_str(), nullptr, nullptr,
-    request.entryPoint.c_str(), profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &bytecode, &errors);
-  Require(SUCCEEDED(status), errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : "Native contract compile failed");
-  Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
-  Require(SUCCEEDED(D3DReflect(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), IID_PPV_ARGS(&reflection))), "Native contract reflection failed");
-  D3D11_SHADER_DESC desc{};
-  Require(SUCCEEDED(reflection->GetDesc(&desc)), "Native shader description failed");
-  for (UINT index = 0; index < desc.BoundResources; ++index) {
-    D3D11_SHADER_INPUT_BIND_DESC binding{};
-    Require(SUCCEEDED(reflection->GetResourceBindingDesc(index, &binding)), "Native resource reflection failed");
-    if (binding.Type != D3D_SIT_CBUFFER) {
-      const bool sampler = binding.Type == D3D_SIT_SAMPLER;
-      const bool storage = binding.Type == D3D_SIT_UAV_RWTYPED;
-      Require(sampler || storage || binding.Type == D3D_SIT_TEXTURE, "Unsupported native resource in parity test");
-      const uint32_t slot = binding.BindPoint + (sampler ? 32 : request.stage == ShaderStage::Compute ? (storage ? 2 : 1) : 0);
-      const auto kind = sampler ? ResourceKind::Sampler : storage ? ResourceKind::WriteOnlyStorageTexture : ResourceKind::SampledTexture;
-      const auto actual = std::find_if(wgsl.bindings.begin(), wgsl.bindings.end(), [slot, kind](const ShaderBinding& value) {
-        return value.group == 0 && value.binding == slot && value.kind == kind;
-      });
-      Require(actual != wgsl.bindings.end(), request.name + ": native/WGSL resource binding mismatch: " + binding.Name);
-      if (!sampler) {
-        TextureDimension dimension = TextureDimension::None;
-        switch (binding.Dimension) {
-        case D3D_SRV_DIMENSION_TEXTURE1D: dimension = TextureDimension::D1; break;
-        case D3D_SRV_DIMENSION_TEXTURE2D: dimension = TextureDimension::D2; break;
-        case D3D_SRV_DIMENSION_TEXTURE2DARRAY: dimension = TextureDimension::D2Array; break;
-        case D3D_SRV_DIMENSION_TEXTURE3D: dimension = TextureDimension::D3; break;
-        case D3D_SRV_DIMENSION_TEXTURECUBE: dimension = TextureDimension::Cube; break;
-        case D3D_SRV_DIMENSION_TEXTURECUBEARRAY: dimension = TextureDimension::CubeArray; break;
-        default: throw std::runtime_error("Unsupported native texture dimension");
+// Compiles the native HLSL contract once so both the translated and direct-WGSL
+// artifacts can be compared against the same reflection without compiling twice.
+class NativeShaderContract {
+public:
+  explicit NativeShaderContract(const ShaderRequest& request) : name_(request.name), stage_(request.stage) {
+    Microsoft::WRL::ComPtr<ID3DBlob> errors;
+    const std::string source = request.defines + "\n" + request.source;
+    const char* profile = stage_ == ShaderStage::Vertex ? "vs_5_0" : stage_ == ShaderStage::Fragment ? "ps_5_0" : "cs_5_0";
+    const auto status = D3DCompile(source.data(), source.size(), name_.c_str(), nullptr, nullptr,
+      request.entryPoint.c_str(), profile, D3DCOMPILE_ENABLE_STRICTNESS, 0, &bytecode_, &errors);
+    Require(SUCCEEDED(status), errors ? std::string(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : "Native contract compile failed");
+    Require(SUCCEEDED(D3DReflect(bytecode_->GetBufferPointer(), bytecode_->GetBufferSize(), IID_PPV_ARGS(&reflection_))), "Native contract reflection failed");
+    Require(SUCCEEDED(reflection_->GetDesc(&desc_)), "Native shader description failed");
+  }
+
+  void Verify(const ShaderArtifact& wgsl) const {
+    for (UINT index = 0; index < desc_.BoundResources; ++index) {
+      D3D11_SHADER_INPUT_BIND_DESC binding{};
+      Require(SUCCEEDED(reflection_->GetResourceBindingDesc(index, &binding)), "Native resource reflection failed");
+      if (binding.Type != D3D_SIT_CBUFFER) {
+        const bool sampler = binding.Type == D3D_SIT_SAMPLER;
+        const bool storage = binding.Type == D3D_SIT_UAV_RWTYPED;
+        Require(sampler || storage || binding.Type == D3D_SIT_TEXTURE, "Unsupported native resource in parity test");
+        const uint32_t slot = binding.BindPoint + (sampler ? 32 : stage_ == ShaderStage::Compute ? (storage ? 2 : 1) : 0);
+        const auto kind = sampler ? ResourceKind::Sampler : storage ? ResourceKind::WriteOnlyStorageTexture : ResourceKind::SampledTexture;
+        const auto actual = std::find_if(wgsl.bindings.begin(), wgsl.bindings.end(), [slot, kind](const ShaderBinding& value) {
+          return value.group == 0 && value.binding == slot && value.kind == kind;
+        });
+        Require(actual != wgsl.bindings.end(), name_ + ": native/WGSL resource binding mismatch: " + binding.Name);
+        if (!sampler) {
+          TextureDimension dimension = TextureDimension::None;
+          switch (binding.Dimension) {
+          case D3D_SRV_DIMENSION_TEXTURE1D: dimension = TextureDimension::D1; break;
+          case D3D_SRV_DIMENSION_TEXTURE2D: dimension = TextureDimension::D2; break;
+          case D3D_SRV_DIMENSION_TEXTURE2DARRAY: dimension = TextureDimension::D2Array; break;
+          case D3D_SRV_DIMENSION_TEXTURE3D: dimension = TextureDimension::D3; break;
+          case D3D_SRV_DIMENSION_TEXTURECUBE: dimension = TextureDimension::Cube; break;
+          case D3D_SRV_DIMENSION_TEXTURECUBEARRAY: dimension = TextureDimension::CubeArray; break;
+          default: throw std::runtime_error("Unsupported native texture dimension");
+          }
+          Require(actual->dimension == dimension, name_ + ": native/WGSL texture dimension mismatch: " + binding.Name);
+          const auto sampledType = binding.ReturnType == D3D_RETURN_TYPE_UINT ? ShaderComponentType::Unsigned
+            : binding.ReturnType == D3D_RETURN_TYPE_SINT ? ShaderComponentType::Signed : ShaderComponentType::Float;
+          Require(actual->sampledType == sampledType, name_ + ": native/WGSL texture scalar type mismatch");
+        } else {
+          Require(actual->comparisonSampler == ((binding.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0), "Sampler comparison mode mismatch");
         }
-        Require(actual->dimension == dimension, request.name + ": native/WGSL texture dimension mismatch: " + binding.Name);
-        const auto sampledType = binding.ReturnType == D3D_RETURN_TYPE_UINT ? ShaderComponentType::Unsigned
-          : binding.ReturnType == D3D_RETURN_TYPE_SINT ? ShaderComponentType::Signed : ShaderComponentType::Float;
-        Require(actual->sampledType == sampledType, request.name + ": native/WGSL texture scalar type mismatch");
-      } else {
-        Require(actual->comparisonSampler == ((binding.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0), "Sampler comparison mode mismatch");
+        continue;
       }
-      continue;
+      const uint32_t slot = binding.BindPoint + (stage_ == ShaderStage::Compute ? 0 : 64);
+      const auto actual = std::find_if(wgsl.bindings.begin(), wgsl.bindings.end(),
+        [slot](const ShaderBinding& value) { return value.group == 0 && value.binding == slot && value.kind == ResourceKind::UniformBuffer; });
+      Require(actual != wgsl.bindings.end(), name_ + ": missing WGSL uniform buffer");
+      auto* buffer = reflection_->GetConstantBufferByName(binding.Name);
+      D3D11_SHADER_BUFFER_DESC bufferDesc{};
+      Require(SUCCEEDED(buffer->GetDesc(&bufferDesc)) && bufferDesc.Size == actual->minimumBufferSize, name_ + ": native/WGSL buffer size mismatch");
+      std::vector<uint32_t> offsets;
+      for (UINT member = 0; member < bufferDesc.Variables; ++member) {
+        D3D11_SHADER_VARIABLE_DESC variable{};
+        Require(SUCCEEDED(buffer->GetVariableByIndex(member)->GetDesc(&variable)), "Native member reflection failed");
+        offsets.push_back(variable.StartOffset);
+      }
+      Require(offsets == actual->uniformMemberOffsets, name_ + ": native/WGSL uniform offsets mismatch");
     }
-    const uint32_t slot = binding.BindPoint + (request.stage == ShaderStage::Compute ? 0 : 64);
-    const auto actual = std::find_if(wgsl.bindings.begin(), wgsl.bindings.end(),
-      [slot](const ShaderBinding& value) { return value.group == 0 && value.binding == slot && value.kind == ResourceKind::UniformBuffer; });
-    Require(actual != wgsl.bindings.end(), request.name + ": missing WGSL uniform buffer");
-    auto* buffer = reflection->GetConstantBufferByName(binding.Name);
-    D3D11_SHADER_BUFFER_DESC bufferDesc{};
-    Require(SUCCEEDED(buffer->GetDesc(&bufferDesc)) && bufferDesc.Size == actual->minimumBufferSize, request.name + ": native/WGSL buffer size mismatch");
-    std::vector<uint32_t> offsets;
-    for (UINT member = 0; member < bufferDesc.Variables; ++member) {
-      D3D11_SHADER_VARIABLE_DESC variable{};
-      Require(SUCCEEDED(buffer->GetVariableByIndex(member)->GetDesc(&variable)), "Native member reflection failed");
-      offsets.push_back(variable.StartOffset);
+    if (stage_ == ShaderStage::Fragment) {
+      std::vector<ShaderLocation> targets;
+      bool writesDepth = false;
+      for (UINT index = 0; index < desc_.OutputParameters; ++index) {
+        D3D11_SIGNATURE_PARAMETER_DESC output{};
+        Require(SUCCEEDED(reflection_->GetOutputParameterDesc(index, &output)), "Native fragment output reflection failed");
+        if (output.SystemValueType == D3D_NAME_DEPTH) { writesDepth = true; continue; }
+        Require(output.SystemValueType == D3D_NAME_TARGET, "Unsupported fragment output semantic");
+        const auto type = output.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? ShaderComponentType::Unsigned
+          : output.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? ShaderComponentType::Signed : ShaderComponentType::Float;
+        targets.push_back({output.SemanticIndex, static_cast<uint32_t>(std::popcount(static_cast<unsigned>(output.Mask))), type});
+      }
+      std::sort(targets.begin(), targets.end(), [](const auto& left, const auto& right) { return left.location < right.location; });
+      Require(targets == wgsl.outputs && writesDepth == wgsl.writesDepth, name_ + ": native/WGSL fragment targets mismatch");
     }
-    Require(offsets == actual->uniformMemberOffsets, request.name + ": native/WGSL uniform offsets mismatch");
   }
-  if (request.stage == ShaderStage::Fragment) {
-    std::vector<ShaderLocation> targets;
-    bool writesDepth = false;
-    for (UINT index = 0; index < desc.OutputParameters; ++index) {
-      D3D11_SIGNATURE_PARAMETER_DESC output{};
-      Require(SUCCEEDED(reflection->GetOutputParameterDesc(index, &output)), "Native fragment output reflection failed");
-      if (output.SystemValueType == D3D_NAME_DEPTH) { writesDepth = true; continue; }
-      Require(output.SystemValueType == D3D_NAME_TARGET, "Unsupported fragment output semantic");
-      const auto type = output.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? ShaderComponentType::Unsigned
-        : output.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? ShaderComponentType::Signed : ShaderComponentType::Float;
-      targets.push_back({output.SemanticIndex, static_cast<uint32_t>(std::popcount(static_cast<unsigned>(output.Mask))), type});
-    }
-    std::sort(targets.begin(), targets.end(), [](const auto& left, const auto& right) { return left.location < right.location; });
-    Require(targets == wgsl.outputs && writesDepth == wgsl.writesDepth, request.name + ": native/WGSL fragment targets mismatch");
-  }
+
+private:
+  std::string name_;
+  ShaderStage stage_;
+  Microsoft::WRL::ComPtr<ID3DBlob> bytecode_;
+  Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection_;
+  D3D11_SHADER_DESC desc_{};
+};
+
+void CheckNativeContract(const ShaderRequest& request, const ShaderArtifact& wgsl) {
+  NativeShaderContract(request).Verify(wgsl);
 }
 
-void CheckVertexPermutations() {
-  const char* flags[]{"USE_NORMALS", "USE_TANGENTS", "USE_BINORMALS", "USE_TEXCOORD0", "USE_TEXCOORD1", "USE_TEXCOORD2", "USE_TEXCOORD3"};
-  unsigned count = 0;
+// The shader probe translates each distinct preprocessed stage source once per process.
+// Every entry still preprocesses its own source/defines (so a malformed define fails),
+// and every entry still validates the cache-hit artifact's bindings, native contract and
+// vertex/fragment interface. Preprocessing failure falls back to a unique raw key so the
+// normal TranslateShader diagnostic is reported for that entry.
+struct TranslationCache {
+  std::map<std::string, ShaderArtifact> artifacts;
+  size_t requests = 0;
+  size_t translations = 0;
+};
+
+std::string CanonicalTranslationKey(const ShaderRequest& request, bool hlsl) {
+  std::string defines = request.defines;
+  if (hlsl) defines = "#define T850_SPIRV 1\n" + defines;
+  std::ostringstream key;
+  key << (hlsl ? 'H' : 'W') << '|' << static_cast<int>(request.stage) << '|'
+      << static_cast<int>(request.layout) << '|' << request.entryPoint << '|' << request.name << '\n';
+  std::string canonical;
+  std::string diagnostic;
+  if (t850::PreprocessShader(request.source, request.name, defines, canonical, diagnostic)) {
+    key << "pre|" << canonical;
+  } else {
+    key << "raw|" << request.defines << '\n' << request.source;
+  }
+  return key.str();
+}
+
+ShaderArtifact TranslateCached(const ShaderRequest& request, bool hlsl, TranslationCache& cache) {
+  ++cache.requests;
+  const std::string key = CanonicalTranslationKey(request, hlsl);
+  if (const auto found = cache.artifacts.find(key); found != cache.artifacts.end()) return found->second;
+  ShaderArtifact artifact;
+  std::string diagnostic;
+  Require(TranslateShader(request, artifact, diagnostic), diagnostic);
+  ++cache.translations;
+  cache.artifacts.emplace(key, artifact);
+  return artifact;
+}
+
+struct PartitionResult {
+  size_t entries = 0;
+  size_t stages = 0;
+};
+
+void PartitionRange(size_t total, unsigned index, unsigned count, size_t& begin, size_t& end) {
+  Require(count >= 1 && count <= 64 && index >= 1 && index <= count, "Invalid partition part or count");
+  begin = total * static_cast<size_t>(index - 1) / count;
+  end = total * static_cast<size_t>(index) / count;
+}
+
+void WritePartitionResult(const std::filesystem::path& directory, const char* mode,
+                          unsigned index, unsigned count, size_t entries, size_t stages, size_t total) {
+  std::filesystem::create_directories(directory);
+  std::ofstream out(directory / (std::string(mode) + "-result.txt"), std::ios::trunc);
+  Require(static_cast<bool>(out), "Cannot write partition result for " + directory.string());
+  out << "mode=" << mode << "\npart=" << index << "\nparts=" << count
+      << "\nentries=" << entries << "\nstages=" << stages << "\ntotal=" << total << "\n";
+  out.flush();
+  Require(static_cast<bool>(out), "Cannot flush partition result for " + directory.string());
+}
+
+size_t ParsePartitionNumber(const std::string& text, const std::string& field, const std::string& path) {
+  size_t used = 0;
+  unsigned long long value = 0;
+  try {
+    value = std::stoull(text, &used);
+  } catch (const std::exception&) {
+    throw std::runtime_error("Invalid " + field + " in partition result " + path);
+  }
+  Require(used == text.size(), "Invalid " + field + " in partition result " + path);
+  return static_cast<size_t>(value);
+}
+
+std::map<std::string, std::string> ReadPartitionResult(const std::filesystem::path& path, const std::string& expectedMode) {
+  std::ifstream in(path);
+  Require(static_cast<bool>(in), "Missing partition result: " + path.string());
+  std::map<std::string, std::string> fields;
+  std::string line;
+  while (std::getline(in, line)) {
+    const auto equals = line.find('=');
+    Require(equals != std::string::npos && equals > 0, "Malformed partition result: " + path.string());
+    fields[line.substr(0, equals)] = line.substr(equals + 1);
+  }
+  Require(fields.contains("mode") && fields["mode"] == expectedMode, "Partition mode mismatch in " + path.string());
+  for (const char* required : {"part", "parts", "entries", "stages", "total"}) {
+    Require(fields.count(required) != 0, std::string("Missing ") + required + " in partition result " + path.string());
+  }
+  return fields;
+}
+
+struct VertexPermutationTask {
+  std::string family;
+  std::string skin;
+  unsigned variant = 0;
+};
+
+std::vector<VertexPermutationTask> BuildVertexPermutationTasks() {
+  std::vector<VertexPermutationTask> tasks;
   for (const std::string family : {"VS_Mesh", "VS_W"}) {
-    ShaderRequest native;
-    native.name = family + ".hlsl";
-    native.entryPoint = "VS";
-    Require(t850::ResourceLocator::Instance().ReadText(native.name, native.source), "Missing vertex source");
-    ShaderRequest direct = native;
-    direct.name = family + ".wgsl";
-    direct.sourceLanguage = ShaderSourceLanguage::Wgsl;
-    Require(t850::ResourceLocator::Instance().ReadText(direct.name, direct.source), "Missing vertex WGSL");
     for (const std::string skin : {"", "USE_SKINNING", "USE_SKINNING_QT", "USE_SKINNING_TEXTURE"}) {
       if (family == "VS_W" && skin == "USE_SKINNING_TEXTURE") continue;
-      for (unsigned variant = 0; variant < (family == "VS_Mesh" ? 256u : 1u); ++variant) {
-        native.defines = skin.empty() ? "" : "#define " + skin + "\n";
-        for (unsigned bit = 0; bit < 7; ++bit) if (variant & (1u << bit)) native.defines += std::string("#define ") + flags[bit] + "\n";
-        if (variant & 128u) native.defines += "#define SHADOW_MAP_PASS\n";
-        direct.defines = native.defines;
-        ShaderArtifact expected;
-        ShaderArtifact actual;
-        std::string diagnostic;
-        Require(TranslateShader(native, expected, diagnostic), diagnostic);
-        Require(TranslateShader(direct, actual, diagnostic), diagnostic);
-        const auto order = [](const ShaderBinding& left, const ShaderBinding& right) { return left.binding < right.binding; };
-        std::sort(expected.bindings.begin(), expected.bindings.end(), order);
-        std::sort(actual.bindings.begin(), actual.bindings.end(), order);
-        Require(expected.bindings == actual.bindings, family + ": vertex permutation binding mismatch\n" + native.defines);
-        Require(expected.inputs == actual.inputs && expected.outputs == actual.outputs, family + ": vertex location/type mismatch\n" + native.defines);
-        CheckNativeContract(native, actual);
-        ++count;
-      }
+      for (unsigned variant = 0; variant < (family == "VS_Mesh" ? 256u : 1u); ++variant)
+        tasks.push_back({family, skin, variant});
     }
   }
-  std::cout << "Vertex permutation contracts PASS: " << count << " variants (native HLSL + translated HLSL + direct WGSL)\n";
+  return tasks;
 }
 
-void CheckRecordedPermutations() {
+PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirectory,
+                                        unsigned partIndex, unsigned partCount) {
+  const char* flags[]{"USE_NORMALS", "USE_TANGENTS", "USE_BINORMALS", "USE_TEXCOORD0", "USE_TEXCOORD1", "USE_TEXCOORD2", "USE_TEXCOORD3"};
+  const auto tasks = BuildVertexPermutationTasks();
+  size_t begin = 0;
+  size_t end = 0;
+  PartitionRange(tasks.size(), partIndex, partCount, begin, end);
+  auto& locator = t850::ResourceLocator::Instance();
+  std::string sources[2][2];
+  for (unsigned familyIndex = 0; familyIndex < 2; ++familyIndex) {
+    const std::string family = familyIndex == 0 ? "VS_Mesh" : "VS_W";
+    Require(locator.ReadText(family + ".hlsl", sources[familyIndex][0]), "Missing vertex source");
+    Require(locator.ReadText(family + ".wgsl", sources[familyIndex][1]), "Missing vertex WGSL");
+  }
+  unsigned count = 0;
+  for (size_t taskIndex = begin; taskIndex < end; ++taskIndex) {
+    const auto& task = tasks[taskIndex];
+    const unsigned familyIndex = task.family == "VS_Mesh" ? 0 : 1;
+    ShaderRequest native;
+    native.name = task.family + ".hlsl";
+    native.entryPoint = "VS";
+    native.source = sources[familyIndex][0];
+    ShaderRequest direct = native;
+    direct.name = task.family + ".wgsl";
+    direct.sourceLanguage = ShaderSourceLanguage::Wgsl;
+    direct.source = sources[familyIndex][1];
+    native.defines = task.skin.empty() ? "" : "#define " + task.skin + "\n";
+    for (unsigned bit = 0; bit < 7; ++bit) if (task.variant & (1u << bit)) native.defines += std::string("#define ") + flags[bit] + "\n";
+    if (task.variant & 128u) native.defines += "#define SHADOW_MAP_PASS\n";
+    direct.defines = native.defines;
+    ShaderArtifact expected;
+    ShaderArtifact actual;
+    std::string diagnostic;
+    Require(TranslateShader(native, expected, diagnostic), diagnostic);
+    Require(TranslateShader(direct, actual, diagnostic), diagnostic);
+    const auto order = [](const ShaderBinding& left, const ShaderBinding& right) { return left.binding < right.binding; };
+    std::sort(expected.bindings.begin(), expected.bindings.end(), order);
+    std::sort(actual.bindings.begin(), actual.bindings.end(), order);
+    Require(expected.bindings == actual.bindings, task.family + ": vertex permutation binding mismatch\n" + native.defines);
+    Require(expected.inputs == actual.inputs && expected.outputs == actual.outputs, task.family + ": vertex location/type mismatch\n" + native.defines);
+    CheckNativeContract(native, actual);
+    ++count;
+  }
+  WritePartitionResult(cacheDirectory, "permutations", partIndex, partCount, count, count, tasks.size());
+  std::cout << "Vertex permutation contracts PASS: part=" << partIndex << '/' << partCount
+            << " entries=" << count << " stages=" << count << " totalEntries=" << tasks.size()
+            << " (native HLSL + translated HLSL + direct WGSL)\n";
+  return {count, count};
+}
+
+void CheckVertexPermutationsSum(const std::filesystem::path& root, unsigned partCount) {
+  const auto tasks = BuildVertexPermutationTasks();
+  size_t totalEntries = 0;
+  size_t totalStages = 0;
+  for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
+    const auto path = root / ("part" + std::to_string(partIndex)) / "permutations-result.txt";
+    const auto fields = ReadPartitionResult(path, "permutations");
+    size_t begin = 0;
+    size_t end = 0;
+    PartitionRange(tasks.size(), partIndex, partCount, begin, end);
+    const size_t expected = end - begin;
+    Require(ParsePartitionNumber(fields.at("part"), "part", path.string()) == partIndex, "Partition index mismatch in " + path.string());
+    Require(ParsePartitionNumber(fields.at("parts"), "parts", path.string()) == partCount, "Partition count mismatch in " + path.string());
+    Require(ParsePartitionNumber(fields.at("total"), "total", path.string()) == tasks.size(), "Partition total mismatch in " + path.string());
+    const size_t entries = ParsePartitionNumber(fields.at("entries"), "entries", path.string());
+    const size_t stages = ParsePartitionNumber(fields.at("stages"), "stages", path.string());
+    Require(entries == expected, "Partition entry count mismatch in " + path.string());
+    Require(stages == expected, "Partition stage count mismatch in " + path.string());
+    totalEntries += entries;
+    totalStages += stages;
+  }
+  Require(totalEntries == tasks.size(), "Vertex permutation partitions do not cover every entry exactly once");
+  Require(totalStages == tasks.size(), "Vertex permutation partition stage sum mismatch");
+  std::cout << "Vertex permutation partition PASS: parts=" << partCount << " entries=" << totalEntries
+            << " stages=" << totalStages << " totalEntries=" << tasks.size() << '\n';
+}
+
+RecordedInventory LoadRecordedInventory() {
   std::string json;
   Require(t850::ResourceLocator::Instance().ReadText("shader_permutations.json", json), "Missing permutation corpus");
   RecordedInventory inventory;
@@ -357,8 +522,26 @@ void CheckRecordedPermutations() {
       inventory.permutations.emplace(key.str(), std::move(permutation));
     }
   }
-  unsigned count = 0;
+  return inventory;
+}
+
+PartitionResult CheckRecordedPermutations(const std::filesystem::path& cacheDirectory,
+                                          unsigned partIndex, unsigned partCount) {
+  const auto inventory = LoadRecordedInventory();
+  const size_t totalEntries = inventory.permutations.size();
+  size_t begin = 0;
+  size_t end = 0;
+  PartitionRange(totalEntries, partIndex, partCount, begin, end);
+  TranslationCache translationCache;
+  size_t entries = 0;
+  size_t stages = 0;
+  size_t entryIndex = 0;
   for (const auto& [key, permutation] : inventory.permutations) {
+    if (entryIndex < begin || entryIndex >= end) {
+      ++entryIndex;
+      continue;
+    }
+    ++entryIndex;
     ShaderArtifact vertex;
     ShaderArtifact translatedVertex;
     for (const std::string name : {permutation.vertexShader, permutation.fragmentShader}) {
@@ -373,11 +556,8 @@ void CheckRecordedPermutations() {
       direct.name = std::filesystem::path(name).replace_extension(".wgsl").string();
       direct.sourceLanguage = ShaderSourceLanguage::Wgsl;
       Require(t850::ResourceLocator::Instance().ReadText(direct.name, direct.source), "Missing corpus WGSL: " + direct.name);
-      ShaderArtifact artifact;
-      ShaderArtifact translated;
-      std::string diagnostic;
-      Require(TranslateShader(native, translated, diagnostic), diagnostic);
-      Require(TranslateShader(direct, artifact, diagnostic), diagnostic);
+      const ShaderArtifact translated = TranslateCached(native, true, translationCache);
+      const ShaderArtifact artifact = TranslateCached(direct, false, translationCache);
       if (native.defines.find("#define NO_ENVIRONMENT\n") != std::string::npos) {
         for (const auto* result : {&translated, &artifact}) {
           for (const auto& binding : result->bindings) {
@@ -386,7 +566,8 @@ void CheckRecordedPermutations() {
           }
         }
       }
-      CheckNativeContract(native, translated);
+      const NativeShaderContract contract(native);
+      contract.Verify(translated);
       if (native.stage == ShaderStage::Vertex) translatedVertex = translated;
       else for (const auto& input : translated.inputs) {
         Require(std::find(translatedVertex.outputs.begin(), translatedVertex.outputs.end(), input) != translatedVertex.outputs.end(),
@@ -397,12 +578,48 @@ void CheckRecordedPermutations() {
         Require(std::find(vertex.outputs.begin(), vertex.outputs.end(), input) != vertex.outputs.end(),
           key + ": vertex/fragment location type mismatch");
       }
-      try { CheckNativeContract(native, artifact); }
+      try { contract.Verify(artifact); }
       catch (const std::exception& error) { throw std::runtime_error(key + " " + native.defines + error.what()); }
-      ++count;
+      ++stages;
     }
+    ++entries;
   }
-  std::cout << "Recorded permutation contracts PASS: stages=" << count << " (native HLSL + strict translated HLSL + strict direct WGSL)\n";
+  Require(stages == entries * 2, "Recorded permutation stage accounting mismatch");
+  WritePartitionResult(cacheDirectory, "corpus", partIndex, partCount, entries, stages, totalEntries);
+  std::cout << "Recorded permutation contracts PASS: part=" << partIndex << '/' << partCount
+            << " entries=" << entries << " stages=" << stages << " totalEntries=" << totalEntries
+            << " cacheRequests=" << translationCache.requests
+            << " cacheTranslations=" << translationCache.translations
+            << " (native HLSL + strict translated HLSL + strict direct WGSL)\n";
+  return {entries, stages};
+}
+
+void CheckRecordedPermutationsSum(const std::filesystem::path& root, unsigned partCount) {
+  const auto inventory = LoadRecordedInventory();
+  const size_t totalEntries = inventory.permutations.size();
+  size_t sumEntries = 0;
+  size_t sumStages = 0;
+  for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
+    const auto path = root / ("part" + std::to_string(partIndex)) / "corpus-result.txt";
+    const auto fields = ReadPartitionResult(path, "corpus");
+    size_t begin = 0;
+    size_t end = 0;
+    PartitionRange(totalEntries, partIndex, partCount, begin, end);
+    const size_t expected = end - begin;
+    Require(ParsePartitionNumber(fields.at("part"), "part", path.string()) == partIndex, "Partition index mismatch in " + path.string());
+    Require(ParsePartitionNumber(fields.at("parts"), "parts", path.string()) == partCount, "Partition count mismatch in " + path.string());
+    Require(ParsePartitionNumber(fields.at("total"), "total", path.string()) == totalEntries, "Partition total mismatch in " + path.string());
+    const size_t entries = ParsePartitionNumber(fields.at("entries"), "entries", path.string());
+    const size_t stages = ParsePartitionNumber(fields.at("stages"), "stages", path.string());
+    Require(entries == expected, "Partition entry count mismatch in " + path.string());
+    Require(stages == expected * 2, "Partition stage count mismatch in " + path.string());
+    sumEntries += entries;
+    sumStages += stages;
+  }
+  Require(sumEntries == totalEntries, "Recorded permutation partitions do not cover every entry exactly once");
+  Require(sumStages == totalEntries * 2, "Recorded permutation partition stage sum mismatch");
+  std::cout << "Recorded permutation partition PASS: parts=" << partCount << " entries=" << sumEntries
+            << " stages=" << sumStages << " totalEntries=" << totalEntries << '\n';
 }
 
 void CheckCache(const ShaderRequest& request, const ShaderArtifact& cold) {
@@ -704,17 +921,47 @@ void CheckBindings(const std::string& name, const ShaderArtifact& artifact) {
 }
 }
 
+unsigned ParseCliPart(const char* text, const char* what) {
+  const std::string value = text ? text : "";
+  size_t used = 0;
+  unsigned long parsed = 0;
+  try {
+    parsed = std::stoul(value, &used);
+  } catch (const std::exception&) {
+    Require(false, std::string("Invalid ") + what + ": " + value);
+  }
+  Require(used == value.size() && parsed >= 1 && parsed <= 64,
+          std::string("Invalid ") + what + " (expected 1..64): " + value);
+  return static_cast<unsigned>(parsed);
+}
+
 int main(int argc, char** argv) {
   if (argc < 3 || argc > 6) {
     std::cerr << "Usage: DawnShaderProbe <shader-directory> <cache-root> [flow [auto|wgsl|spirv] [shader-file]]\n"
-      << "       DawnShaderProbe <shader-directory> <cache-root> <test|cold|warm|gpu|permutations|corpus|flow-test|compute-v1>\n";
+      << "       DawnShaderProbe <shader-directory> <cache-root> <test|cold|warm|gpu|flow-test|compute-v1>\n"
+      << "       DawnShaderProbe <shader-directory> <cache-root> <permutations|corpus> [part count]\n"
+      << "       DawnShaderProbe <shader-directory> <partition-root> <permutations-sum|corpus-sum> <count>\n";
     return 1;
   }
   int exitCode = 0;
   try {
     const std::string mode = argc >= 4 ? argv[3] : "flow";
-    Require(mode == "test" || mode == "cold" || mode == "warm" || mode == "gpu" || mode == "permutations" || mode == "corpus" || mode == "flow-test" || mode == "compute-v1" || mode == "flow", "Invalid test mode");
-    Require(mode == "flow" || argc <= 4, "Only flow mode accepts a flow and optional shader file");
+    Require(mode == "test" || mode == "cold" || mode == "warm" || mode == "gpu" ||
+            mode == "permutations" || mode == "corpus" || mode == "permutations-sum" || mode == "corpus-sum" ||
+            mode == "flow-test" || mode == "compute-v1" || mode == "flow", "Invalid test mode");
+    unsigned partIndex = 1;
+    unsigned partCount = 1;
+    if (mode == "permutations" || mode == "corpus") {
+      Require(argc <= 6, "Permutation partition mode accepts optional <part> <count> arguments only");
+      if (argc >= 5) partIndex = ParseCliPart(argv[4], "part index");
+      if (argc >= 6) partCount = ParseCliPart(argv[5], "part count");
+      Require(partIndex <= partCount, "Partition part index exceeds part count");
+    } else if (mode == "permutations-sum" || mode == "corpus-sum") {
+      Require(argc == 5, "Partition sum mode requires only <part-count>");
+      partCount = ParseCliPart(argv[4], "part count");
+    } else {
+      Require(mode == "flow" || argc <= 4, "Only flow mode accepts a flow and optional shader file");
+    }
     auto cacheRoot = std::filesystem::path(argv[2]);
     if (mode == "test" || mode == "gpu") cacheRoot /= std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     t850::ResourceLocator::Instance().SetBasePath(argv[1]);
@@ -732,11 +979,19 @@ int main(int argc, char** argv) {
       return CheckComputeV1Shaders() ? 0 : 1;
     }
     if (mode == "permutations") {
-      CheckVertexPermutations();
+      CheckVertexPermutations(cacheRoot, partIndex, partCount);
+      return 0;
+    }
+    if (mode == "permutations-sum") {
+      CheckVertexPermutationsSum(cacheRoot, partCount);
       return 0;
     }
     if (mode == "corpus") {
-      CheckRecordedPermutations();
+      CheckRecordedPermutations(cacheRoot, partIndex, partCount);
+      return 0;
+    }
+    if (mode == "corpus-sum") {
+      CheckRecordedPermutationsSum(cacheRoot, partCount);
       return 0;
     }
     Require(t850::ShaderDiskCache::ContentHash("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "Cache digest known-answer failure");

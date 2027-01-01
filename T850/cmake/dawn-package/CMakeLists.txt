@@ -74,12 +74,38 @@ add_test(NAME DawnShaderDefaultFlow COMMAND DawnShaderProbe "${shader_directory}
 set_tests_properties(DawnShaderDefaultFlow PROPERTIES TIMEOUT 120)
 add_test(NAME DawnShaderCache COMMAND DawnShaderProbe "${shader_directory}"
   "${CMAKE_CURRENT_BINARY_DIR}/ctest-cache" test)
-add_test(NAME WgslVertexPermutations COMMAND DawnShaderProbe "${shader_directory}"
-  "${CMAKE_CURRENT_BINARY_DIR}/ctest-cache" permutations)
-set_tests_properties(WgslVertexPermutations PROPERTIES TIMEOUT 600)
-add_test(NAME WgslRecordedPermutations COMMAND DawnShaderProbe "${shader_directory}"
-  "${CMAKE_CURRENT_BINARY_DIR}/ctest-cache" corpus)
-set_tests_properties(WgslRecordedPermutations PROPERTIES TIMEOUT 600)
+set(T850_DAWN_PROBE_PARTS 4 CACHE STRING "Number of parallel parts for the shader permutation probe tests")
+if(NOT T850_DAWN_PROBE_PARTS MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "T850_DAWN_PROBE_PARTS must be a positive integer, got '${T850_DAWN_PROBE_PARTS}'.")
+endif()
+if(T850_DAWN_PROBE_PARTS GREATER 64)
+  message(FATAL_ERROR "T850_DAWN_PROBE_PARTS must be at most 64, got ${T850_DAWN_PROBE_PARTS}.")
+endif()
+set(vertex_part_tests "")
+set(corpus_part_tests "")
+foreach(part RANGE 1 ${T850_DAWN_PROBE_PARTS})
+  add_test(NAME WgslVertexPermutationsPart${part} COMMAND DawnShaderProbe "${shader_directory}"
+    "${CMAKE_CURRENT_BINARY_DIR}/ctest-vertex-$<CONFIG>/part${part}" permutations ${part} ${T850_DAWN_PROBE_PARTS})
+  set_tests_properties(WgslVertexPermutationsPart${part} PROPERTIES TIMEOUT 900)
+  list(APPEND vertex_part_tests WgslVertexPermutationsPart${part})
+  add_test(NAME WgslRecordedPermutationsPart${part} COMMAND DawnShaderProbe "${shader_directory}"
+    "${CMAKE_CURRENT_BINARY_DIR}/ctest-corpus-$<CONFIG>/part${part}" corpus ${part} ${T850_DAWN_PROBE_PARTS})
+  set_tests_properties(WgslRecordedPermutationsPart${part} PROPERTIES TIMEOUT 900)
+  list(APPEND corpus_part_tests WgslRecordedPermutationsPart${part})
+endforeach()
+# 900 s is more than twice the slowest expected part on the 4-core GitHub runners:
+# ARM64 Debug WgslRecordedPermutations ~970 s before split/dedup, ~160-200 s per part
+# after (~300 s worst with observed variance); x64 Debug ~524 s before, ~75-100 s per
+# part; Release is lower in both jobs. The parts write per-part result files; each Sum
+# test checks every part ran and the counts add up.
+add_test(NAME WgslVertexPermutationsSum COMMAND DawnShaderProbe "${shader_directory}"
+  "${CMAKE_CURRENT_BINARY_DIR}/ctest-vertex-$<CONFIG>" permutations-sum ${T850_DAWN_PROBE_PARTS})
+set_tests_properties(WgslVertexPermutationsSum PROPERTIES TIMEOUT 120)
+set_property(TEST WgslVertexPermutationsSum PROPERTY DEPENDS ${vertex_part_tests})
+add_test(NAME WgslRecordedPermutationsSum COMMAND DawnShaderProbe "${shader_directory}"
+  "${CMAKE_CURRENT_BINARY_DIR}/ctest-corpus-$<CONFIG>" corpus-sum ${T850_DAWN_PROBE_PARTS})
+set_tests_properties(WgslRecordedPermutationsSum PROPERTIES TIMEOUT 120)
+set_property(TEST WgslRecordedPermutationsSum PROPERTY DEPENDS ${corpus_part_tests})
 option(T850_SHADER_GPU_TESTS "Run hardware HLSL/WGSL differential tests" OFF)
 if(T850_SHADER_GPU_TESTS)
   add_test(NAME DawnSurfaceLifecycle COMMAND DawnSurfaceProbe)

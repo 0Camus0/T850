@@ -144,8 +144,9 @@ hand-written twin is another copy that can drift, exactly like the duplicated cb
 **The twins were brought back to parity (2026-11-05).** `VS_Mesh.wgsl` gained `TimeParams` and the
 `FLUID_SURFACE` displacement, and `FS_Mesh.wgsl` gained `CameraVP`, the `Water*` material block and
 the whole water composite (ripples, refraction, absorption, caustics, SSR, foam). The Dawn shader
-probe now reports 10/10, including `WgslVertexPermutations` and `WgslRecordedPermutations` over every
-recorded permutation, and scenes 3 and 6 render **pixel-identical** back buffers with
+probe now reports 18/18 with the four-part parallel `WgslVertexPermutationsPart*` /
+`WgslRecordedPermutationsPart*` tests and their `*Sum` coverage checks over every recorded
+permutation, and scenes 3 and 6 render **pixel-identical** back buffers with
 `--shaderFlow auto` and `--shaderFlow wgsl`. Strict `wgsl` still cannot run scene 7 because the new
 fluid compute kernels are HLSL-only (no `.wgsl` twins), which fails loudly instead of rendering
 waterless.

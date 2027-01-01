@@ -1036,6 +1036,17 @@
         "USE_TEXCOORD0"
       ]
     },
+    "0x0000000002300008": {
+      "key": "0x0000000002300008",
+      "bits": "0x0000000002300008",
+      "pass": 35,
+      "vertexShader": "VS_Quad.hlsl",
+      "fragmentShader": "FS_Quad.hlsl",
+      "defines": [
+        "PARTICLE_COMPOSITE",
+        "USE_TEXCOORD0"
+      ]
+    },
     "0x0000000008000001": {
       "key": "0x0000000008000001",
       "bits": "0x0000000008000001",
@@ -2187,14 +2198,13 @@
         "USE_TEXCOORD1"
       ]
     },
-    "0x000000004200000F": {
-      "key": "0x000000004200000F",
-      "bits": "0x000000004200000F",
-      "pass": 32,
+    "0x000000004000000F": {
+      "key": "0x000000004000000F",
+      "bits": "0x000000004000000F",
+      "pass": 0,
       "vertexShader": "VS_Mesh.hlsl",
       "fragmentShader": "FS_WireMesh.hlsl",
       "defines": [
-        "LENS_FLARE_SUN",
         "USE_BINORMALS",
         "USE_NORMALS",
         "USE_SKINNING_TEXTURE",
@@ -4701,21 +4711,6 @@
         "FLUID_SURFACE"
       ]
     },
-    "0x000008000800000F": {
-      "key": "0x000008000800000F",
-      "bits": "0x000008000800000F",
-      "pass": 0,
-      "vertexShader": "VS_Mesh.hlsl",
-      "fragmentShader": "FS_Mesh.hlsl",
-      "defines": [
-        "GLTF_TANGENT_SPACE",
-        "USE_BINORMALS",
-        "USE_NORMALS",
-        "USE_TANGENTS",
-        "USE_TEXCOORD0",
-        "FLUID_SURFACE"
-      ]
-    },
     "0x000008000820000F": {
       "key": "0x000008000820000F",
       "bits": "0x000008000820000F",
@@ -4745,6 +4740,18 @@
         "USE_BINORMALS",
         "USE_NORMALS",
         "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000000009": {
+      "key": "0x0000100000000009",
+      "bits": "0x0000100000000009",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
         "USE_TEXCOORD0"
       ]
     },
@@ -8922,22 +8929,6 @@
         "USE_TANGENTS",
         "USE_TEXCOORD0",
         "USE_TEXCOORD1"
-      ]
-    },
-    "0x000018000800000F": {
-      "key": "0x000018000800000F",
-      "bits": "0x000018000800000F",
-      "pass": 0,
-      "vertexShader": "VS_Mesh.hlsl",
-      "fragmentShader": "FS_Mesh.hlsl",
-      "defines": [
-        "FLUID_SURFACE",
-        "GLTF_TANGENT_SPACE",
-        "NO_ALPHA_TEST",
-        "USE_BINORMALS",
-        "USE_NORMALS",
-        "USE_TANGENTS",
-        "USE_TEXCOORD0"
       ]
     },
     "0x000018000810000F": {

@@ -203,11 +203,21 @@ From the source root, after setup:
 
 ```powershell
 cmake --build .\build\dawn-package --config Debug --target DawnShaderProbe ShaderPreprocessorProbe --parallel 4
-ctest --test-dir .\build\dawn-package -C Debug --output-on-failure
+ctest --test-dir .\build\dawn-package -C Debug --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
 cmake --build .\build\dawn-package --config Release --target DawnShaderProbe ShaderPreprocessorProbe --parallel 4
-ctest --test-dir .\build\dawn-package -C Release --output-on-failure
+ctest --test-dir .\build\dawn-package -C Release --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
 .\build\dawn-package\Release\DawnShaderProbe.exe .\Assets\Shaders .\build\dawn-package\hardware-cache gpu
 ```
+
+The two permutation tests run as four parallel parts each (`WgslVertexPermutationsPart1..4`
+and `WgslRecordedPermutationsPart1..4`, configurable with `-DT850_DAWN_PROBE_PARTS=N`), each
+with its own `ctest-*-<Config>/partN` cache directory. Each part prints its entry/stage count
+and writes a result file; `WgslVertexPermutationsSum` and `WgslRecordedPermutationsSum` wait for
+all parts and verify the counts cover every entry exactly once. The recorded-permutation parts
+translate each distinct preprocessed stage source once while still preprocessing and
+contract-checking every entry; the vertex parts translate each task directly. Part tests have a
+900 s timeout (more than twice the slowest expected part on the
+4-core x64/ARM64 GitHub runners); the sum checks have 120 s.
 
 Without a test-mode argument, the probe now uses the same WGSL-first/fallback
 policy as `LoadShaderFiles`. Explicit flow selection is available without rebuilding:
@@ -242,14 +252,15 @@ loading; see [runtime selection](runtime-configuration.md#webgpu-shader-flow).
 T8ditor WebGPU support is still pending. Selecting a strict flow does not bypass
 shader compatibility failures.
 
-By default CTest runs nine CPU-only checks, including all 17 HLSL/WGSL stage
-counterparts, cache corruption/invalidation, fresh-process warm loads, 1,027 vertex
-feature combinations, 257 recorded/additional graphics permutations, default-flow
-loading and isolated fallback/override tests. Native
-HLSL and WGSL resource/constant/output contracts are compared without rendering.
-CI builds/runs these tests for x64 Debug/Release; remote CI was not executed locally.
-The reset fixture touches only its generated test cache. `test` and `gpu` use
-isolated cache subfolders; do not pass a production cache as the probe's cache root.
+By default CTest runs 18 CPU-only checks (with the two permutation tests split into four
+parts plus a sum check each), including all 17 HLSL/WGSL stage counterparts, cache
+corruption/invalidation, fresh-process warm loads, 1,027 vertex feature combinations,
+527 recorded/additional graphics permutations (1,054 stages), default-flow loading and
+isolated fallback/override tests. Native HLSL and WGSL resource/constant/output contracts
+are compared without rendering. CI builds/runs these tests for x64 and ARM64 Debug/Release
+with `ctest --parallel`; remote CI was not executed locally. The reset fixture touches only
+its generated test cache. `test` and `gpu` use isolated cache subfolders; do not pass a
+production cache as the probe's cache root.
 
 Enable the hardware-only CTests locally (shader numerics and surface lifecycle):
 

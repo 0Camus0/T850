@@ -653,6 +653,52 @@ def check_windows_macros(lines, check):
                     f"({WINDOWS_MACRO_HEADER[name]}); rename the identifier")
 
 
+SHADER_PERMUTATIONS = "T850/Assets/Shaders/shader_permutations.json"
+SHADER_PERMUTATIONS_GROWTH_LIMIT = 0.20
+
+
+def shader_permutation_entries(text):
+    """Total graphics + compute entries in shader_permutations.json, or None."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    total = 0
+    found = False
+    for section in ("permutations", "compute_permutations"):
+        value = data.get(section)
+        if isinstance(value, dict):
+            total += len(value)
+            found = True
+        elif value is not None:
+            return None
+    return total if found else None
+
+
+def check_shader_permutation_growth(repo, merge_base, changed, check):
+    """WARN when the recorded permutation list grows by more than 20% in one change."""
+    if SHADER_PERMUTATIONS not in changed:
+        return
+    path = repo / SHADER_PERMUTATIONS
+    try:
+        current_text = path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return
+    current = shader_permutation_entries(current_text)
+    base_text = git(repo, "show", f"{merge_base}:{SHADER_PERMUTATIONS}", check=False)
+    base = shader_permutation_entries(base_text) if base_text else None
+    if current is None or base is None or base == 0:
+        return
+    growth = (current - base) / base
+    if growth > SHADER_PERMUTATIONS_GROWTH_LIMIT:
+        check.warnings.append(
+            f"{SHADER_PERMUTATIONS}: entries (graphics+compute) grew {base} -> {current} "
+            f"(+{growth * 100:.1f}%), more than {SHADER_PERMUTATIONS_GROWTH_LIMIT * 100:.0f}% in one change; "
+            "check for duplicate or dead permutations (the shader probe and shader compile time grow with the corpus)")
+
+
 def check_skills(repo, check):
     """Every .github/skills/*/SKILL.md: valid header, listed in AGENTS.md and
     in the t850-engine router, relative links resolve, and the .opencode /
@@ -853,6 +899,9 @@ def main():
 
     c = Check("windows-macros"); checks.append(c)
     check_windows_macros(lines, c)
+
+    c = Check("shader-permutations"); checks.append(c)
+    check_shader_permutation_growth(repo, merge_base, changed, c)
 
     for name, pattern, script in (("gl-twins", TWIN_INPUTS, "check_gl_twins.py"),
                                   ("fluid-constants", FLUID_INPUTS, "check_fluid_constants.py")):

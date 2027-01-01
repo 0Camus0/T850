@@ -201,7 +201,10 @@ jobs:
           $buildRoot = "T850/build/dawn-package$suffix"
           cmake --build $buildRoot --config ${{ matrix.configuration }} --target DawnPackageProbe DawnMSBuildProbe DawnShaderProbe ShaderPreprocessorProbe DawnSurfaceProbe --parallel 4
           if ($LASTEXITCODE -ne 0) { throw 'Dawn package probe build failed.' }
-          ctest --test-dir $buildRoot -C ${{ matrix.configuration }} --output-on-failure
+          # The shader permutation tests are split into parts; run tests in parallel on
+          # the runner's cores so WgslVertexPermutations*/WgslRecordedPermutations* overlap.
+          $cores = [Environment]::ProcessorCount
+          ctest --test-dir $buildRoot -C ${{ matrix.configuration }} --output-on-failure --parallel $cores
           if ($LASTEXITCODE -ne 0) { throw 'In-process shader translation/cache tests failed.' }
 
       - name: Build

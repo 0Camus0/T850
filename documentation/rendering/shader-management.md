@@ -240,7 +240,7 @@ several independent checks instead of requiring visual inspection of each varian
 | Source/cache | All 17 WGSL stages, native HLSL compilation, corruption recovery, invalidation and fresh-process warm hits |
 | Flow selection | WGSL-first default, strict overrides, missing/invalid sources, entry-stage mismatch, fallback diagnostics, recovery to WGSL, invalid requests and cache separation |
 | Vertex feature combinations | 1,024 mesh variants: seven attribute flags, four skinning modes, shadow/non-shadow; plus three wireframe skinning variants. Compare translated-HLSL bindings and typed locations, and native uniform layouts |
-| Recorded corpus | All 254 recorded entries plus cascade-debug, quad depth-prepass, simple-color and 12 no-environment fixtures: 538 stages through both strict HLSL/SPIR-V/Tint and direct WGSL. Check native active bindings/dimensions/types, uniform sizes/offsets, fragment targets/depth, and vertex/fragment location compatibility in each path; no-environment variants must omit slots 6 and 10-15 |
+| Recorded corpus | All 512 recorded graphics entries plus cascade-debug, quad depth-prepass, simple-color and 12 no-environment fixtures (527 entries, 1,054 stages) through both strict HLSL/SPIR-V/Tint and direct WGSL, split into four parallel CTest parts with separate caches and a sum check. Each distinct preprocessed stage source is translated once per part; every entry still preprocesses its own defines and validates its native contract, bindings, targets/depth, and vertex/fragment locations. No-environment variants must omit slots 6 and 10-15 |
 | Matrix execution | 448 exact native-HLSL/D3D11 versus translated-WGSL/Dawn cases: non-symmetric matrices, multiplication directions, arrays and dynamic indexed matrix/vector/scalar loads |
 | Blur execution | 60 fixtures across sizes, patterns and directions; native HLSL/D3D11, direct WGSL/Dawn/D3D12 and CPU reference. Includes borders, one-pixel sizes, non-workgroup-multiple dimensions and padded sentinel pixels |
 | Function execution | 6,144 input/mode cases per mesh/fullscreen family call the production functions through test-only compute entry points: GGX distribution/visibility, Fresnel/IBL, attenuation, sheen, octahedral normals and color conversion |
@@ -1105,8 +1105,8 @@ render-state pipeline combination or final GPU machine code.
 Compute entries require the canonical bare filename identity, `kind=compute`, a
 sorted unique define list, and the exact `<filename>:<entry>:<permutation>` key.
 The registry rejects an unrecognized kernel or entry-point mismatch before asking
-a backend to compile it. The current checked-in manifest contains 291 records:
-281 graphics permutations and ten compute permutations. It completes with
+a backend to compile it. The current checked-in manifest contains 552 records:
+512 graphics permutations and 40 compute permutations. It completes with
 `DayScene.exe --compileShaders --api webgpu --shaderFlow spirv`.
 
 The **Compile Shaders** button in both Windows launchers runs all four native APIs

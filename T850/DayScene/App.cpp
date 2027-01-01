@@ -167,7 +167,38 @@ int DaySceneMain(int arg, char** args) try {
   #endif
       }
     if (std::string_view(args[i]) == "--game-selftest") {
+#if defined(OS_IOS)
+      // Write the self-test results to the same persistent log the normal iOS run
+      // uses so the Simulator smoke test can verify them from the app's own log
+      // (stdout is a FIFO whose last block can be lost by simctl). File backend
+      // only, so the stdout PASS/FAIL lines stay exactly as before.
+      {
+        std::string logFile = "logs/T850.log";
+        for (int j = 1; j < arg; ++j) {
+          if (std::string_view(args[j]) == "--logFile" && j + 1 < arg) {
+            logFile = args[j + 1];
+          }
+        }
+        const std::string resolvedLog =
+            t850::ResourceLocator::Instance().ResolveCachePath(logFile).string();
+        std::error_code logError;
+        const auto logParent = std::filesystem::path(resolvedLog).parent_path();
+        if (!logParent.empty()) std::filesystem::create_directories(logParent, logError);
+        t850::Log::Init(t850::Log::LVL_INFO, t850::Log::T8_LOG_BACKEND_FILE, resolvedLog.c_str());
+        t850::Log::SetSessionTag("metal");
+        std::string joinedArgs;
+        for (int j = 0; j < arg; ++j) {
+          if (j) joinedArgs += ' ';
+          joinedArgs += args[j];
+        }
+        T8_LOG_INFO("[App] iOS launch arguments (%d): %s", arg, joinedArgs.c_str());
+        T8_LOG_INFO("[App] iOS log file '%s'", resolvedLog.c_str());
+      }
+#endif
       const int failures = t850::game::RunGameSelfTests();
+#if defined(OS_IOS)
+      t850::Log::Shutdown();
+#endif
       return failures == 0 ? 0 : 1;
     }
     if (std::string_view(args[i]) == "--q3-collision-selftest") {

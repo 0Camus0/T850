@@ -2,6 +2,8 @@
 
 #include <game/GameSelfTest.h>
 
+#include <utils/Log.h>
+
 #include <debug/Profiler.h>
 #include <debug/GpuTimestampProfiler.h>
 #include <debug/RuntimeTelemetry.h>
@@ -4887,18 +4889,24 @@ constexpr TestCase kTests[] = {
 
 int RunGameSelfTests() {
   int failures = 0;
+  int passed = 0;
   for (const TestCase& test : kTests) {
     try {
       test.function();
       std::cout << "PASS " << test.id << '\n';
+      T8_LOG_INFO("[GameSelfTest] PASS %s", test.id);
+      ++passed;
     } catch (const std::exception& exception) {
       ++failures;
       std::cout << "FAIL " << test.id << ": " << exception.what() << '\n';
+      T8_LOG_INFO("[GameSelfTest] FAIL %s: %s", test.id, exception.what());
     } catch (...) {
       ++failures;
       std::cout << "FAIL " << test.id << ": unknown exception\n";
+      T8_LOG_INFO("[GameSelfTest] FAIL %s: unknown exception", test.id);
     }
   }
+  T8_LOG_INFO("[GameSelfTest] Summary: %d PASS, %d FAIL", passed, failures);
   return failures;
 }
 

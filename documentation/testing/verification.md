@@ -159,8 +159,9 @@ bash T850/scripts/ios/TestIOSScripts.sh
 the target limits from `RuntimeProfile.cpp` and the shader files under `T850/Assets/Shaders`.
 The two script tests run `bash -n` over the macOS/iOS scripts: `TestMacScripts.sh` exercises
 `T850.sh` against a fake read-only package, and `TestIOSScripts.sh` checks the relative `--app`
-path, the bounded `simctl` calls and fake-`xcrun` device-selection cases (no build or Simulator
-run needed).
+path, the bounded `simctl` calls, fake-`xcrun` device-selection cases and fake cases for the
+own-log, dump-file, crash-report wait, FIFO error-17 retry and failure-output rules (no build or
+Simulator run needed).
 
 The suite currently has 78 checks. In addition to gameplay, scene, terrain, physics,
 navigation, material, and lifecycle contracts, `T-COMPUTE-GRAPH-01` loads every maintained

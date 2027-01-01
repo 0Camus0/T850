@@ -21,7 +21,7 @@ against either branch, and `v*` tags.
 | `android` | `windows-latest` | `arm64-v8a` and `x86_64` Release APKs |
 | `steamdeck` | `ubuntu-latest` | Steam Runtime build, launcher script test, `T850-SteamDeck-Release.tar.gz` |
 | `macos` | `xcode-27` | macOS arm64 Release build of DayScene + T8ditor, 78-PASS self-test, shader audits, package + read-only/clean-env verification |
-| `ios` | `xcode-27` | iOS Simulator + device Release builds, `plutil`/`vtool`/codesign checks, zips, bounded Simulator smoke test |
+| `ios` | `xcode-27` | iOS Simulator + device Release builds, `plutil`/`vtool`/codesign checks, zips (also uploaded when the smoke test fails), bounded Simulator smoke test on the app's own log and dump files, failure-log artifact |
 | `release` | `windows-latest` | Tag-only (`v*`): assemble release assets, validate packages, publish GitHub Release |
 
 `macos` and `ios` each declare `permissions: contents: read` and use no
@@ -81,6 +81,9 @@ and [iOS script options](../platform/ios.md#script-options-and-environment-varia
 | `T850_XCODE_VERSION` | Set to `27.3` by `ci_env.sh` (the CI-pinned version); the Xcode selection code uses the literal `27.3`, so setting this variable does not select another Xcode. |
 | `T850_XCODE_APP_DIR` | Test-only override for the `/Applications` Xcode search root used by `t850_select_xcode` (default `/Applications`). |
 | `T850_IOS_SIM_CRASH_HELPER` | Simulator crash-helper dylib path for `SmokeTestIOS.sh` (same as `--crash-helper`); when unset and `--no-crash-helper` is not passed, the script auto-detects `build/metal-port/crashstack-iossim.dylib`. `--no-crash-helper` disables only that auto-detection, not an explicit path. |
+| `T850_IOS_SIM_CRASH_WAIT` | Seconds `SmokeTestIOS.sh` waits for a new `DayScene-*.ips` crash report after each launch (default `20`; whole seconds, tests override it). |
+| `T850_IOS_SIM_CRASH_DIR` | Crash-report directory searched by `SmokeTestIOS.sh` (default `~/Library/Logs/DiagnosticReports`; test hook). |
+| `T850_IOS_SMOKE_ARTIFACTS` | Failure artifact directory for `SmokeTestIOS.sh` (default `T850/artifacts/ios-smoke-failure`); the `ios` job uploads it as `T850-iOS-Smoke-Failure-Logs` when the smoke step fails. |
 | `T850_MAC_TOOLCHAIN_PREFIX`, `T850_MAC_TOOLCHAIN_BIN`, `T850_MAC_TOOLCHAIN_DOWNLOAD` | `SetupMacToolchain.sh` install root, symlink directory and download cache (local toolchain setup, not used in CI). |
 
 CI's `xcode-27` runner path is described below; local runs use the same
@@ -279,24 +282,46 @@ the clean runner, which has no `build/metal-port` tree; override with
 variant directly with
 `xcrun --sdk iphonesimulator clang -dynamiclib -isysroot "$(xcrun --sdk iphonesimulator --show-sdk-path)" -mios-simulator-version-min=17.0 -o build/metal-port/crashstack-iossim.dylib scripts/macos/crashstack.c`.
 
-1. `--game-selftest --unattended` must print exactly 78 `PASS` lines and 0
-   `FAIL` lines.
+The decision is based on the app's own file log in its container
+(`Library/Application Support/T850/DayScene/logs/T850.log`, flushed after every
+line) and the dump files, not on the `simctl launch` exit code or console text:
+the Simulator console FIFO can lose its last block and `simctl launch` returns
+0 even when the app dies. The script checks that the own-log lines are from
+this launch, logs one `Console text was cut ...` line when only the console was
+truncated, and waits up to 20 s (`T850_IOS_SIM_CRASH_WAIT`) after each launch
+for a new `DayScene-*.ips` crash report in `~/Library/Logs/DiagnosticReports`
+(`T850_IOS_SIM_CRASH_DIR`). A new report, an own log that ends earlier, or
+missing/incomplete dump files fail the step and print the crash report's
+exception and crashed thread plus the last 40 lines of the own log; the own
+log, console logs and new crash reports are copied to
+`T850/artifacts/ios-smoke-failure` and uploaded as
+`T850-iOS-Smoke-Failure-Logs` when the smoke step fails. A launch whose
+`simctl` output is the FIFO error 17 (`Unable to establish FIFO ... Error 17,
+File exists`) is repeated once; there is no other retry.
+
+1. `--game-selftest --unattended` must have 78 `[GameSelfTest] PASS` lines, 0
+   `FAIL` lines and `Summary: 78 PASS, 0 FAIL` in the app's own log.
 2. Scene 4 with tracked assets (`--api metal --unattended --scene 4
    --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`)
-   must load `Scenes/HeightmapExample.t8scene`, complete `RT dump complete`, and
-   log no unexpected `[ERROR]` lines. A clean checkout has only tracked assets,
-   so scene 4 falls back to checker textures for the cloud-only sky/LUT DDS
-   files; those `Texture '...' not found, loading checker` lines are counted
-   and allowed (4 observed locally), any other `[ERROR]` fails.
+   must show the scene load and `RT dump complete` in the own log, have all 18
+   dump files (16 PPMs, `RT_Dump_GBuffer_Emissive.rgba`, `snapshot.json` for
+   frame 5 scene 4) present and complete in the container, and log no
+   unexpected `[ERROR]` lines. A clean checkout has only tracked assets, so
+   scene 4 falls back to checker textures for the cloud-only sky/LUT DDS files;
+   those `Texture '...' not found, loading checker` lines are counted and
+   allowed (4 observed locally), any other `[ERROR]` fails.
 
-If the Simulator has no usable Metal device, the scene 4 launch logs one of
+If the Simulator has no usable Metal device, the scene 4 launch's own log has
 `MTLCreateSystemDefaultDevice returned nil`, `No Metal device available` or
 `Metal device initialization failed`; the script prints the matching line(s),
 logs `[SKIP] iOS Simulator Metal smoke skipped: no usable Metal device ...`,
 adds an explicit **SKIPPED** bullet to `$GITHUB_STEP_SUMMARY`, and exits 0 so
 only that Metal step is skipped while the job stays green. A skip is never
 printed or summarised as PASS; the self-test still has to pass, and any other
-failure fails the job.
+failure fails the job. The `ios` job uploads both iOS packages also when the
+smoke step fails (`if: success() || failure()`, only when the build step
+succeeded) so binaries from a failed run are still available, while the job
+stays red.
 
 ## Release assembly and validation
 

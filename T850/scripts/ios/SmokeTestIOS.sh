@@ -6,14 +6,21 @@
 #   2. run --game-selftest (asset/GPU independent) and require exactly 78 PASS / 0 FAIL
 #   3. render the tracked-assets scene 4 (HeightmapExample) with --dump-frame 5
 #      and require the frame dump to complete with no [ERROR] lines.
+# The app's own file log in its container (Library/Application Support/T850/DayScene/
+# logs/T850.log, flushed after every line) and the dump files are the truth for PASS/FAIL;
+# the console text and the exit code of `simctl launch` are not trusted because the
+# Simulator console FIFO can lose its last block and `simctl launch` returns 0 even when
+# the app dies. A new DayScene crash report in ~/Library/Logs/DiagnosticReports within
+# 20 s, an own log that ends earlier, or missing/incomplete dump files fail the step.
+# If `simctl launch` itself fails before the app starts with the FIFO error 17
+# ("Unable to establish FIFO ... Error 17, File exists"), the launch is repeated once.
 # If the Simulator reports no usable Metal device (MTLCreateSystemDefaultDevice
 # returned nil / Metal device initialization failed), ONLY the Metal scene step
 # is skipped with a clear [SKIP] line (and GitHub step summary) and exit 0; a
 # skip is never reported as a pass. Always terminates, uninstalls and shuts
 # down a simulator it booted. Every simctl call has a time limit and logs its
 # duration, because a CI machine can need many minutes for a first boot. The
-# self-test launch is repeated once only if the app printed no test line at all.
-# The Simulator crash helper (build/metal-port/crashstack-iossim.dylib) is built
+# Simulator crash helper (build/metal-port/crashstack-iossim.dylib) is built
 # by scripts/macos/BuildCrashStack.sh from scripts/macos/crashstack.c and is
 # auto-detected when present.
 #
@@ -27,6 +34,12 @@
 # not booted but another Simulator is, the script stops instead of booting a
 # second one, and when none is booted it boots the chosen device. Only a
 # Simulator this script booted is shut down at the end.
+# Environment:
+#   T850_IOS_SIM_CRASH_HELPER  Simulator crash-helper dylib path (same as --crash-helper)
+#   T850_IOS_SIM_CRASH_WAIT    Seconds to wait for a new DayScene crash report (default 20)
+#   T850_IOS_SIM_CRASH_DIR     Crash report directory (default ~/Library/Logs/DiagnosticReports)
+#   T850_IOS_SMOKE_ARTIFACTS   Failure artifact directory for the own log, console logs and
+#                              new crash reports (default <repo>/T850/artifacts/ios-smoke-failure)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +54,17 @@ SETUP_TIMEOUT=300
 DEVICE_SELECTOR=""
 CRASH_HELPER="${T850_IOS_SIM_CRASH_HELPER:-}"
 NO_CRASH_HELPER=0
+CRASH_WAIT="${T850_IOS_SIM_CRASH_WAIT:-20}"
+CRASH_DIR="${T850_IOS_SIM_CRASH_DIR:-${HOME}/Library/Logs/DiagnosticReports}"
+FAILURE_DIR="${T850_IOS_SMOKE_ARTIFACTS:-${REPO_ROOT}/T850/artifacts/ios-smoke-failure}"
+FAILURE_COLLECTED=0
+SMOKE_FAILED=0
+DATA_DIR=""
+APP_SUPPORT=""
+OWN_LOG=""
+SELFTEST_LOG=""
+SCENE_LOG=""
+FOUND_CRASH_FILE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -73,6 +97,10 @@ Usage: SmokeTestIOS.sh [options]
                         Hard limit for each of: cache preparation, boot, boot wait, install (default 300)
   --crash-helper PATH   Simulator crash-report dylib passed via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES
   --no-crash-helper     Do not auto-detect build/metal-port/crashstack-iossim.dylib
+Environment:
+  T850_IOS_SIM_CRASH_WAIT    Seconds to wait for a new DayScene crash report (default 20)
+  T850_IOS_SIM_CRASH_DIR     Crash report directory (default ~/Library/Logs/DiagnosticReports)
+  T850_IOS_SMOKE_ARTIFACTS   Failure artifact directory (default T850/artifacts/ios-smoke-failure)
 USAGE
       exit 0
       ;;
@@ -84,14 +112,16 @@ done
 for value in "${TIMEOUT}" "${LAUNCH_TIMEOUT}" "${SETUP_TIMEOUT}"; do
   [[ "${value}" =~ ^[1-9][0-9]*$ ]] || t850_die "Invalid time limit '${value}'; expected whole seconds."
 done
+[[ "${CRASH_WAIT}" =~ ^[0-9]+$ ]] || t850_die "Invalid T850_IOS_SIM_CRASH_WAIT '${CRASH_WAIT}'; expected whole seconds."
 
-t850_require_tools xcrun plutil
+t850_require_tools xcrun plutil python3
 
 # Pin Xcode 27.3 (matches the verified iOS 27.3 Simulator runtime).
 t850_select_xcode
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/t850-ios-smoke.XXXXXX")"
-trap 'rm -rf "${TMP_DIR}"' EXIT
+FOUND_CRASH_FILE="${TMP_DIR}/found-crash-reports.txt"
+: > "${FOUND_CRASH_FILE}"
 
 # Automatically pick up the local simulator crash helper when present; the CI
 # runner has no build/metal-port tree, so this is a no-op there.
@@ -114,6 +144,199 @@ simctl_step() {
   t850_run_bounded "${limit}" "${log}" xcrun simctl "$@" || rc=$?
   t850_log "Simulator ${name}: exit=${rc}, $((SECONDS - start)) s (limit ${limit} s)"
   [[ "${rc}" -eq 0 ]] || cat "${log}" >&2 || true
+  return "${rc}"
+}
+
+# ── Own-log, crash-report and failure helpers ────────────────────────────
+# The app's own file log is the truth for PASS/FAIL; simctl console output can be
+# cut at a stdio block boundary and its exit code is 0 even when the app dies.
+prepare_own_log_before() {
+  local copy="$1"
+  if [[ -n "${OWN_LOG}" && -f "${OWN_LOG}" ]]; then
+    cp "${OWN_LOG}" "${copy}"
+  else
+    rm -f "${copy}"
+  fi
+}
+
+# Copies only the lines written by this launch into $2. A fresh/overwritten log
+# (or one that does not start with the saved prefix) is used whole; an appended
+# log is sliced after the saved size.
+extract_new_own_log() {
+  local before="$1" out="$2"
+  : > "${out}"
+  [[ -n "${OWN_LOG}" && -f "${OWN_LOG}" ]] || return 1
+  if [[ -f "${before}" ]]; then
+    local old_size prefix
+    old_size="$(wc -c < "${before}" | tr -d '[:space:]')"
+    if [[ "${old_size}" -gt 0 ]]; then
+      prefix="${TMP_DIR}/own-log-prefix.tmp"
+      head -c "${old_size}" "${OWN_LOG}" > "${prefix}" 2>/dev/null || true
+      if cmp -s "${prefix}" "${before}"; then
+        tail -c "+$((old_size + 1))" "${OWN_LOG}" > "${out}"
+        rm -f "${prefix}"
+        return 0
+      fi
+      rm -f "${prefix}"
+    fi
+  fi
+  cp "${OWN_LOG}" "${out}"
+  return 0
+}
+
+# Waits up to CRASH_WAIT seconds for a DayScene-*.ips report newer than $1.
+# Writes all matching report paths to $2 and returns 0 when at least one exists.
+wait_for_new_crash_report() {
+  local marker="$1" list="$2" waited=0
+  while :; do
+    find "${CRASH_DIR}" -maxdepth 1 -type f -name 'DayScene-*.ips' -newer "${marker}" 2>/dev/null | sort > "${list}"
+    if [[ -s "${list}" ]]; then
+      cat "${list}" >> "${FOUND_CRASH_FILE}"
+      return 0
+    fi
+    if [[ "${waited}" -ge "${CRASH_WAIT}" ]]; then
+      t850_log "No new DayScene crash report appeared within ${CRASH_WAIT} s."
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+print_crash_report() {
+  local report="$1"
+  python3 - "${report}" <<'PY_CRASH'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    text = open(path, errors="replace").read()
+    first, sep, rest = text.partition("\n")
+    try:
+        header = json.loads(first)
+        body = json.loads(rest) if sep and rest.strip() else {}
+    except Exception:
+        header = {}
+        body = json.loads(text)
+    exc = body.get("exception", header.get("exception"))
+    if isinstance(exc, dict):
+        parts = []
+        for key in ("type", "signal", "subtype", "codes"):
+            if exc.get(key) not in (None, ""):
+                parts.append(f"{key}={exc[key]}")
+        print("Exception: " + (" ".join(parts) if parts else json.dumps(exc, sort_keys=True)))
+    elif exc:
+        print("Exception: " + str(exc))
+    else:
+        print("Exception: unknown (no exception field in report)")
+    threads = body.get("threads") or []
+    idx = body.get("faultingThread")
+    if idx is None:
+        idx = body.get("crashedThread")
+    if isinstance(idx, dict):
+        idx = idx.get("index")
+    if idx is None:
+        for i, thread in enumerate(threads):
+            if thread.get("triggered"):
+                idx = i
+                break
+    if not isinstance(idx, int) or idx < 0 or idx >= len(threads):
+        idx = 0 if threads else None
+    if idx is None:
+        print("Crashed thread: unknown (report has no threads)")
+    else:
+        thread = threads[idx]
+        queue = thread.get("queue") or thread.get("name") or "unknown"
+        tid = thread.get("id", "unknown")
+        triggered = " triggered" if thread.get("triggered") else ""
+        print(f"Crashed thread: index {idx} (queue={queue}, id={tid}{triggered})")
+        frames = thread.get("frames") or []
+        if not frames:
+            print("  (no frames)")
+        for frame_index, frame in enumerate(frames[:12]):
+            symbol = frame.get("symbol")
+            if not symbol:
+                symbol = f"imageIndex={frame.get('imageIndex', '?')}+{frame.get('imageOffset', '?')}"
+            print(f"  frame {frame_index}: {symbol}")
+except Exception as exc:
+    print(f"Exception: unavailable (could not parse crash report: {exc})")
+    try:
+        for line in open(path, errors="replace").read().splitlines()[:5]:
+            print("  " + line)
+    except Exception:
+        pass
+PY_CRASH
+}
+
+print_own_log_tail() {
+  if [[ -n "${OWN_LOG}" && -f "${OWN_LOG}" ]]; then
+    t850_log "Last 40 lines of the app's own log (${OWN_LOG}):"
+    tail -n 40 "${OWN_LOG}"
+  else
+    t850_log "The app's own log is missing: ${OWN_LOG:-<container not resolved>}"
+  fi
+}
+
+collect_failure_artifacts() {
+  [[ "${FAILURE_COLLECTED}" == "1" ]] && return 0
+  FAILURE_COLLECTED=1
+  rm -rf "${FAILURE_DIR}"
+  mkdir -p "${FAILURE_DIR}" || return 0
+  [[ -n "${SELFTEST_LOG}" && -f "${SELFTEST_LOG}" ]] && cp "${SELFTEST_LOG}" "${FAILURE_DIR}/game-selftest-console.log" || true
+  [[ -n "${SCENE_LOG}" && -f "${SCENE_LOG}" ]] && cp "${SCENE_LOG}" "${FAILURE_DIR}/scene4-console.log" || true
+  [[ -n "${OWN_LOG}" && -f "${OWN_LOG}" ]] && cp "${OWN_LOG}" "${FAILURE_DIR}/T850.log" || true
+  if [[ -s "${FOUND_CRASH_FILE}" ]]; then
+    while IFS= read -r report; do
+      [[ -n "${report}" && -f "${report}" ]] && cp "${report}" "${FAILURE_DIR}/$(basename -- "${report}")" || true
+    done < "${FOUND_CRASH_FILE}"
+  fi
+  [[ -f "${TMP_DIR}/failure-reason.txt" ]] && cp "${TMP_DIR}/failure-reason.txt" "${FAILURE_DIR}/failure-reason.txt" || true
+  t850_log "Failure logs and crash reports copied to ${FAILURE_DIR}"
+  return 0
+}
+
+fail_smoke() {
+  local message="$1" report="${2:-}"
+  printf '[T850 ci] ERROR: %s\n' "${message}" >&2
+  printf '%s\n' "${message}" > "${TMP_DIR}/failure-reason.txt"
+  if [[ -n "${report}" && -f "${report}" ]]; then
+    t850_log "New DayScene crash report: ${report}"
+    print_crash_report "${report}" >&2 || true
+  else
+    printf '[T850 ci] No new DayScene crash report was found.\n' >&2
+  fi
+  print_own_log_tail >&2
+  SMOKE_FAILED=1
+  exit 1
+}
+
+# Runs one bounded `simctl launch --console` and repeats it once only when simctl
+# itself failed before the app started with the Simulator FIFO error 17.
+launch_simctl() {
+  local step="$1" limit="$2" log="$3"
+  shift 3
+  local attempt=1 rc=0 started
+  while :; do
+    started="${SECONDS}"
+    rc=0
+    t850_run_bounded "${limit}" "${log}" xcrun simctl launch --console --terminate-running-process \
+      "${UDID}" "${BUNDLE_ID}" "$@" || rc=$?
+    if [[ "${attempt}" -eq 1 ]]; then
+      t850_log "Simulator ${step}: exit=${rc}, $((SECONDS - started)) s (limit ${limit} s)"
+    else
+      t850_log "Simulator ${step} (retry): exit=${rc}, $((SECONDS - started)) s (limit ${limit} s)"
+    fi
+    if [[ "${attempt}" -eq 1 ]] && grep -Eq 'Unable to establish FIFO|Error 17, File exists|Error 17.*File exists' "${log}"; then
+      local fifo_line
+      fifo_line="$(grep -E 'Unable to establish FIFO|Error 17' "${log}" | head -n 1)"
+      t850_log "Simulator ${step}: simctl failed before the app started (${fifo_line}); starting once more"
+      cp "${log}" "${log%.log}.attempt1.log" 2>/dev/null || true
+      attempt=2
+      continue
+    fi
+    break
+  done
   return "${rc}"
 }
 
@@ -260,8 +483,11 @@ remove_app() {
 }
 
 cleanup() {
+  if [[ "${SMOKE_FAILED}" == "1" ]]; then
+    collect_failure_artifacts || true
+  fi
   remove_app
-  if [[ "${WAS_BOOTED}" == "0" ]]; then
+  if [[ "${WAS_BOOTED}" == "0" && -n "${UDID:-}" ]]; then
     t850_run_bounded 60 /dev/null xcrun simctl shutdown "${UDID}" || true
   fi
   rm -rf "${TMP_DIR}"
@@ -277,35 +503,17 @@ remove_app
 simctl_step "install" "${SETUP_TIMEOUT}" install "${UDID}" "${APP}" || \
   t850_die "Failed to install ${APP} on Simulator ${UDID}."
 
+CONTAINER_LOG="${TMP_DIR}/app-container.log"
+if t850_run_bounded 30 "${CONTAINER_LOG}" xcrun simctl get_app_container "${UDID}" "${BUNDLE_ID}" data; then
+  DATA_DIR="$(head -n 1 "${CONTAINER_LOG}" | tr -d '\r')"
+fi
+[[ -n "${DATA_DIR}" && -d "${DATA_DIR}" ]] || \
+  t850_die "Could not resolve the app data container for ${BUNDLE_ID} on Simulator ${UDID}."
+APP_SUPPORT="${DATA_DIR}/Library/Application Support/T850/DayScene"
+OWN_LOG="${APP_SUPPORT}/logs/T850.log"
+
 # Run from the output directory (the bundle's parent), as documented.
 cd "${APP_DIR}"
-
-# --- 1. --game-selftest (does not need Metal or cloud assets)
-SELFTEST_LOG="${TMP_DIR}/game-selftest.log"
-for attempt in 1 2; do
-  SELFTEST_RC=0
-  LAUNCH_START="${SECONDS}"
-  t850_run_bounded "${LAUNCH_TIMEOUT}" "${SELFTEST_LOG}" xcrun simctl launch --console --terminate-running-process \
-    "${UDID}" "${BUNDLE_ID}" --game-selftest --unattended || SELFTEST_RC=$?
-  PASS_COUNT="$(grep -c '^PASS ' "${SELFTEST_LOG}" || true)"
-  FAIL_COUNT="$(grep -c '^FAIL ' "${SELFTEST_LOG}" || true)"
-  t850_log "Simulator --game-selftest attempt ${attempt}: exit=${SELFTEST_RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}, $((SECONDS - LAUNCH_START)) s (limit ${LAUNCH_TIMEOUT} s)"
-  # 142 is the time limit. Repeat only when the app never got as far as a test.
-  [[ "${SELFTEST_RC}" -eq 142 && "${PASS_COUNT}" -eq 0 && "${FAIL_COUNT}" -eq 0 ]] || break
-done
-if [[ "${PASS_COUNT}" -ne 78 || "${FAIL_COUNT}" -ne 0 ]]; then
-  cat "${SELFTEST_LOG}" >&2
-  t850_die "Simulator --game-selftest expected 78 PASS / 0 FAIL, got ${PASS_COUNT} PASS / ${FAIL_COUNT} FAIL (exit ${SELFTEST_RC})."
-fi
-
-# --- 2. Tracked-assets Metal scene (scene 4, HeightmapExample)
-SCENE_LOG="${TMP_DIR}/scene4.log"
-SCENE_RC=0
-LAUNCH_START="${SECONDS}"
-t850_run_bounded "${TIMEOUT}" "${SCENE_LOG}" xcrun simctl launch --console --terminate-running-process \
-  "${UDID}" "${BUNDLE_ID}" --api metal --unattended --scene 4 \
-  --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5 || SCENE_RC=$?
-t850_log "Simulator scene 4: exit=${SCENE_RC}, $((SECONDS - LAUNCH_START)) s (limit ${TIMEOUT} s)"
 
 write_summary() {
   local line="$1"
@@ -314,8 +522,70 @@ write_summary() {
   fi
 }
 
-if grep -Eq 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_LOG}"; then
-  MATCH="$(grep -E 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_LOG}" | head -3)"
+# --- 1. --game-selftest (does not need Metal or cloud assets)
+SELFTEST_LOG="${TMP_DIR}/game-selftest.log"
+SELFTEST_OWN_BEFORE="${TMP_DIR}/game-selftest-own-log.before"
+SELFTEST_OWN_NEW="${TMP_DIR}/game-selftest-own-log.new"
+SELFTEST_CRASH_MARKER="${TMP_DIR}/game-selftest-crash.marker"
+SELFTEST_CRASH_LIST="${TMP_DIR}/game-selftest-crash.list"
+prepare_own_log_before "${SELFTEST_OWN_BEFORE}"
+: > "${SELFTEST_CRASH_MARKER}"
+SELFTEST_RC=0
+launch_simctl "--game-selftest" "${LAUNCH_TIMEOUT}" "${SELFTEST_LOG}" --game-selftest --unattended || SELFTEST_RC=$?
+
+SELFTEST_CRASH_REPORT=""
+if wait_for_new_crash_report "${SELFTEST_CRASH_MARKER}" "${SELFTEST_CRASH_LIST}"; then
+  SELFTEST_CRASH_REPORT="$(head -n 1 "${SELFTEST_CRASH_LIST}")"
+  fail_smoke "Simulator --game-selftest: a new DayScene crash report appeared (exit ${SELFTEST_RC})." "${SELFTEST_CRASH_REPORT}"
+fi
+
+if ! extract_new_own_log "${SELFTEST_OWN_BEFORE}" "${SELFTEST_OWN_NEW}"; then
+  fail_smoke "Simulator --game-selftest: the app's own log is missing (own log ends earlier; exit ${SELFTEST_RC})."
+fi
+if ! grep -Fq '[App] iOS launch arguments' "${SELFTEST_OWN_NEW}" ||    ! grep -Fq -- '--game-selftest' "${SELFTEST_OWN_NEW}"; then
+  fail_smoke "Simulator --game-selftest: the app's own log has no self-test lines from this launch (own log ends earlier; exit ${SELFTEST_RC})."
+fi
+SELFTEST_OWN_PASS="$(grep -c '\[GameSelfTest\] PASS ' "${SELFTEST_OWN_NEW}" || true)"
+SELFTEST_OWN_FAIL="$(grep -c '\[GameSelfTest\] FAIL ' "${SELFTEST_OWN_NEW}" || true)"
+t850_log "Simulator --game-selftest: own log PASS=${SELFTEST_OWN_PASS} FAIL=${SELFTEST_OWN_FAIL}"
+if [[ "${SELFTEST_OWN_PASS}" -ne 78 || "${SELFTEST_OWN_FAIL}" -ne 0 ]] || \
+   ! grep -Fq '[GameSelfTest] Summary: 78 PASS, 0 FAIL' "${SELFTEST_OWN_NEW}"; then
+  fail_smoke "Simulator --game-selftest expected 78 PASS / 0 FAIL in the app's own log, got ${SELFTEST_OWN_PASS} PASS / ${SELFTEST_OWN_FAIL} FAIL (exit ${SELFTEST_RC})."
+fi
+CONSOLE_PASS="$(grep -c '^PASS ' "${SELFTEST_LOG}" || true)"
+CONSOLE_FAIL="$(grep -c '^FAIL ' "${SELFTEST_LOG}" || true)"
+if [[ "${CONSOLE_PASS}" -ne 78 || "${CONSOLE_FAIL}" -ne 0 ]]; then
+  t850_log "Console text was cut before the self-test finished (console ${CONSOLE_PASS} PASS/${CONSOLE_FAIL} FAIL; the app's own log is complete: ${SELFTEST_OWN_PASS} PASS/${SELFTEST_OWN_FAIL} FAIL)."
+fi
+PASS_COUNT="${SELFTEST_OWN_PASS}"
+
+# --- 2. Tracked-assets Metal scene (scene 4, HeightmapExample)
+SCENE_LOG="${TMP_DIR}/scene4.log"
+SCENE_OWN_BEFORE="${TMP_DIR}/scene4-own-log.before"
+SCENE_OWN_NEW="${TMP_DIR}/scene4-own-log.new"
+SCENE_CRASH_MARKER="${TMP_DIR}/scene4-crash.marker"
+SCENE_CRASH_LIST="${TMP_DIR}/scene4-crash.list"
+prepare_own_log_before "${SCENE_OWN_BEFORE}"
+: > "${SCENE_CRASH_MARKER}"
+SCENE_RC=0
+launch_simctl "--scene 4" "${TIMEOUT}" "${SCENE_LOG}" --api metal --unattended --scene 4 \
+  --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5 || SCENE_RC=$?
+
+if wait_for_new_crash_report "${SCENE_CRASH_MARKER}" "${SCENE_CRASH_LIST}"; then
+  SCENE_CRASH_REPORT="$(head -n 1 "${SCENE_CRASH_LIST}")"
+  fail_smoke "Simulator scene 4: a new DayScene crash report appeared (exit ${SCENE_RC})." "${SCENE_CRASH_REPORT}"
+fi
+
+if ! extract_new_own_log "${SCENE_OWN_BEFORE}" "${SCENE_OWN_NEW}"; then
+  fail_smoke "Simulator scene 4: the app's own log is missing (own log ends earlier; exit ${SCENE_RC})."
+fi
+if ! grep -Fq '[App] iOS launch arguments' "${SCENE_OWN_NEW}" || \
+   ! grep -Fq -- '--scene 4' "${SCENE_OWN_NEW}"; then
+  fail_smoke "Simulator scene 4: the app's own log has no lines from this launch (own log ends earlier; exit ${SCENE_RC})."
+fi
+
+if grep -Eq 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_OWN_NEW}"; then
+  MATCH="$(grep -E 'MTLCreateSystemDefaultDevice returned nil|No Metal device available|Metal device initialization failed' "${SCENE_OWN_NEW}" | head -3)"
   printf '%s\n' "${MATCH}"
   MATCH_LINE="$(printf '%s\n' "${MATCH}" | head -1)"
   t850_log "[SKIP] iOS Simulator Metal smoke skipped: no usable Metal device on this runner (${MATCH_LINE})"
@@ -324,23 +594,80 @@ if grep -Eq 'MTLCreateSystemDefaultDevice returned nil|No Metal device available
   exit 0
 fi
 
-ERROR_COUNT="$(grep -c '\[ERROR\]' "${SCENE_LOG}" || true)"
-if ! grep -q 'RT dump complete' "${SCENE_LOG}"; then
-  cat "${SCENE_LOG}" >&2
-  t850_die "Simulator scene 4 did not complete a frame dump (exit ${SCENE_RC})."
+if ! grep -Fq 'Loaded Scenes/HeightmapExample.t8scene' "${SCENE_OWN_NEW}"; then
+  fail_smoke "Simulator scene 4 did not load the tracked HeightmapExample.t8scene (own log ends earlier; exit ${SCENE_RC})."
 fi
-if ! grep -Fq 'Loaded Scenes/HeightmapExample.t8scene' "${SCENE_LOG}"; then
-  cat "${SCENE_LOG}" >&2
-  t850_die "Simulator scene 4 did not load the tracked HeightmapExample.t8scene."
+if ! grep -Fq 'RT dump complete' "${SCENE_OWN_NEW}"; then
+  fail_smoke "Simulator scene 4 did not complete a frame dump (own log ends earlier; exit ${SCENE_RC})."
 fi
+
+DUMP_PATH="$(grep 'RT dump complete' "${SCENE_OWN_NEW}" | tail -n 1 | \
+  sed -n 's/.*RT dump complete -> \(.*\)\/ ([0-9][0-9]* files).*/\1/p')"
+[[ -n "${DUMP_PATH}" ]] || \
+  fail_smoke "Simulator scene 4: could not read the dump directory from the app's own log (exit ${SCENE_RC})."
+if [[ "${DUMP_PATH}" = /* ]]; then
+  DUMP_DIR="${DUMP_PATH}"
+  DUMP_DISPLAY="${DUMP_PATH}"
+else
+  DUMP_DIR="${APP_SUPPORT}/${DUMP_PATH}"
+  DUMP_DISPLAY="${DUMP_PATH}"
+fi
+[[ -d "${DUMP_DIR}" ]] || \
+  fail_smoke "Simulator scene 4 dump directory is missing: ${DUMP_DISPLAY} (own log has RT dump complete; exit ${SCENE_RC})."
+
+EXPECTED_DUMP_FILES=(
+  RT_Dump_AdaptedLumCurrent.ppm
+  RT_Dump_BackBuffer.ppm
+  RT_Dump_Bloom.ppm
+  RT_Dump_Deferred.ppm
+  RT_Dump_Extra16F.ppm
+  RT_Dump_GBuffer_Albedo.ppm
+  RT_Dump_GBuffer_Depth.ppm
+  RT_Dump_GBuffer_Emissive.ppm
+  RT_Dump_GBuffer_Emissive.rgba
+  RT_Dump_GBuffer_GeoNormal.ppm
+  RT_Dump_GBuffer_Normals.ppm
+  RT_Dump_GBuffer_PBR.ppm
+  RT_Dump_GBuffer_Sheen.ppm
+  RT_Dump_GBuffer_SpecularOcclusion.ppm
+  RT_Dump_HDR_Final.ppm
+  RT_Dump_ShadowAccum.ppm
+  RT_Dump_ShadowMap_Depth.ppm
+  snapshot.json
+)
+for dump_file in "${EXPECTED_DUMP_FILES[@]}"; do
+  if [[ ! -f "${DUMP_DIR}/${dump_file}" || ! -s "${DUMP_DIR}/${dump_file}" ]]; then
+    fail_smoke "Simulator scene 4 dump is incomplete: missing or empty ${dump_file} in ${DUMP_DISPLAY} (exit ${SCENE_RC})."
+  fi
+  case "${dump_file}" in
+    *.ppm)
+      if ! head -c 2 "${DUMP_DIR}/${dump_file}" | grep -Fxq 'P6'; then
+        fail_smoke "Simulator scene 4 dump is incomplete: ${dump_file} is not a PPM image in ${DUMP_DISPLAY} (exit ${SCENE_RC})."
+      fi
+      ;;
+  esac
+done
+if ! grep -Fq '"frame": 5' "${DUMP_DIR}/snapshot.json" || \
+   ! grep -Fq '"scene": 4' "${DUMP_DIR}/snapshot.json" || \
+   ! grep -Fq '"api": "metal"' "${DUMP_DIR}/snapshot.json"; then
+  fail_smoke "Simulator scene 4 dump is incomplete: snapshot.json is not the frame 5 metal scene 4 snapshot (exit ${SCENE_RC})."
+fi
+
 # A clean checkout has only tracked assets; scene 4 falls back to checker
 # textures for the cloud-only sky/LUT DDS files. Those specific fallbacks are
 # expected; any other [ERROR] fails the smoke.
-MISSING_TEXTURE_COUNT="$(grep '\[ERROR\]' "${SCENE_LOG}" | grep -c "Texture '.*' not found, loading checker" || true)"
+ERROR_COUNT="$(grep -c '\[ERROR\]' "${SCENE_OWN_NEW}" || true)"
+MISSING_TEXTURE_COUNT="$(grep '\[ERROR\]' "${SCENE_OWN_NEW}" | grep -c "Texture '.*' not found, loading checker" || true)"
 UNEXPECTED_ERROR_COUNT=$((ERROR_COUNT - MISSING_TEXTURE_COUNT))
 if [[ "${UNEXPECTED_ERROR_COUNT}" -ne 0 ]]; then
-  grep '\[ERROR\]' "${SCENE_LOG}" | grep -v "Texture '.*' not found, loading checker" >&2 || true
-  t850_die "Simulator scene 4 logged ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] line(s) (${ERROR_COUNT} total, ${MISSING_TEXTURE_COUNT} missing cloud texture fallbacks)."
+  grep '\[ERROR\]' "${SCENE_OWN_NEW}" | grep -v "Texture '.*' not found, loading checker" >&2 || true
+  fail_smoke "Simulator scene 4 logged ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] line(s) (${ERROR_COUNT} total, ${MISSING_TEXTURE_COUNT} missing cloud texture fallbacks; exit ${SCENE_RC})."
 fi
-t850_log "PASS iOS Simulator smoke: --game-selftest ${PASS_COUNT} PASS/0 FAIL; scene 4 loaded bundled assets, dumped frame 5, ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] (${MISSING_TEXTURE_COUNT} missing cloud texture fallback(s)) (launch exit ${SCENE_RC})"
-write_summary "- iOS Simulator smoke: **PASS** — \`--game-selftest\` ${PASS_COUNT}/${PASS_COUNT}; scene 4 frame dump completed, 0 unexpected \`[ERROR]\` (${MISSING_TEXTURE_COUNT} tracked-only cloud texture fallback(s))."
+
+if ! grep -Fq 'RT dump complete' "${SCENE_LOG}" || \
+   ! grep -Fq 'Loaded Scenes/HeightmapExample.t8scene' "${SCENE_LOG}"; then
+  t850_log "Console text was cut before the end of the run (simctl console is missing the scene 4 completion lines); the app's own log and dump files are complete."
+fi
+
+t850_log "PASS iOS Simulator smoke: --game-selftest ${SELFTEST_OWN_PASS} PASS/0 FAIL from the app's own log; scene 4 loaded bundled assets, dumped frame 5 (${DUMP_DISPLAY}, 18 files), ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] (${MISSING_TEXTURE_COUNT} missing cloud texture fallback(s)) (launch exit ${SCENE_RC})"
+write_summary "- iOS Simulator smoke: **PASS** — verified from the app's own log and dump files: \`--game-selftest\` ${SELFTEST_OWN_PASS}/${SELFTEST_OWN_PASS}; scene 4 frame dump completed (18 files), 0 unexpected \`[ERROR]\` (${MISSING_TEXTURE_COUNT} tracked-only cloud texture fallback(s))."

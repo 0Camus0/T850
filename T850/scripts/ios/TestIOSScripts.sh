@@ -60,13 +60,142 @@ if [[ "${1:-}" == "simctl" ]]; then
     list) cat "${FAKE_DEVICES_FILE:?}"; exit 0 ;;
     boot|bootstatus|terminate|uninstall|shutdown) exit 0 ;;
     install) [[ "${FAKE_INSTALL_FAIL:-}" == "1" ]] && exit 1 || exit 0 ;;
-    launch)
-      if [[ "$*" == *"--game-selftest"* ]]; then
-        for i in $(seq 1 78); do printf 'PASS fake-selftest-%s\n' "${i}"; done
-      else
-        printf 'Loaded Scenes/HeightmapExample.t8scene\nRT dump complete\n'
-      fi
+    get_app_container)
+      [[ -n "${FAKE_CONTAINER_DIR:-}" ]] || { echo "fake xcrun: no container" >&2; exit 1; }
+      printf '%s\n' "${FAKE_CONTAINER_DIR}"
       exit 0 ;;
+    launch)
+      kind="scene"
+      if [[ "$*" == *"--game-selftest"* ]]; then kind="selftest"; fi
+      count="$(grep -c "^simctl launch .*--game-selftest" "${FAKE_XCRUN_LOG}" || true)"
+      if [[ "${kind}" == "scene" ]]; then
+        count="$(grep -c "^simctl launch .*--scene 4" "${FAKE_XCRUN_LOG}" || true)"
+      fi
+      error17=0
+      case "${FAKE_ERROR17:-}" in
+        selftest-once) [[ "${kind}" == "selftest" && "${count}" -eq 1 ]] && error17=1 ;;
+        scene-once) [[ "${kind}" == "scene" && "${count}" -eq 1 ]] && error17=1 ;;
+        selftest-always) [[ "${kind}" == "selftest" ]] && error17=1 ;;
+        scene-always) [[ "${kind}" == "scene" ]] && error17=1 ;;
+      esac
+      if [[ "${error17}" -eq 1 ]]; then
+        printf 'Unable to establish FIFO for console output: Operation not permitted (Error 17, File exists)\n'
+        exit "${FAKE_ERROR17_RC:-0}"
+      fi
+      if [[ "${FAKE_NO_APP:-}" == "1" ]]; then
+        printf 'simctl launch failed before the app started\n'
+        exit "${FAKE_LAUNCH_RC:-1}"
+      fi
+
+      support="${FAKE_CONTAINER_DIR}/Library/Application Support/T850/DayScene"
+      own_log="${support}/logs/T850.log"
+      dump_name="dumps_metal_f5_20270101_000000"
+      dump_dir="${support}/${dump_name}"
+      mkdir -p "${support}/logs"
+      stamp='[00:00:00.000] [1:1] [0MB] [metal] [INFO ]'
+
+      append_own() { printf '%s\n' "$1" >> "${own_log}"; }
+      create_dump() {
+        local dir="$1" f
+        mkdir -p "${dir}"
+        for f in RT_Dump_AdaptedLumCurrent.ppm RT_Dump_BackBuffer.ppm RT_Dump_Bloom.ppm \
+          RT_Dump_Deferred.ppm RT_Dump_Extra16F.ppm RT_Dump_GBuffer_Albedo.ppm \
+          RT_Dump_GBuffer_Depth.ppm RT_Dump_GBuffer_Emissive.ppm RT_Dump_GBuffer_GeoNormal.ppm \
+          RT_Dump_GBuffer_Normals.ppm RT_Dump_GBuffer_PBR.ppm RT_Dump_GBuffer_Sheen.ppm \
+          RT_Dump_GBuffer_SpecularOcclusion.ppm RT_Dump_HDR_Final.ppm RT_Dump_ShadowAccum.ppm \
+          RT_Dump_ShadowMap_Depth.ppm; do
+          printf 'P6\n1 1\n255\n\0\0\0' > "${dir}/${f}"
+        done
+        printf '\0\0\0\0' > "${dir}/RT_Dump_GBuffer_Emissive.rgba"
+        printf '{\n  "frame": 5,\n  "scene": 4,\n  "api": "metal"\n}\n' > "${dir}/snapshot.json"
+      }
+      write_crash() {
+        mkdir -p "${FAKE_CRASH_DIR:-${TMPDIR:-/tmp}}"
+        cp "${FAKE_CRASH_SOURCE:?}" "${FAKE_CRASH_DIR}/DayScene-2027-01-01-000000.ips"
+      }
+
+      if [[ "${kind}" == "selftest" ]]; then
+        mode="${FAKE_SELFTEST_OWNLOG:-good}"
+        case "${mode}" in
+          missing) rm -f "${own_log}" ;;
+          stale) : ;;
+          ends_early)
+            append_own "${stamp} [App] iOS launch arguments (3): /fake/DayScene --game-selftest --unattended  (App.cpp:590)"
+            for i in $(seq 1 10); do append_own "${stamp} [GameSelfTest] PASS T-FAKE-${i}  (GameSelfTest.cpp:4894)"; done
+            ;;
+          fail)
+            append_own "${stamp} [App] iOS launch arguments (3): /fake/DayScene --game-selftest --unattended  (App.cpp:590)"
+            for i in $(seq 1 77); do append_own "${stamp} [GameSelfTest] PASS T-FAKE-${i}  (GameSelfTest.cpp:4894)"; done
+            append_own "${stamp} [GameSelfTest] FAIL T-FAKE-78: fake failure  (GameSelfTest.cpp:4896)"
+            append_own "${stamp} [GameSelfTest] Summary: 77 PASS, 1 FAIL  (GameSelfTest.cpp:4903)"
+            ;;
+          *)
+            append_own "${stamp} [App] iOS launch arguments (3): /fake/DayScene --game-selftest --unattended  (App.cpp:590)"
+            for i in $(seq 1 78); do append_own "${stamp} [GameSelfTest] PASS T-FAKE-${i}  (GameSelfTest.cpp:4894)"; done
+            append_own "${stamp} [GameSelfTest] Summary: 78 PASS, 0 FAIL  (GameSelfTest.cpp:4903)"
+            ;;
+        esac
+        console_mode="${FAKE_SELFTEST_CONSOLE:-good}"
+        if [[ "${console_mode}" == "cut" ]]; then
+          for i in $(seq 1 10); do printf 'PASS fake-selftest-%s\n' "${i}"; done
+        elif [[ "${console_mode}" != "empty" ]]; then
+          for i in $(seq 1 78); do printf 'PASS fake-selftest-%s\n' "${i}"; done
+        fi
+        if [[ "${FAKE_CRASH_KIND:-}" == "selftest" ]]; then write_crash; fi
+      else
+        mode="${FAKE_SCENE_OWNLOG:-good}"
+        case "${mode}" in
+          missing) rm -f "${own_log}" ;;
+          stale) : ;;
+          ends_early)
+            append_own "${stamp} [App] iOS launch arguments (10): /fake/DayScene --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5  (App.cpp:590)"
+            append_own "${stamp} [SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1 cameras, 1 lights)  (SceneFile.cpp:1)"
+            for i in $(seq 1 50); do append_own "${stamp} SCENE-TAIL-$(printf '%02d' "${i}")  (Fake.cpp:1)"; done
+            ;;
+          bad_error)
+            append_own "${stamp} [App] iOS launch arguments (10): /fake/DayScene --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5  (App.cpp:590)"
+            append_own "${stamp} [SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1 cameras, 1 lights)  (SceneFile.cpp:1)"
+            append_own "${stamp} [ERROR] Fake unexpected error  (Fake.cpp:1)"
+            append_own "${stamp} RT dump complete -> ${dump_name}/ (16 files)  (FrameDumper.cpp:326)"
+            ;;
+          metal_skip)
+            append_own "${stamp} [App] iOS launch arguments (10): /fake/DayScene --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5  (App.cpp:590)"
+            append_own "${stamp} [ERROR] [Metal] Metal device initialization failed: no usable device  (MetalDriver.mm:1)"
+            ;;
+          *)
+            append_own "${stamp} [App] iOS launch arguments (10): /fake/DayScene --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5  (App.cpp:590)"
+            append_own "${stamp} [SceneFile] Loaded Scenes/HeightmapExample.t8scene (1 objects, 1 cameras, 1 lights)  (SceneFile.cpp:1)"
+            append_own "${stamp} [FrameDumper] iOS dump directory '${dump_dir}'  (FrameDumper.cpp:1)"
+            append_own "${stamp} RT dump complete -> ${dump_name}/ (16 files)  (FrameDumper.cpp:326)"
+            ;;
+        esac
+        console_mode="${FAKE_SCENE_CONSOLE:-good}"
+        if [[ "${console_mode}" == "cut" ]]; then
+          printf '[metal] [INFO ] Fake scene launch output before the last block was lost\n'
+        elif [[ "${console_mode}" == "empty" ]]; then
+          :
+        else
+          printf '[metal] [INFO ] [SceneFile] Loaded Scenes/HeightmapExample.t8scene\n'
+          printf '[metal] [INFO ] RT dump complete -> %s/ (16 files)\n' "${dump_name}"
+        fi
+        dump_mode="${FAKE_SCENE_DUMP:-good}"
+        case "${dump_mode}" in
+          missing|metal_skip) : ;;
+          partial)
+            create_dump "${dump_dir}"; rm -f "${dump_dir}/snapshot.json" ;;
+          emptyfile)
+            create_dump "${dump_dir}"; : > "${dump_dir}/RT_Dump_HDR_Final.ppm" ;;
+          badppm)
+            create_dump "${dump_dir}"; printf 'XX' > "${dump_dir}/RT_Dump_HDR_Final.ppm" ;;
+          badsnapshot)
+            create_dump "${dump_dir}"; printf '{\n  "frame": 4,\n  "scene": 4,\n  "api": "metal"\n}\n' > "${dump_dir}/snapshot.json" ;;
+          disable_for_metal_skip) : ;;
+          *) create_dump "${dump_dir}" ;;
+        esac
+        if [[ "${FAKE_CRASH_KIND:-}" == "scene" ]]; then write_crash; fi
+        if [[ "${FAKE_SCENE_OWNLOG:-good}" == "metal_skip" ]]; then rm -rf "${dump_dir}"; fi
+      fi
+      exit "${FAKE_LAUNCH_RC:-0}" ;;
     *) exit 0 ;;
   esac
 fi
@@ -97,13 +226,66 @@ assert_xcrun_lacks() {
   fi
 }
 
+assert_not_contains() {
+  if grep -Fq -- "$2" "$1"; then
+    printf 'FAIL %s: %s unexpectedly present in %s:\n' "$3" "$2" "$1"; cat "$1" >&2; exit 1
+  fi
+}
+assert_launch_count() {
+  local _kind="$1" _want="$2" _name="$3" _got
+  if [[ "${_kind}" == "selftest" ]]; then
+    _got="$(grep -c '^simctl launch .*--game-selftest' "${FAKE_XCRUN_LOG}" || true)"
+  else
+    _got="$(grep -c '^simctl launch .*--scene 4' "${FAKE_XCRUN_LOG}" || true)"
+  fi
+  if [[ "${_got}" -ne "${_want}" ]]; then
+    printf 'FAIL %s: expected %s %s launch(es), got %s:\n' "${_name}" "${_want}" "${_kind}" "${_got}"
+    cat "${FAKE_XCRUN_LOG}" >&2; exit 1
+  fi
+}
+
+# Fake crash report used by the crash-report cases (two-part .ips JSON).
+cat > "${WORK}/fake-crash.ips" <<'IPS'
+{"app_name":"DayScene","timestamp":"2027-01-01 00:00:00.00 -0800","bug_type":"309"}
+{
+  "exception" : {"codes":"0x0000000000000001, 0x0000000000000008","rawCodes":[1,8],"type":"EXC_BAD_ACCESS","signal":"SIGSEGV","subtype":"KERN_INVALID_ADDRESS at 0x8"},
+  "faultingThread" : 1,
+  "threads" : [
+    {"id":1,"queue":"com.apple.main-thread","frames":[{"symbol":"main"}]},
+    {"triggered":true,"id":2,"queue":"com.apple.Metal.completion","frames":[{"symbol":"MetalCompletion"},{"symbol":"kernel"}]}
+  ]
+}
+IPS
+
+if ! grep -Fq 'T850_IOS_SIM_CRASH_WAIT:-20' "${SOURCE_ROOT}/scripts/ios/SmokeTestIOS.sh"; then
+  echo "FAIL SmokeTestIOS.sh does not default the crash report wait to 20 s" >&2
+  exit 1
+fi
+
 # $1 name, $2 devices file, $3 expected exit class (0 or nonzero); rest are
 # extra SmokeTestIOS.sh arguments. Leaves stdout in $WORK/out.log.
+# FAKE_* scenario variables set by the caller are passed through the environment.
 run_smoke_case() {
   local _name="$1" _devices="$2" _expect="$3"; shift 3
   : > "${FAKE_XCRUN_LOG}"
+  rm -rf "${WORK}/container" "${WORK}/crash" "${WORK}/failart"
+  mkdir -p "${WORK}/container" "${WORK}/crash" "${WORK}/failart"
   local _rc=0
-  FAKE_DEVICES_FILE="${_devices}" FAKE_INSTALL_FAIL="${FAKE_INSTALL_FAIL:-}" PATH="${FAKE_BIN}:${PATH}" \
+  FAKE_DEVICES_FILE="${_devices}" FAKE_INSTALL_FAIL="${FAKE_INSTALL_FAIL:-}" \
+    FAKE_CONTAINER_DIR="${WORK}/container" FAKE_CRASH_DIR="${WORK}/crash" \
+    FAKE_CRASH_SOURCE="${WORK}/fake-crash.ips" \
+    FAKE_SELFTEST_OWNLOG="${FAKE_SELFTEST_OWNLOG:-}" \
+    FAKE_SCENE_OWNLOG="${FAKE_SCENE_OWNLOG:-}" \
+    FAKE_SELFTEST_CONSOLE="${FAKE_SELFTEST_CONSOLE:-}" \
+    FAKE_SCENE_CONSOLE="${FAKE_SCENE_CONSOLE:-}" \
+    FAKE_SCENE_DUMP="${FAKE_SCENE_DUMP:-}" \
+    FAKE_ERROR17="${FAKE_ERROR17:-}" FAKE_ERROR17_RC="${FAKE_ERROR17_RC:-}" \
+    FAKE_CRASH_KIND="${FAKE_CRASH_KIND:-}" FAKE_NO_APP="${FAKE_NO_APP:-}" \
+    FAKE_LAUNCH_RC="${FAKE_LAUNCH_RC:-}" \
+    T850_IOS_SIM_CRASH_DIR="${WORK}/crash" \
+    T850_IOS_SIM_CRASH_WAIT="${TEST_CRASH_WAIT:-0}" \
+    T850_IOS_SMOKE_ARTIFACTS="${WORK}/failart" \
+    PATH="${FAKE_BIN}:${PATH}" \
     env -u CI bash "${SOURCE_ROOT}/scripts/ios/SmokeTestIOS.sh" \
     --app "${FAKE_APP}" --timeout 30 --launch-timeout 30 --setup-timeout 30 "$@" \
     > "${WORK}/out.log" 2>&1 || _rc=$?
@@ -266,7 +448,123 @@ assert_xcrun_lacks '^simctl boot [0-9A-Fa-f-]' "pre-booted failure"
 assert_xcrun_lacks '^simctl shutdown ' "pre-booted failure"
 FAKE_INSTALL_FAIL=
 
+# --- Own-log / dump / crash-report decision tests (fake xcrun) ------------
+# A good run decides PASS from the app's own log, dump files and no crash report;
+# the console/exit code are logged but not trusted.
+run_smoke_case "good own log and dump" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "PASS iOS Simulator smoke" "good run"
+assert_contains "${WORK}/out.log" "own log PASS=78 FAIL=0" "good run"
+assert_contains "${WORK}/out.log" "18 files" "good run"
+assert_xcrun_has "^simctl get_app_container ${U17} " "good run"
+assert_launch_count selftest 1 "good run"
+assert_launch_count scene 1 "good run"
+
+# Missing/earlier own log fails even when simctl returned 0 and the console and
+# dump files are complete; the last 40 lines are printed.
+FAKE_SCENE_OWNLOG=ends_early run_smoke_case "simctl exit 0 despite own log ending early" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "own log ends earlier" "own log ends early"
+assert_contains "${WORK}/out.log" "No new DayScene crash report was found." "own log ends early"
+assert_contains "${WORK}/out.log" "Last 40 lines of the app's own log" "own log ends early"
+assert_contains "${WORK}/out.log" "SCENE-TAIL-50" "own log ends early"
+assert_not_contains "${WORK}/out.log" "SCENE-TAIL-01" "own log ends early"
+assert_launch_count scene 1 "own log ends early"
+
+# simctl returning nonzero is not trusted either: the own log and dump decide PASS.
+FAKE_LAUNCH_RC=5 run_smoke_case "simctl nonzero exit with complete own log passes" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "PASS iOS Simulator smoke" "simctl nonzero good"
+
+# Missing or stale own log (no lines from this launch) fails.
+FAKE_SCENE_OWNLOG=missing run_smoke_case "missing own log fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "app's own log is missing" "missing own log"
+FAKE_SCENE_OWNLOG=stale run_smoke_case "stale own log fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "no lines from this launch" "stale own log"
+assert_contains "${WORK}/out.log" "No new DayScene crash report was found." "stale own log"
+
+# Cut console output still passes from the own log/dump and logs one clear line.
+FAKE_SCENE_CONSOLE=cut run_smoke_case "cut scene console passes" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "Console text was cut" "cut scene console"
+assert_contains "${WORK}/out.log" "PASS iOS Simulator smoke" "cut scene console"
+FAKE_SELFTEST_CONSOLE=cut run_smoke_case "cut selftest console passes" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "Console text was cut before the self-test" "cut selftest console"
+assert_contains "${WORK}/out.log" "PASS iOS Simulator smoke" "cut selftest console"
+
+# The self-test rule uses the own log, not the console or exit code.
+FAKE_SELFTEST_OWNLOG=ends_early run_smoke_case "selftest own log earlier fails despite console" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "expected 78 PASS / 0 FAIL in the app's own log" "selftest own log earlier"
+assert_contains "${WORK}/out.log" "Last 40 lines of the app's own log" "selftest own log earlier"
+assert_launch_count selftest 1 "selftest own log earlier"
+FAKE_SELFTEST_OWNLOG=missing run_smoke_case "selftest own log missing fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "app's own log is missing" "selftest own log missing"
+FAKE_SELFTEST_OWNLOG=fail run_smoke_case "selftest own log failure fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "got 77 PASS / 1 FAIL" "selftest own log fail"
+
+# Dump files must all be present, non-empty and valid for frame 5 scene 4.
+FAKE_SCENE_DUMP=missing run_smoke_case "missing dump dir fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "dump directory is missing" "missing dump dir"
+FAKE_SCENE_DUMP=partial run_smoke_case "partial dump fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "dump is incomplete: missing or empty snapshot.json" "partial dump"
+FAKE_SCENE_DUMP=emptyfile run_smoke_case "empty dump file fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "missing or empty RT_Dump_HDR_Final.ppm" "empty dump file"
+FAKE_SCENE_DUMP=badppm run_smoke_case "non-PPM dump file fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "is not a PPM image" "non-PPM dump file"
+FAKE_SCENE_DUMP=badsnapshot run_smoke_case "wrong-frame snapshot fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "snapshot.json is not the frame 5" "wrong-frame snapshot"
+
+FAKE_SCENE_OWNLOG=bad_error run_smoke_case "unexpected error line fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "unexpected [ERROR]" "unexpected error line"
+
+# A new crash report fails even with complete own log and dump; its exception,
+# crashed thread and the last 40 own-log lines are printed and copied.
+FAKE_CRASH_KIND=scene run_smoke_case "new crash report fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "a new DayScene crash report appeared" "crash report"
+assert_contains "${WORK}/out.log" "Exception:" "crash report"
+assert_contains "${WORK}/out.log" "EXC_BAD_ACCESS" "crash report"
+assert_contains "${WORK}/out.log" "Crashed thread: index 1" "crash report"
+assert_contains "${WORK}/out.log" "MetalCompletion" "crash report"
+assert_contains "${WORK}/out.log" "Last 40 lines of the app's own log" "crash report"
+[[ -f "${WORK}/failart/T850.log" ]] || { echo "FAIL crash report: own log not copied to failure artifacts" >&2; cat "${WORK}/out.log" >&2; exit 1; }
+ls "${WORK}/failart"/DayScene-*.ips >/dev/null 2>&1 || { echo "FAIL crash report: report not copied to failure artifacts" >&2; ls -la "${WORK}/failart" >&2; exit 1; }
+FAKE_CRASH_KIND=selftest run_smoke_case "selftest crash report fails" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "Simulator --game-selftest: a new DayScene crash report appeared" "selftest crash"
+assert_contains "${WORK}/out.log" "Crashed thread: index 1" "selftest crash"
+
+# No usable Metal device skips only the scene step and exits 0.
+FAKE_SCENE_OWNLOG=metal_skip run_smoke_case "Metal device skip" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "[SKIP] iOS Simulator Metal smoke skipped" "Metal skip"
+assert_contains "${WORK}/out.log" "own log PASS=78 FAIL=0" "Metal skip"
+
+# FIFO error 17 from simctl itself retries the launch once and logs it.
+FAKE_ERROR17=selftest-once run_smoke_case "error 17 retries selftest once" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "simctl failed before the app started" "error17 selftest"
+assert_contains "${WORK}/out.log" "starting once more" "error17 selftest"
+assert_launch_count selftest 2 "error17 selftest"
+assert_launch_count scene 1 "error17 selftest"
+FAKE_ERROR17=scene-once run_smoke_case "error 17 retries scene once" "${DEV_A}" 0
+assert_contains "${WORK}/out.log" "starting once more" "error17 scene"
+assert_launch_count scene 2 "error17 scene"
+FAKE_ERROR17=selftest-always run_smoke_case "error 17 retries only once" "${DEV_A}" nonzero
+assert_contains "${WORK}/out.log" "starting once more" "error17 always"
+assert_launch_count selftest 2 "error17 always"
+assert_contains "${WORK}/out.log" "app's own log is missing" "error17 always"
+
+# Other simctl failures do not retry (launch count stays 1).
+FAKE_NO_APP=1 run_smoke_case "generic simctl failure does not retry" "${DEV_A}" nonzero
+assert_launch_count selftest 1 "generic simctl failure"
+assert_contains "${WORK}/out.log" "app's own log is missing" "generic simctl failure"
+
+# Crash report wait: the cap is honoured (test override, default is 20 s checked above).
+_TEST_START="${SECONDS}"
+TEST_CRASH_WAIT=1 run_smoke_case "crash report wait cap" "${DEV_A}" 0
+_TEST_ELAPSED=$((SECONDS - _TEST_START))
+if [[ "${_TEST_ELAPSED}" -lt 2 || "${_TEST_ELAPSED}" -gt 12 ]]; then
+  echo "FAIL crash report wait cap: expected about 2 s (1 s per launch), took ${_TEST_ELAPSED} s" >&2
+  cat "${WORK}/out.log" >&2
+  exit 1
+fi
+assert_contains "${WORK}/out.log" "No new DayScene crash report appeared within 1 s." "crash wait cap"
+
 # Real list: every `simctl list devices available` line must parse with the
+
 # script's own DEVICE_LINE_RE into name/UDID/state, including names with
 # parentheses. Read-only; no Simulator is booted or shut down.
 if command -v xcrun >/dev/null 2>&1; then

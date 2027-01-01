@@ -29,7 +29,7 @@ never builds or runs anything.
 | `attribution` | a `Co-authored-by` trailer, author or committer naming Copilot (repository rule) |
 | `host-details` | an added line with a private IPv4 address or the value of `T850_WIN_HOST` or `T850_WIN_ROOT` |
 | `hlsl-portability` | an added `isfinite`, `isnan` or `isinf` (WebGPU aborts), or `Sample`, `SampleBias`, `SampleCmp`, `ddx` or `ddy` in a `CS_*.hlsl` kernel |
-| `windows-macros` | an added `.cpp`/`.h`/`.hpp` line declaring a variable, parameter or function named `near`, `far`, `small` or `interface` (empty macros in Windows headers; comments, strings, calls and member access like `camera.near` do not count) |
+| `windows-macros` | an added `.cpp`/`.h`/`.hpp` line declaring a variable, parameter or function named `near`, `far`, `small` or `interface` (macros in Windows headers; comments, strings, calls and member access like `camera.near` do not count) |
 | `gl-twins`, `fluid-constants` | `check_gl_twins.py` or `check_fluid_constants.py` failing, when kernels, twins, the manifest or `ComputeKernelRegistry.cpp` changed |
 | `build-lists` | a new `.cpp` missing from its vcxproj, its filters, the desktop `CMakeLists.txt` or `cmake/AndroidBuild.cmake`, or a deleted one still listed |
 | `android-sdl` | an `SDL...` include active under `OS_ANDROID` in a source `cmake/AndroidBuild.cmake` compiles, or in a repo header such a source reaches (Android builds without SDL3 headers/library) |

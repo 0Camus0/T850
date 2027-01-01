@@ -636,8 +636,8 @@ root (`bash T850/scripts/ios/BuildIOS.sh ...`); relative paths resolve against t
 |---|---|
 | `PrepareVcpkg.sh` | Delegates to `T850/scripts/macos/PrepareVcpkg.sh`: `--no-bootstrap` verifies/clones the pinned vcpkg revision without bootstrapping. |
 | `BuildIOS.sh` | `--configuration NAME` (or `--config`, default `Release`), `--jobs N` (default `T850_BUILD_JOBS`, default 3; positive integer; capped to 3 when `GITHUB_ACTIONS` is set), `--device-build-dir DIR` (default `T850/build/ios-release`), `--simulator-build-dir DIR` (default `T850/build/ios-simulator-release`), `--output-dir DIR` (default `T850/artifacts/ios`), `--deployment-target VER` (default `T850_IOS_DEPLOYMENT_TARGET`, default 17.0). Builds both `iphoneos` and `iphonesimulator` arm64 Release bundles, validates them, and zips them into `T850-iOS-Simulator-Release.zip` and `T850-iOS-Device-Release-unsigned.zip`; the zip names are fixed. |
-| `SmokeTestIOS.sh` | `--app PATH` (default `T850/bin/iOS-Simulator/Release/DayScene.app`; a relative path resolves from the repository root), `--device NAME_OR_UDID` (optional, see below), `--timeout SECONDS` (default 120, Metal scene launch), `--launch-timeout SECONDS` (default 90, one self-test launch), `--setup-timeout SECONDS` (default 300 for each of shared-cache preparation, boot, boot wait and install), `--crash-helper PATH`, `--no-crash-helper`, `--configuration NAME` (or `--config`, selects the default app path for that configuration), `-h`/`--help`. Environment: `T850_IOS_SIM_CRASH_HELPER` sets the Simulator crash-helper dylib path (same as `--crash-helper`; when unset, `build/metal-port/crashstack-iossim.dylib` is auto-detected if present; `--no-crash-helper` disables auto-detection). |
-| `TestIOSScripts.sh` | No options; `bash -n` over the iOS and macOS scripts, the relative `--app` check, the bounded-`simctl` check, and fake-`xcrun` cases for booted-device selection and `--device` (no real Simulator is started). |
+| `SmokeTestIOS.sh` | `--app PATH` (default `T850/bin/iOS-Simulator/Release/DayScene.app`; a relative path resolves from the repository root), `--device NAME_OR_UDID` (optional, see below), `--timeout SECONDS` (default 120, Metal scene launch), `--launch-timeout SECONDS` (default 90, one self-test launch), `--setup-timeout SECONDS` (default 300 for each of shared-cache preparation, boot, boot wait and install), `--crash-helper PATH`, `--no-crash-helper`, `--configuration NAME` (or `--config`, selects the default app path for that configuration), `-h`/`--help`. Environment: `T850_IOS_SIM_CRASH_HELPER` sets the Simulator crash-helper dylib path (same as `--crash-helper`; when unset, `build/metal-port/crashstack-iossim.dylib` is auto-detected if present; `--no-crash-helper` disables auto-detection), `T850_IOS_SIM_CRASH_WAIT` sets the crash-report wait in seconds (default 20), `T850_IOS_SIM_CRASH_DIR` sets the crash-report directory (default `~/Library/Logs/DiagnosticReports`) and `T850_IOS_SMOKE_ARTIFACTS` sets the failure artifact directory (default `T850/artifacts/ios-smoke-failure`). |
+| `TestIOSScripts.sh` | No options; `bash -n` over the iOS and macOS scripts, the relative `--app` check, the bounded-`simctl` check, fake-`xcrun` cases for booted-device selection and `--device`, and fake cases for the own-log, dump-file, crash-report wait, FIFO error-17 retry and failure-output rules (no real Simulator is started). |
 
 `ci_env.sh` also sets/uses `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0; see
 [macOS](macos.md#script-options-and-environment-variables)), `T850_IOS_DEPLOYMENT_TARGET` (default
@@ -676,20 +676,39 @@ and setup, boot and launch log their duration: 90 s for the self-test
 CI shared-cache preparation, boot, boot wait and install (`--setup-timeout`).
 CI passes 420, 600 and 900 s
 because a hosted machine can need many minutes for a first boot, and with `CI`
-set the script first runs `simctl runtime dyld_shared_cache update --all`. The
-self-test launch is repeated once only if it hit its limit without printing a
-single test line.
-It runs `--game-selftest --unattended` (requires exactly 78 PASS and 0 FAIL)
-and tracked-assets scene 4 (`--api metal --unattended --scene 4 --sceneFile
-Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`, requiring the
-scene to load, `RT dump complete`, and no unexpected `[ERROR]`; a clean
+set the script first runs `simctl runtime dyld_shared_cache update --all`.
+The app's own file log in its container (`Library/Application Support/T850/
+DayScene/logs/T850.log`, flushed after every line) and the files of the dump
+are the truth for PASS/FAIL; the `simctl launch` exit code and console text
+are not trusted because the Simulator console FIFO can lose its last block and
+`simctl launch` returns 0 even when the app dies. The script checks that the
+own-log lines are from this launch (it slices appended logs after the saved
+size, and accepts an overwritten log), and logs one `Console text was cut ...`
+line when the console was truncated but the own log and dump are complete.
+It runs `--game-selftest --unattended` (the own log must have 78
+`[GameSelfTest] PASS` lines, 0 `FAIL` lines and the `Summary: 78 PASS, 0 FAIL`
+line) and tracked-assets scene 4 (`--api metal --unattended --scene 4
+--sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5`,
+requiring the own log to show the scene load, `RT dump complete` (16 PPMs,
+`RT_Dump_GBuffer_Emissive.rgba` and `snapshot.json` for frame 5 scene 4 — 18
+files — must exist and be complete) and no unexpected `[ERROR]`; a clean
 tracked-only bundle logs expected missing cloud sky/LUT texture fallbacks —
-4 observed — which are counted and allowed). On a local Mac a Simulator crash
-helper (`build/metal-port/crashstack-iossim.dylib`, built from
-`scripts/macos/crashstack.c` with `scripts/macos/BuildCrashStack.sh`) is
-passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
+4 observed — which are counted and allowed). Each launch waits up to 20 s
+(`T850_IOS_SIM_CRASH_WAIT`) for a new `DayScene-*.ips` crash report in
+`~/Library/Logs/DiagnosticReports`; a new report, an own log that ends
+earlier, or missing/incomplete dump files fail the step, printing the crash
+report's exception and crashed thread and the last 40 lines of the own log.
+The only retry is a single repeat of a launch whose `simctl` output is the
+FIFO error 17 (`Unable to establish FIFO ... Error 17, File exists`), logged
+when it happens. On failure the script copies the own log, console logs and
+new crash reports to `T850/artifacts/ios-smoke-failure`, which the `ios` job
+uploads as `T850-iOS-Smoke-Failure-Logs`; both iOS packages are uploaded even
+when the smoke step fails, so the job stays red while shipping the binaries.
+On a local Mac a Simulator crash helper (`build/metal-port/crashstack-iossim.dylib`,
+built from `scripts/macos/crashstack.c` with `scripts/macos/BuildCrashStack.sh`)
+is passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
 (`--crash-helper` / `--no-crash-helper` / `T850_IOS_SIM_CRASH_HELPER` override).
-If the runner has no usable Metal device (log shows
+If the runner has no usable Metal device (own log shows
 `MTLCreateSystemDefaultDevice returned nil`, `No Metal device available` or
 `Metal device initialization failed`), only the Metal scene step is skipped
 with a `[SKIP] ...` log line and an explicit **SKIPPED** GitHub step-summary

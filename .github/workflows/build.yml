@@ -727,13 +727,24 @@ jobs:
             ios-vcpkg-
 
       - name: Build, validate and package iOS Release
+        id: ios_build
         run: bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3 --output-dir T850/artifacts/ios
 
       - name: Run bounded iOS Simulator smoke test
+        id: ios_smoke
         timeout-minutes: 95
         run: bash T850/scripts/ios/SmokeTestIOS.sh --app T850/bin/iOS-Simulator/Release/DayScene.app --setup-timeout 900 --launch-timeout 420 --timeout 600
 
+      - name: Upload iOS smoke failure logs
+        if: steps.ios_smoke.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: T850-iOS-Smoke-Failure-Logs
+          path: T850/artifacts/ios-smoke-failure
+          if-no-files-found: warn
+
       - name: Upload iOS Simulator package
+        if: (success() || failure()) && steps.ios_build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: T850-iOS-Simulator-Release
@@ -741,6 +752,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned iOS device package
+        if: (success() || failure()) && steps.ios_build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: T850-iOS-Device-Release-unsigned

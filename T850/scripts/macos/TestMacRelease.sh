@@ -3,6 +3,11 @@
 # lines and 0 FAIL lines, and the shader-limit / sampler-register audits must
 # pass. Asset-independent; no cloud assets are required.
 #
+# DayScene runs through scripts/macos/run-safe.sh so the crash helper is loaded
+# (no crash dialogs) and the GPU lock/time limit apply. The helper is build
+# output: BuildCrashStack.sh builds it when missing; if that fails, DayScene
+# runs directly with a warning so the gate still works without the toolchain.
+#
 # Usage: TestMacRelease.sh [--configuration Release] [--expected-pass 78]
 #                          [--day-scene PATH]
 set -euo pipefail
@@ -32,6 +37,22 @@ done
 [[ -x "${DAY_SCENE}" ]] || t850_die "DayScene executable not found: ${DAY_SCENE}"
 t850_require_tools python3
 
+RUN_SAFE="${SOURCE_ROOT}/scripts/macos/run-safe.sh"
+CRASH_HELPER="${SOURCE_ROOT}/build/metal-port/crashstack-macos.dylib"
+BUILD_CRASH_STACK="${SCRIPT_DIR}/BuildCrashStack.sh"
+if [[ ! -f "${CRASH_HELPER}" && -f "${BUILD_CRASH_STACK}" ]]; then
+  t850_log "Crash helper missing; building with ${BUILD_CRASH_STACK}"
+  if ! bash "${BUILD_CRASH_STACK}"; then
+    t850_warn "BuildCrashStack.sh failed; running DayScene without the crash helper"
+  fi
+fi
+DAY_SCENE_CMD=("${DAY_SCENE}" --game-selftest --unattended)
+if [[ -f "${RUN_SAFE}" && -f "${CRASH_HELPER}" ]]; then
+  DAY_SCENE_CMD=("${RUN_SAFE}" 120 "${DAY_SCENE}" --game-selftest --unattended)
+elif [[ -f "${RUN_SAFE}" ]]; then
+  t850_warn "Crash helper missing (${CRASH_HELPER}); running DayScene without run-safe.sh"
+fi
+
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/t850-macos-test.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -40,7 +61,7 @@ LOG="${TMP_DIR}/game-selftest.log"
 
 t850_log "Running --game-selftest from ${RUN_DIR}"
 RC=0
-(cd "${RUN_DIR}" && "${DAY_SCENE}" --game-selftest --unattended) >"${LOG}" 2>&1 || RC=$?
+(cd "${RUN_DIR}" && "${DAY_SCENE_CMD[@]}") >"${LOG}" 2>&1 || RC=$?
 cat "${LOG}"
 PASS_COUNT="$(grep -c '^PASS ' "${LOG}" || true)"
 FAIL_COUNT="$(grep -c '^FAIL ' "${LOG}" || true)"

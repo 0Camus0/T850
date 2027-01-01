@@ -191,6 +191,17 @@ flowchart TD
 
 `LinuxFramework::ProcessInput()` uses SDL key/mouse/gamepad/window events and feeds `InputManager`.
 
+Self-tests that bypass `UpdateApplication()` (`--compute-selftest`, `--fluid-selftest`,
+`--backyard-selftest`) create their window hidden (`SDL_WINDOW_HIDDEN`, set from
+`ApplicationDesc::hiddenWindow`) and use `Framework/src/utils/SelfTestEvents.cpp` to drain SDL
+window-close events and SIGTERM/SIGINT every few steps, log progress about every 5 s at info and
+stop cleanly with a `<tag> interrupted (...)` line, exit 130 when no gate failed (1 after a
+failure) and no `PASS` line. `--webgpu-recovery-selftest` stays in the framework loop; on Win32
+its quit events/signals log `[WebGPURecoverySelfTest] interrupted (...)` and exit 130 (stress
+budget exhaustion stays 0). The same hidden flag is applied by
+`Win32Framework::ChangeAPI()` and `WebFramework` (not Android's native window); `ApplicationDesc`
+defaults it to false so normal runs keep a visible window.
+
 Resize handling:
 
 - `SDL_EVENT_WINDOW_RESIZED`

@@ -424,6 +424,38 @@ Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTempla
 
 D3D11 and D3D12 take their swap-chain window from the SDL window they are given, not from `GetActiveWindow()`, which is null for a window that never received focus.
 
+On macOS (non-iOS), `--offscreen` also creates the SDL window hidden (`SDL_WINDOW_HIDDEN`) so the requested `--width`/`--height` is the exact drawable pixel size: a normal macOS window is clamped to the visible screen (for example a requested 1920x1080 window becomes 1710x985), while the hidden offscreen window keeps 1920x1080 or 3840x2160. Linux and Steam Deck keep their normal window type with `--offscreen`; iOS always uses the fullscreen native drawable. T8ditor and `scripts/validation/check_scene2_aspect.py` accept `--offscreen` and pass it through.
+
+At window creation every LinuxFramework platform (macOS, iOS, Linux, Steam Deck) compares the requested size with `SDL_GetWindowSizeInPixels` and logs once `[LinuxFramework] WARNING: requested window WxH, got AxB` when they differ (no warning when they match), then uses the actual size. Fullscreen and iOS runs therefore log the warning whenever the drawable differs from the requested descriptor. The actual size is logged for every run in `[LinuxFramework] <Metal|Vulkan> runtime ready (WxH)` before assets are created.
+
+### Self-test windows and interruption
+
+Compute, fluid and Backyard self-tests, and the WebGPU recovery self-test, run outside the
+interactive loop and create their SDL window hidden (`SDL_WINDOW_HIDDEN`): on macOS and Linux
+`[LinuxFramework] Window centred ... (video driver ..., hidden=1)` reports the flag, while a
+normal run logs `hidden=0` and stays visible. The hidden window still owns the real Vulkan
+(MoltenVK), Metal or D3D surface/swapchain. `--game-selftest` exits before framework startup and
+creates no window.
+
+The long self-test loops (`--backyard-selftest`, `--fluid-selftest`, `--compute-selftest` and
+its `--compute-selftest-wait` pauses) pump SDL window-close events and SIGTERM/SIGINT every few
+steps. At info level they log
+`[BackyardSelfTest] progress: stage=drop step=180 of 900` (or the matching test tag) about every
+five seconds, never more often. A close request or SIGTERM ends the test cleanly with
+`[BackyardSelfTest] interrupted (SIGTERM) at step 36 of 900 (stage: drop)` (the matching tag for
+the other self-tests), shuts the solver/driver down and returns **130** when no failure had been
+recorded, or **1** when a gate had already failed; no `PASS` line is printed for an interrupted
+run. `run-safe.sh`'s own time limit still exits **124**; a direct SIGTERM to DayScene lets the
+inner exit code 130 through. `--webgpu-recovery-selftest` runs through the framework event loop:
+on Win32 a window close, Escape, gamepad back or SIGINT/SIGTERM logs
+`[WebGPURecoverySelfTest] interrupted (<reason>)` and exits 130 (clean stress-budget exhaustion
+stays 0), with no `PASS` line; the browser harness reports by its completion log. On macOS, GPU
+programs (DayScene, T8ditor, and validation scripts that drive them) start through
+`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`; small self-compiled non-GPU check
+programs use `T850_LOCKED=1` before the same wrapper to skip the GPU queue while keeping the
+crash helper, and compilers/Python/CMake/git/Apple tools start normally. Environment variables go
+in front (see `documentation/platform/macos.md`).
+
 ### Benchmark
 
 ```text
@@ -454,8 +486,10 @@ so its throughput includes the final queue drain and excludes DWM/swapchain paci
 
 ### Backyard Water (scene 7) and the Fluid Solver
 
-These are parsed by DayScene, not by `ConfigRuntime`, and every one of them implies `--scene 7` for
-the Backyard ones. Every automated run also passes `--unattended`.
+These are parsed by DayScene, not by `ConfigRuntime`. The two in-process input tests select
+scene 7 automatically (a conflicting `--sceneFile` is an error); the other Backyard flags are
+normally used with `--scene 7` (the self-tests run their own solver, then exit). Every automated
+run also passes `--unattended`.
 
 ```text
 --backyard-selftest                run the thirteen water gates, then exit
@@ -471,8 +505,11 @@ the Backyard ones. Every automated run also passes `--unattended`.
 --backyard-spawn-seed N            fix the spawn and material RNG for a reproducible run
 --backyard-start MODE              scene 8 start (balls|water|lake); no effect on scene 7
 --backyard-pick-test               drive the pick/drag input path in-process, then exit
+                                   (selects scene 7; defaults --backyard-spawn 6 and
+                                   --backyard-spawn-seed 1; explicit values win)
 --backyard-pad-test                drive the gamepad grab (RT/LS/LT) and the pad quick actions
-                                   in-process with a synthetic pad, then exit; needs --backyard-spawn 2+
+                                   in-process with a synthetic pad, then exit
+                                   (selects scene 7; defaults --backyard-spawn to 2 when unset or < 2)
 --backyard-ball-probe N            log body 0 every N frames (see below)
 --backyard-mass-audit N            log the W-03 mass audit every N frames
 --fluid-selftest                   run the solver self-test, then exit
@@ -481,6 +518,16 @@ the Backyard ones. Every automated run also passes `--unattended`.
 --fluid-fixed-dt SECONDS           fixed solver step for a deterministic run
 --fluid-dump-volume FRAME          dump the alpha/velocity volume at a frame
 ```
+
+`--backyard-pick-test` selects scene 7 and defaults `--backyard-spawn` to 6 and
+`--backyard-spawn-seed` to 1 so a bare `--backyard-pick-test` is deterministic and passes; an
+explicit `--backyard-spawn N` or `--backyard-spawn-seed N` wins (including small spawn counts
+such as `--backyard-spawn 2`, which may fail). `--backyard-pad-test` still needs at least two
+balls in view: when `--backyard-spawn` is omitted it defaults it to 2, and an explicit value
+below 2 is raised to 2 with an info log. Both input tests reject `--sceneFile`, finish by
+themselves right after their dump request (exit 0 for PASS/SKIP, 1 for FAIL; the requested
+dump is still written before exit) and log `[BackyardPickTest] PASS|SKIP|FAIL` or
+`[BackyardPadTest] PASS|SKIP|FAIL`.
 
 **How many pressure sweeps run by default.** `WaterTunables::EffectivePressureIterations()` decides,
 and it is the same call the headless gates use:
@@ -537,6 +584,13 @@ lost; `bands` is the profile in eight 10 cm radial bands, which separates a *moa
 --autoStartRagdoll
 ```
 
+The accepted log levels are `error`, `info`, `debug`, `verbose`, `trace` and `0..4` (the default
+is `verbose`/3). `warn` is not a level: an unknown name prints
+`[config] Unknown logLevel '...'; expected error, info, debug, verbose, trace or 0..4; using ...`
+on stderr and keeps the fallback instead of silently accepting it; T8ditor prints the same
+warning for its `--logLevel`. Use `--logLevel error` for timing runs (validation scripts do);
+info/debug/verbose logging adds measurable overhead.
+
 Telemetry output is working-directory relative unless an absolute path is supplied. It is written on normal framework shutdown. Direct `exit()` dump paths can bypass telemetry flush; use `--keepRunning`, then close the window normally when telemetry output is required.
 
 ### Early-Exit Tools
@@ -549,7 +603,7 @@ These run before renderer startup:
 .\DayScene.exe --dumpShaderPermutations --shaderPermutationOutput shader_permutations.json
 ```
 
-`--game-selftest` returns 0 only when every gameplay test passes. `--validateGltf` returns nonzero when parsing or structural validation fails.
+`--game-selftest` returns 0 only when every gameplay test passes. `--validateGltf` returns nonzero when parsing or structural validation fails. The standalone compute, fluid, Backyard and WebGPU-recovery self-tests return 0 on PASS/SKIP/completion and 1 on failure; an interrupted run (window close or SIGTERM/SIGINT) logs `<tag> interrupted (...)` instead of `PASS` and returns 130 when no failure had been recorded, or 1 when a gate had already failed (see “Self-test windows and interruption”).
 
 ## Validation Rules
 
@@ -580,13 +634,16 @@ T8ditor has a separate minimal parser and defaults to D3D12:
 --mesh PATH
 --sceneFile PATH | --t8scene PATH
 --dump-frame N | --dumpFrame N
+--offscreen
 --logFile PATH
 --logLevel error|info|debug|verbose|trace|0..4
 --d3d12debug
 --postProcessMode compute|raster
 ```
 
-The developer launcher maps D3D11/D3D12 editor launches to D3D12 on x64 and ARM64, but to D3D11 on Win32 because that ImGui triplet omits the D3D12 backend. GL/Vulkan selections map to Vulkan. Direct T8ditor invocation accepts all four Windows APIs when the selected backend is available in that build.
+`--offscreen` on macOS uses a hidden window at the exact requested size (see `--offscreen` above); Linux/Deck keep the normal window type.
+
+The developer launcher maps D3D11/D3D12 editor launches to D3D12 on x64 and ARM64, but to D3D11 on Win32 because that ImGui triplet omits the D3D12 backend. GL/Vulkan selections map to Vulkan. Direct T8ditor invocation accepts all four Windows APIs when the selected backend is available in that build. T8ditor accepts the same `--logLevel` words as DayScene and also prints `[config] Unknown logLevel '...'` on stderr for an unknown value, keeping its previous level.
 
 ## Working Directory
 

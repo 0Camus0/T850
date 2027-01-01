@@ -6,7 +6,9 @@
 #   * LC_BUILD_VERSION platform MACOS and minos <= 14.0 (executables == 14.0)
 #   * no /Users, /opt/homebrew or build/vcpkg paths in Mach-O strings
 #   * --game-selftest runs from an extracted, read-only copy with a clean env
-#     and via T850.sh (writes land under HOME, never in the package)
+#     through scripts/macos/run-safe.sh (crash helper, GPU lock, time limit; the
+#     helper is built with BuildCrashStack.sh when missing, direct fallback with
+#     a warning) and via T850.sh (writes land under HOME, never in the package)
 #
 # Usage: VerifyMacRelease.sh --package T850-macOS-arm64-Release.zip
 set -euo pipefail
@@ -123,13 +125,28 @@ for macho in "${MACHOS[@]}"; do
 done
 
 # --- Clean-environment self-test from a copied, read-only location
+RUN_SAFE="${SOURCE_ROOT}/scripts/macos/run-safe.sh"
+CRASH_HELPER="${SOURCE_ROOT}/build/metal-port/crashstack-macos.dylib"
+BUILD_CRASH_STACK="${SCRIPT_DIR}/BuildCrashStack.sh"
+if [[ ! -f "${CRASH_HELPER}" && -f "${BUILD_CRASH_STACK}" ]]; then
+  t850_log "Crash helper missing; building with ${BUILD_CRASH_STACK}"
+  if ! bash "${BUILD_CRASH_STACK}"; then
+    t850_warn "BuildCrashStack.sh failed; running DayScene without the crash helper"
+  fi
+fi
+DAY_SELFTEST_CMD=(./DayScene --game-selftest --unattended)
+if [[ -f "${RUN_SAFE}" && -f "${CRASH_HELPER}" ]]; then
+  DAY_SELFTEST_CMD=("${RUN_SAFE}" 120 ./DayScene --game-selftest --unattended)
+elif [[ -f "${RUN_SAFE}" ]]; then
+  t850_warn "Crash helper missing (${CRASH_HELPER}); running DayScene without run-safe.sh"
+fi
 TEST_HOME="${TMP_DIR}/home"
 mkdir -p "${TEST_HOME}"
 chmod -R a-w "${PKG}"
 LOG="${TMP_DIR}/direct-selftest.log"
 RC=0
 (cd "${PKG}" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${TEST_HOME}" \
-  ./DayScene --game-selftest --unattended) >"${LOG}" 2>&1 || RC=$?
+  "${DAY_SELFTEST_CMD[@]}") >"${LOG}" 2>&1 || RC=$?
 PASS_COUNT="$(grep -c '^PASS ' "${LOG}" || true)"
 FAIL_COUNT="$(grep -c '^FAIL ' "${LOG}" || true)"
 t850_log "clean-env direct self-test: exit=${RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}"

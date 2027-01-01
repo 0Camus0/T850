@@ -9,6 +9,10 @@ Example (from T850/):
 Windows:
   python scripts\\validation\\check_scene2_aspect.py --api d3d12 ^
     --day-scene bin\\x64\\Release\\DayScene.exe
+
+On macOS DayScene runs through scripts/macos/run-safe.sh (crash helper, GPU lock,
+time limit); the crash helper is built with BuildCrashStack.sh when missing and
+the script falls back to a direct run with a warning if that is unavailable.
 """
 import argparse
 import json
@@ -19,6 +23,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROJECT = HERE.parents[1]  # T850 source root
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from macos_run_safe import macos_run_safe
 
 
 def default_exe():
@@ -37,6 +44,8 @@ def main():
                         help="optional --api value passed to DayScene")
     parser.add_argument("--shader-flow", default=None,
                         help="optional --shaderFlow value passed to DayScene")
+    parser.add_argument("--offscreen", action="store_true",
+                        help="pass --offscreen (macOS uses a hidden window at the requested size)")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--frame", type=int, default=2)
@@ -49,17 +58,21 @@ def main():
         return 1
     cwd = exe.parent
     before = {p.name for p in cwd.glob("dumps_*") if p.is_dir()}
-    cmd = [str(exe), "--unattended", "--scene", "2",
-           "--width", str(args.width), "--height", str(args.height),
-           "--dump-frame", str(args.frame), "--logLevel", "warn"]
+    day_args = ["--unattended", "--scene", "2",
+                "--width", str(args.width), "--height", str(args.height),
+                "--dump-frame", str(args.frame), "--logLevel", "error"]
     if args.api:
-        cmd += ["--api", args.api]
+        day_args += ["--api", args.api]
     if args.shader_flow:
-        cmd += ["--shaderFlow", args.shader_flow]
+        day_args += ["--shaderFlow", args.shader_flow]
+    if args.offscreen:
+        day_args += ["--offscreen"]
+    prefix, outer_timeout = macos_run_safe(exe, args.timeout)
+    cmd = prefix + day_args
     try:
         result = subprocess.run(cmd, cwd=str(cwd), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True,
-                                timeout=args.timeout)
+                                timeout=outer_timeout)
     except subprocess.TimeoutExpired:
         print(f"FAIL DayScene timed out after {args.timeout}s: {' '.join(cmd)}")
         return 1

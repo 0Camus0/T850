@@ -110,6 +110,7 @@ src/simulation/FluidDebugRenderer.cpp
   src/utils/ConfigRuntime.cpp
   src/utils/DeviceInfo.cpp
   src/utils/RuntimeProfile.cpp
+  src/utils/SelfTestEvents.cpp
   src/utils/ComputeKernelRegistry.cpp
   src/utils/ShaderPermutationDump.cpp
   src/utils/ShaderPrecompiler.cpp

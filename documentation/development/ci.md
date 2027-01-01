@@ -98,13 +98,16 @@ bash T850/scripts/macos/PrepareVcpkg.sh --no-bootstrap
 # 2. Build Release with the arm64-osx overlay triplet (minimum macOS 14.0)
 bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
 # 3. Gate: --game-selftest must exit 0 with exactly 78 PASS and 0 FAIL;
-#    check_shader_limits.py and check_sampler_registers.py must pass
+#    check_shader_limits.py and check_sampler_registers.py must pass.
+#    DayScene runs through scripts/macos/run-safe.sh; BuildCrashStack.sh builds
+#    the crash helper when missing (a build failure warns and falls back direct)
 bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
 # 4. Stage, rpath-fix, ad-hoc sign and zip the runtime
 bash T850/scripts/macos/PackageMacRelease.sh --configuration Release \
   --output T850/artifacts/macos/T850-macOS-arm64-Release.zip
 # 5. Audit the zip (otool/vtool/codesign/strings) and self-test it from a
-#    read-only extraction with a clean environment and via T850.sh
+#    read-only extraction with a clean environment (direct DayScene run goes
+#    through run-safe.sh with the same helper build/fallback) and via T850.sh
 bash T850/scripts/macos/VerifyMacRelease.sh \
   --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
 ```

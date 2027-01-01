@@ -252,7 +252,7 @@ Windows launcher state:
 | `api` | `"metal"` | Matches the Metal-only, translator-free iOS build. |
 | `metalShaderFlow` | `"auto"` | Native `.metal` first with translator fallback; the translator is compiled out, so this is native-only in practice. Validation still rejects `"spirv"` under `T850_METAL_NATIVE_ONLY`. |
 | `display.scene` | `7` | Backyard water scene — the populated startup scene the previous bundled launcher file ended up selecting on iOS. Override with `--scene N`. |
-| `display.width` / `height` | `1280` / `720` | Descriptor defaults only: the window is fullscreen with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so the drawable is the native pixel size of the display (`SDL_GetWindowSizeInPixels`). |
+| `display.width` / `height` | `1280` / `720` | Descriptor defaults only: the window is fullscreen with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so the drawable is the native pixel size of the display (`SDL_GetWindowSizeInPixels`). The literal LinuxFramework size check logs `[LinuxFramework] WARNING: requested window WxH, got AxB` when the descriptor differs from the drawable; `--offscreen` does not hide the fullscreen iOS window. |
 | `display.fullscreen` | `true` | Also forced in `LinuxFramework` on iOS. |
 | `devTools.logLevel` | `"info"` | Startup bundle/cache/config/log/dump path lines are emitted on the console and in the log file. |
 | `devTools.logToFile` / `logFile` | `true` / `"logs/T850.log"` | Persistent log under the writable cache directory (see Paths below). |
@@ -451,7 +451,10 @@ The default target on iOS is **`ios`**, selected when no `--target` / JSON
 pixel size at startup and on every resize/rotation: `LinuxFramework` takes
 `SDL_GetWindowSizeInPixels` before creating scenes and on
 `SDL_EVENT_WINDOW_RESIZED` / `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`, and
-`MetalDriver::ResizeSwapchain` updates the drawable. An upright drawable
+`MetalDriver::ResizeSwapchain` updates the drawable. The actual drawable size is
+also logged in `[LinuxFramework] Metal runtime ready (WxH)` before assets are
+created, and a requested descriptor that differs from it emits the literal
+window-size warning described in the `display.width`/`height` row above. An upright drawable
 (for example 1170×2532 on the iPhone 17e Simulator) therefore gets aspect
 1170/2532, not the 1280×720 launch default, and `snapshot.json` records the
 same ratio. On an upright phone (aspect < 1), scene cameras treat the

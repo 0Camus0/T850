@@ -31,6 +31,7 @@ never builds or runs anything.
 | `hlsl-portability` | an added `isfinite`, `isnan` or `isinf` (WebGPU aborts), or `Sample`, `SampleBias`, `SampleCmp`, `ddx` or `ddy` in a `CS_*.hlsl` kernel |
 | `gl-twins`, `fluid-constants` | `check_gl_twins.py` or `check_fluid_constants.py` failing, when kernels, twins, the manifest or `ComputeKernelRegistry.cpp` changed |
 | `build-lists` | a new `.cpp` missing from its vcxproj, its filters, the desktop `CMakeLists.txt` or `cmake/AndroidBuild.cmake`, or a deleted one still listed |
+| `android-sdl` | an `SDL...` include active under `OS_ANDROID` in a source `cmake/AndroidBuild.cmake` compiles, or in a repo header such a source reaches (Android builds without SDL3 headers/library) |
 | `json`, `python` | changed JSON that does not parse, or changed Python that does not compile |
 | `whitespace` | `git diff --check` findings, except in generated files (the CRLF GL twins) |
 
@@ -46,6 +47,19 @@ Warnings do not fail the run: locally modified machine files that are not staged
   `terrain/`, a fixed file list and two scenes; this check covers every added source.
 - DayScene has no live filters file: `App.vcxproj.filters` matches no project and is read only by
   `ValidateBuildRegistration.ps1`.
+
+`android-sdl` notes:
+
+- The Android target builds the sources in `cmake/AndroidBuild.cmake` without SDL3 headers or library.
+  An `#include <SDL3/SDL.h>` (or any `SDL...` include) that is active with `OS_ANDROID` defined in one of
+  those sources, or in a repo header they reach, fails; guard it with `#if !defined(OS_ANDROID)` or
+  `#ifndef OS_ANDROID` (an active `#ifdef OS_ANDROID` include still needs SDL). The check follows local
+  include resolution, guards against include cycles, and reports the include chain.
+- Conditions are evaluated for the Android target (`OS_ANDROID`, `__ANDROID__`, `ANDROID` and
+  `T850_ANDROID_NATIVE_ACTIVITY` defined; other OS/compiler macros undefined), including nested
+  `#if`/`#ifdef`/`#elif`/`#else`, `defined()`, `&&`/`||`/`!` and parentheses. `__has_include` checks the
+  Android include roots, so a `defined(OS_WINDOWS) && __has_include(...)` guarded include is inactive
+  rather than a false positive.
 
 ## 2. Gates by changed path
 

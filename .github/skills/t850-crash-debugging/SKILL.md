@@ -212,9 +212,14 @@ xcrun --sdk iphonesimulator clang -dynamiclib \
   -o build/metal-port/crashstack-iossim.dylib scripts/macos/crashstack.c
 ```
 
-**Standard way for macOS tests: `T850/scripts/macos/run-safe.sh`.** Run from
-the output directory (`T850/bin/macOS/Release`), with environment variables in
-front:
+**Standard way for macOS tests: `T850/scripts/macos/run-safe.sh`.** GPU
+programs start through it: DayScene, T8ditor, and validation scripts that drive
+them. Self-compiled programs that do not use the GPU (`hlsl2spv`, parsers, unit
+checks, in any folder) use `T850_LOCKED=1 T850/scripts/macos/run-safe.sh
+<seconds> <program> ...`: this skips the GPU queue while keeping the crash
+helper. Compilers, Python, CMake, git and Apple tools start normally without
+`run-safe.sh`. Environment variables go in front. Run from the output directory
+(`T850/bin/macOS/Release`) for DayScene/T8ditor:
 
 ```bash
 cd T850/bin/macOS/Release
@@ -229,8 +234,8 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
 (so the helper actually loads), checks the program's libraries first, exports
 `ASAN_OPTIONS`/`UBSAN_OPTIONS` (`detect_container_overflow=0`, `exitcode=77`),
 takes the GPU lock `/private/tmp/t850-gpu.lock` (`lockf -k -t 1800`) unless
-`T850_LOCKED=1` (set it only when already inside that lock), and applies the
-time limit. Do not wrap it in `lockf` or `timeout`. Why: macOS strips `DYLD_*`
+`T850_LOCKED=1` (set it when already inside that lock or for a non-GPU
+self-compiled program to skip the queue), and applies the time limit. Do not wrap it in `lockf` or `timeout`. Why: macOS strips `DYLD_*`
 whenever it starts its own tools (`timeout`, `perl`, `bash`, `sh`, `env`,
 `lockf`), so `DYLD_INSERT_LIBRARIES=... timeout ... ./DayScene` never loads the
 helper. Direct use works only when the program is started directly with no
@@ -254,7 +259,9 @@ SIGILL, SIGTRAP, SIGFPE) the helper prints `[CRASH] call stack:` and the
 backtrace to stderr and exits with `128+signal` (134 for SIGABRT, 139 for
 SIGSEGV), so macOS writes no crash report and shows no dialog. Run from the
 output directory so `dumps_metal_*`/`config.json` resolve beside the run and
-the `[CRASH]` stack lands in the same place. `scripts/ios/SmokeTestIOS.sh`
+the `[CRASH]` stack lands in the same place. Quick Objective-C checks also wrap
+`main` in `@try/@catch` and print the exception so an uncaught `NSException`
+never opens a dialog. `scripts/ios/SmokeTestIOS.sh`
 picks up `build/metal-port/crashstack-iossim.dylib` automatically when present
 (`--crash-helper` / `--no-crash-helper` override). For the full native Metal
 run procedure, see `t850-metal-backend`.

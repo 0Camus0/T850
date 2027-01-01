@@ -357,12 +357,16 @@ enum TextBasicParams {
     unsigned int width;
     unsigned int height;
     std::string title;
+    // Self-test runs that never present an interactive window create it hidden
+    // (SDL_WINDOW_HIDDEN on SDL platforms). Normal runs leave this false.
+    bool hiddenWindow;
     ApplicationDesc() {
       api = GraphicsApi::D3D11;
       width = 1280;
       height = 720;
       title = "My New Project";
       videoMode = VideoMode::WINDOWED;
+      hiddenWindow = false;
     }
   };
 

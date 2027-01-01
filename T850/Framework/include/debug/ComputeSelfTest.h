@@ -9,6 +9,7 @@ namespace t850 {
   class BaseDriver;
   class ComputeBuffer;
   class ComputePipeline;
+  class SelfTestEvents;
 
   class ComputeArithmeticWorkload {
   public:
@@ -35,10 +36,14 @@ namespace t850 {
   };
 
   // Runs a deterministic GPU arithmetic dispatch and validates its readback.
-  // Returns zero on success and nonzero on unsupported/error/mismatch.
-  int RunComputeArithmeticSelfTest(BaseDriver* driver);
-  int RunComputeImageSelfTest(BaseDriver* driver);
-  int RunComputeSelfTests(BaseDriver* driver);
+  // Returns zero on success, 1 on unsupported/error/mismatch and 130 when an
+  // optional SelfTestEvents quit request interrupted it (unless a failure was
+  // already recorded). events is optional: when supplied, long loops poll
+  // window/signal quit requests and log progress; an interrupted run stops
+  // without logging PASS.
+  int RunComputeArithmeticSelfTest(BaseDriver* driver, SelfTestEvents* events = nullptr);
+  int RunComputeImageSelfTest(BaseDriver* driver, SelfTestEvents* events = nullptr);
+  int RunComputeSelfTests(BaseDriver* driver, SelfTestEvents* events = nullptr);
 }
 
 #endif

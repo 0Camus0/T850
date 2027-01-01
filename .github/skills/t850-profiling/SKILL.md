@@ -51,6 +51,11 @@ and repeated matched runs rather than assuming a particular nanosecond cost.
   still register through the slow path; do not use them in loops.
 - Do not instrument Dawn entry points to measure Dawn overhead. That perturbs
   the cost being measured. Use a matched workload plus an ETW sampling profile.
+- Use `--logLevel error` for timing runs (the validation scripts
+  `backyard8_regression.py` and `check_scene2_aspect.py` do). The default is
+  `verbose`, and `warn` is not a valid level: an unknown `--logLevel` prints
+  `[config] Unknown logLevel ...` on stderr and keeps the fallback. Raise the
+  level only for a diagnostic run whose logging cost is not being measured.
 
 ## Comparison rules
 
@@ -176,12 +181,15 @@ Check these before trusting a number:
 
 ## Commands
 
+Timing runs pass `--logLevel error` (the default `verbose` and the invalid `warn` both add
+logging cost or print a fallback warning).
+
 ```powershell
 # Bounded built-in profiler check (not a CPU-only overhead measurement)
-.\DayScene.exe --api d3d12 --scene 1 --profileCpuOnly --profileFrames 120
+.\DayScene.exe --api d3d12 --scene 1 --profileCpuOnly --profileFrames 120 --logLevel error
 
 # Combined profiling and telemetry, with bounded exit
-.\DayScene.exe --api d3d12 --scene 6 --profileCpuOnly --profileFrames 600 --telemetry
+.\DayScene.exe --api d3d12 --scene 6 --profileCpuOnly --profileFrames 600 --telemetry --logLevel error
 
 # External presentation metrics, no engine changes
 & "$env:LOCALAPPDATA\T850Tools\PresentMon\v2.5.1\PresentMon-2.5.1-x64.exe" `
@@ -190,7 +198,7 @@ Check these before trusting a number:
 # Completion-qualified GPU timestamps; requires /p:T850EnableGpuProfiling=1
 .\DayScene.exe --api d3d12 --scene 1 --profileGpu `
   --profileGpuFrames 600 --profileGpuPasses render-graph `
-  --benchmarkNoPresent --benchmarkHoldFrame 3000 --benchmarkFrames 660
+  --benchmarkNoPresent --benchmarkHoldFrame 3000 --benchmarkFrames 660 --logLevel error
 
 # Cold x64 per-stage preparation matrix; native DXC and WebGPU boundaries differ
 & ..\..\..\.github\skills\t850-arm64-gpu-benchmark\scripts\Capture-X64ShaderCompilationMatrix.ps1

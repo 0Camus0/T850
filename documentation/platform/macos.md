@@ -220,6 +220,18 @@ unchanged. The same source built and run on Linux (Steam Deck, Vulkan):
 scenes 0–7 dumps are bit-identical to earlier Deck runs, the Quake start
 position is fixed, and `--game-selftest` reports 78 PASS.
 
+Offscreen/window-size and T8ditor verification (2026-12-31, Release, Apple M5):
+normal 1920x1080 Metal and Vulkan runs log `hidden=0`, one
+`[LinuxFramework] WARNING: requested window 1920x1080, got 1710x985`,
+`runtime ready (1710x985)` and dump a 1710x985 BackBuffer. `--offscreen` runs at
+1920x1080 and 3840x2160 on Metal and MoltenVK log `hidden=1`, no warning,
+`runtime ready` and `[Offscreen] Created 3 offscreen RTs` at the exact requested
+size and dump exact BackBuffers for DayScene scenes 1/7/8 (MoltenVK scene 8
+keeps its known PBF pipeline errors) and T8ditor (10 RTs, 0 `[ERROR]`).
+Compute/fluid/backyard selftests still PASS, pick PASS/fail/conflict exit codes
+are 0/1, `--logLevel warn` prints the unknown warning, and
+`check_scene2_aspect.py --offscreen` passes 1920x1080 on Metal and MoltenVK.
+
 ## Roots and prerequisites
 
 - Host: arm64 macOS (Apple Silicon). The CMake platform branch accepts `arm64` only.
@@ -292,9 +304,17 @@ an explicit `--sceneFile` or hosted scene document
 (`SceneTemplate::InitVars` errors when the path is empty and `CreateAssets`
 returns early). Use real content for gates:
 
-Every DayScene/T8ditor run on macOS goes through the crash-safe wrapper
-`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`; from the output
-directory the repository-relative form is `../../../scripts/macos/run-safe.sh`.
+GPU programs (DayScene, T8ditor, and validation scripts that drive them) go
+through the crash-safe wrapper `T850/scripts/macos/run-safe.sh <seconds>
+<program> [args...]`, which takes the GPU lock; from the output directory the
+repository-relative form is `../../../scripts/macos/run-safe.sh`. Self-compiled
+programs that do not use the GPU (`hlsl2spv`, parsers, unit checks, in any
+folder) use `T850_LOCKED=1 T850/scripts/macos/run-safe.sh <seconds> <program>
+...`: this skips the GPU queue while still loading the crash helper. Compilers,
+Python, CMake, git and Apple tools start normally without `run-safe.sh`.
+Environment variables go in front of the wrapper. Small Objective-C check
+programs also wrap `main` in `@try/@catch` and print the exception so an
+uncaught `NSException` never opens a crash dialog.
 It sets `DYLD_INSERT_LIBRARIES` directly in the child immediately before exec
 (macOS strips `DYLD_*` when it starts its own tools `timeout`, `perl`, `bash`,
 `sh`, `env` or `lockf`, so `DYLD_INSERT_LIBRARIES=... timeout ... ./DayScene`
@@ -305,11 +325,28 @@ first (exit 67), exports `ASAN_OPTIONS`/`UBSAN_OPTIONS`
 (`detect_container_overflow=0`, `exitcode=77`), takes the GPU lock
 `/private/tmp/t850-gpu.lock` (`lockf -k -t 1800`) unless `T850_LOCKED=1`, and
 applies the time limit. Do not wrap it in another `lockf` or `timeout`; set
-`T850_LOCKED=1` only when already inside that lock. Exit codes: 64 usage,
-65 missing helper (run `BuildCrashStack.sh`), 66 not a program, 67 missing
-library, 124 time limit, 77 ASan/UBSan build ended, 99 macOS wrote a crash
-report (stop and report). A crash prints `[CRASH] call stack:` and exits
-128+signal.
+`T850_LOCKED=1` only when already inside that lock or before `run-safe.sh` for a
+non-GPU self-compiled check program (skips the GPU queue, keeps the crash
+helper). Exit codes: 64 usage, 65 missing helper (run `BuildCrashStack.sh`), 66
+not a program, 67 missing library, 124 time limit, 77 ASan/UBSan build ended,
+99 macOS wrote a crash report (stop and report). A crash prints `[CRASH] call
+stack:` and exits 128+signal.
+
+**Window size and `--offscreen`.** A normal macOS window is clamped to the visible
+screen, so a requested 1920x1080 window renders at 1710x985 on the reference Mac
+(the engine takes the actual pixel size from `SDL_GetWindowSizeInPixels`). On
+macOS (non-iOS), `--offscreen` creates a hidden window (`SDL_WINDOW_HIDDEN`,
+logged as `hidden=1`) at the exact requested pixel size, so 1920x1080 and
+3840x2160 captures and timings render at the requested size and need no focus.
+When the actual window pixel size differs from the requested size at creation,
+the engine logs once `[LinuxFramework] WARNING: requested window WxH, got AxB`
+(no warning when exact) and then uses the actual size. Every run, including
+`--dump-frame`, logs `[LinuxFramework] Metal runtime ready (WxH)` (or
+`Vulkan runtime ready`) with the actual size before assets are created. T8ditor
+and `scripts/validation/check_scene2_aspect.py` accept `--offscreen`; Linux and
+Steam Deck keep their normal window type with it, and iOS fullscreen always uses
+the native drawable (logging the same warning when the requested descriptor
+differs from it).
 
 ```bash
 cd bin/macOS/Release
@@ -323,6 +360,11 @@ cd bin/macOS/Release
 # Scene 1 (DayScene, Sponza) deterministic frame dump -> dumps_metal_f120_*/
 ../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --scene 1 --width 1280 --height 720 \
   --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+
+# Exact-size offscreen capture: macOS creates a hidden window at the requested
+# size (use --offscreen for 1920x1080 / 3840x2160, or a normal window clamps)
+../../../scripts/macos/run-safe.sh 180 ./DayScene --api metal --scene 1 --offscreen \
+  --width 1920 --height 1080 --dump-frame 1 --unattended --logLevel info
 
 # Scene 2 (Quake3Mock) with the real Quake level — bare `--scene 2` loads the
 # demo helmet instead. File: T850/Assets/Scenes/Q3/q3dm6_mod_3.t8scene.
@@ -389,10 +431,11 @@ macOS-specific environment variables and switches:
 | Variable / switch | Purpose |
 |---|---|
 | `--api metal` / `--api vulkan` | Native Metal (default) or MoltenVK fallback. |
+| `--offscreen` | macOS (non-iOS): hidden window at the exact requested `--width`/`--height` (no screen clamp, no focus); normal windows clamp to the visible screen and log a size warning when they differ. Linux/Deck keep their normal window type. See Window size above. |
 | `--shaderFlow auto` / `metal` / `spirv` | Metal shader source flow: native `.metal` first with translator fallback (default), strict native MSL, or strict HLSL→SPIR-V→MSL translation. T8ditor accepts the same flag. |
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
-| `T850_LOCKED=1` | Set when already inside `/private/tmp/t850-gpu.lock`; `run-safe.sh` then does not take the GPU lock again. |
+| `T850_LOCKED=1` | Set when already inside `/private/tmp/t850-gpu.lock`, or before `run-safe.sh` for a non-GPU self-compiled program: skips the GPU queue and keeps the crash helper. |
 | `T850_METAL_FRAMES=1\|2\|3` | Number of frames in flight (default 2), for measurements. |
 | `T850_METAL_LOG_RINGS=1` | Log the largest use of the constant and argument rings every 30 frames (level `info`). |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
@@ -417,20 +460,47 @@ macOS-specific environment variables and switches:
   water uses `FluidParticles`/depth buffers.) `scripts/validation/backyard8_regression.py`
   is the scene 8 reference; a dump comparison against the Vulkan/MoltenVK
   baseline is not meaningful on macOS (see Known limitations).
-- `--game-selftest`: 78 `PASS` lines and exit 0.
-- `--compute-selftest --api metal`: `[ComputeSelfTest] PASS` and exit 0.
-- `--fluid-selftest --api metal`: `[FluidSelfTest] PASS`, exit 0.
+- `--game-selftest`: 78 `PASS` lines and exit 0 (no window).
+- `--compute-selftest --api metal`: `[ComputeSelfTest] PASS` and exit 0 (hidden window,
+  `hidden=1` in the `[LinuxFramework] Window centred ...` log; normal runs log `hidden=0`,
+  and `--offscreen` runs also log `hidden=1`).
+- Window-size logs: normal macOS runs log `hidden=0` and, when clamped, one
+  `[LinuxFramework] WARNING: requested window WxH, got AxB`; `--offscreen` runs log
+  `hidden=1` with no warning when exact. `[LinuxFramework] Metal runtime ready (WxH)`
+  (or `Vulkan runtime ready`) reports the actual size for every run, including dumps.
+- `--fluid-selftest --api metal`: `[FluidSelfTest] PASS`, exit 0 (hidden window).
 - `--scene 7 --backyard-selftest`: `[BackyardSelfTest] PASS: api=metal`
-  (13 gates; ~2–4 minutes as each step does GPU readbacks).
-- `backyard8_regression.py --api metal`: `RESULT: PASS` — all 9 captures plus
-  both level checks (lake −0.0434 m, water −0.1683 m).
+  (13 gates; ~2–4 minutes as each step does GPU readbacks; hidden window). Long loops log
+  `[BackyardSelfTest] progress: stage=... step=N of M` at info about every 5 s; a close or
+  SIGTERM stops cleanly with `[BackyardSelfTest] interrupted (...)`, no `PASS` line and exit
+  130 (or 1 if a gate had already failed). A direct SIGTERM to DayScene lets that 130 through;
+  `run-safe.sh`'s own time limit alarm still reports exit 124.
+- `--backyard-pick-test` (no `--scene`/`--backyard-spawn`/`--backyard-spawn-seed` needed):
+  selects scene 7, defaults `--backyard-spawn` to 6 and `--backyard-spawn-seed` to 1, logs
+  `[BackyardPickTest] PASS`, writes its dump and exits 0 by itself; a failing pick/pad test
+  also exits by itself with code 1 (PASS/SKIP exit 0). Explicit `--backyard-spawn N` and
+  `--backyard-spawn-seed N` win (for example `--backyard-spawn 2` uses 2 and exits 0 or 1 as
+  that run actually reports).
+- `backyard8_regression.py --api metal` and `check_scene2_aspect.py --api metal`: `RESULT: PASS` /
+  `PASS ... rc=0` — on macOS both run DayScene through `scripts/macos/run-safe.sh` via the shared
+  `scripts/validation/macos_run_safe.py` helper, building the crash helper with
+  `BuildCrashStack.sh` when missing (fallback direct run with a warning). No Python outer timeout
+  is applied on the run-safe path (run-safe owns the limit and may wait up to 1800 s for the GPU
+  lock); Windows/Linux/web keep their original timeout. The regression result is all 9 captures
+  plus both level checks (lake −0.0434 m, water −0.1683 m).
 - `--benchmark`: JSON with 600 frame samples, exit 0. Scene 1 on-screen after
   the private sampled-texture change measures 9.08 ms average, 8.82 ms
   median, 11.57 ms p95 at 1280x720 (earlier ~10.7–12.8 ms); the
   Vulkan/MoltenVK fallback measures 5.9–8.2 ms (122–168 fps) with 3 frames
   in flight. No-present scene 1 measures 5.66 ms average (median 5.24 ms,
   p95 7.77 ms) with `--benchmarkNoPresent --benchmarkFrames 1200`, down from
-  7.06 ms before the change (see Known limitations).
+  7.06 ms before the change (see Known limitations). Read
+  `[LinuxFramework] Metal runtime ready (WxH)` before quoting a resolution:
+  a normal 1920x1080 request clamps to 1710x985, while
+  `--offscreen --width 1920 --height 1080` renders at 1920x1080. The
+  per-scene frame-overlap table in
+  [metal-backend-plan.md](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work)
+  was recorded at 1710x985 through a normal window (requested 1920x1080).
 - T8ditor: loads `Scenes/DayScene.t8scene` on Metal (default) or Vulkan,
   renders the full editor UI, dumps 10 RTs at `--dump-frame 30`, and exits 0.
 
@@ -442,10 +512,13 @@ The GitHub Actions job `macos` (`.github/workflows/build.yml`, runner
 27.3 SDK and avoid runner default drift) builds DayScene and T8ditor in Release
 from the pinned vcpkg checkout with `T850/scripts/macos/BuildMacRelease.sh`,
 runs the gate `T850/scripts/macos/TestMacRelease.sh` (exit 0, exactly 78 `PASS`
-and 0 `FAIL`, plus `check_shader_limits.py` and `check_sampler_registers.py`),
-packages `T850-macOS-arm64-Release.zip` with
+and 0 `FAIL`, plus `check_shader_limits.py` and `check_sampler_registers.py`;
+DayScene runs through `run-safe.sh`, building the crash helper with
+`BuildCrashStack.sh` when missing and falling back to a direct run with a
+warning), packages `T850-macOS-arm64-Release.zip` with
 `T850/scripts/macos/PackageMacRelease.sh`, verifies it with
-`T850/scripts/macos/VerifyMacRelease.sh`, and uploads artifact
+`T850/scripts/macos/VerifyMacRelease.sh` (also `run-safe.sh` for the direct
+clean-env self-test, same helper build/fallback), and uploads artifact
 `T850-macOS-arm64-Release`. The same scripts run locally from a fresh clone
 with an empty `T850/Librerias/vcpkg` folder (the pinned gitlink revision is
 cloned and bootstrapped; default 3 parallel jobs, and `--jobs` above 3 is
@@ -508,6 +581,7 @@ measurements, skip semantics and release validation.
 | `xcrun: error: invalid active developer path` or Xcode license message | License not agreed / no Command Line Tools: `sudo xcodebuild -license accept`. |
 | Scene 8 PBF solver fails / black water on `--api vulkan` | Known MoltenVK argument-buffer MSL naming collision; use `--api metal` (default). |
 | `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with `run-safe.sh <seconds>` or combine with `--profileGpu`. |
+| `[LinuxFramework] WARNING: requested window WxH, got AxB` | The actual drawable differs from the requested size (normal macOS window clamped to the visible screen, or fullscreen/iOS native drawable). On macOS use `--offscreen` for an exact-size hidden window; read `[LinuxFramework] Metal runtime ready (WxH)` for the size actually rendered. |
 
 ## Known limitations
 
@@ -572,7 +646,11 @@ measurements, skip semantics and release validation.
 - `GetProcessRAM_MB()` in `Log.cpp` still reads Linux `/proc/self/status`, so
   macOS log lines show `[0MB]`.
 - The window does not request `SDL_WINDOW_HIGH_PIXEL_DENSITY`; on Retina
-  displays the swapchain stays at the requested logical size.
+  displays the swapchain stays at the requested logical size. A normal macOS
+  window is also clamped to the visible screen (requested 1920x1080 renders at
+  1710x985 on the reference Mac); use `--offscreen` for exact 1920x1080 or
+  3840x2160, which creates a hidden window at the requested pixel size and logs
+  a warning if any actual window size differs from the requested one.
 - Shader disk-cache artifacts under `Shaders/.t8shadercache` are per driver
   signature and rebuild on first run.
 

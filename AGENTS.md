@@ -105,6 +105,7 @@ them through the `.opencode/skills` link. Read the matching skill before you sta
 - `t850-build-run`
 - `t850-editor-extensions` (external/private editor hosts and static tools)
 - `t850-crash-debugging`
+- `t850-metal-backend` (native Metal backend: --api metal vs vulkan, shader flows, validation, frames/rings, readback, run-safe)
 - `t850-voxel-terrain`
 - `t850-visual-regression`
 - `t850-profiling` (profiler scopes, telemetry counters, upload instrumentation, external tooling)

@@ -101,8 +101,12 @@ addresses; releasing a vertex or index buffer also clears a pending bind that
 points at it, and destroying a shader clears the encoder's cached pipeline like
 `ClearPipelineCache`.
 
-Measured on an Apple M5 at 1920x1080, offscreen, fixed time step, frames 100-600,
-median of three rounds of the mean frame time in ms:
+Measured on an Apple M5 at 1710x985, offscreen, fixed time step, frames 100-600,
+median of three rounds of the mean frame time in ms (the run requested 1920x1080,
+but macOS clamped the normal window to the visible screen and the renderer used the
+resulting 1710x985 pixel size from `SDL_GetWindowSizeInPixels`; `--offscreen` now
+creates a hidden window that keeps the exact requested pixel size, so newer exact-size
+runs log the real size and must not be compared as 1920x1080 with this table):
 
 | Scene | One frame, before | Two frames | Three frames | CPU instructions per frame |
 |---|---:|---:|---:|---|

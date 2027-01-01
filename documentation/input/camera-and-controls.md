@@ -524,7 +524,11 @@ visible.
   second-finger push/pull in the browser.
 
 `scripts/validation/input_test.ps1` runs `--backyard-pick-test` and `--backyard-pad-test`, which
-drive these paths with a synthetic `InputManager` (no OS input). The pad test also checks that the
+drive these paths with a synthetic `InputManager` (no OS input). Both select scene 7 automatically
+and exit 0 on PASS/SKIP or 1 on FAIL after writing their dump. The pick test defaults
+`--backyard-spawn` to 6 and `--backyard-spawn-seed` to 1, with explicit values winning; the pad
+test defaults `--backyard-spawn` to 2 and raises an explicit value below 2 to 2. The pad test also
+checks that the
 camera stays still while the stick steers a held ball, and that A raises and B lowers it (0.945 m
 each on D3D12 and Vulkan; 0.000 m with the `moveUp`/`moveDown` lines removed). See
 `documentation/scenes/backyard-water-simulation.md`, section 12.

@@ -57,11 +57,18 @@ It writes to `bin/macOS-NativeOnly/Release`; `--shaderFlow spirv` is rejected.
 
 ## 2. Run Rules
 
-Every DayScene/T8ditor run on macOS goes through the crash-safe wrapper
-`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`. From the output
-directory the repository-relative form is `../../../scripts/macos/run-safe.sh`.
-Always pass `--unattended` and an explicit `--scene` (or `--sceneFile`);
-environment variables go in front:
+GPU programs (DayScene, T8ditor, and validation scripts that drive them) go
+through the crash-safe wrapper `T850/scripts/macos/run-safe.sh <seconds>
+<program> [args...]`, which takes the GPU lock; from the output directory the
+repository-relative form is `../../../scripts/macos/run-safe.sh`. Self-compiled
+programs that do not use the GPU (`hlsl2spv`, parsers, unit checks, in any
+folder) use `T850_LOCKED=1 T850/scripts/macos/run-safe.sh <seconds> <program>
+...`: this skips the GPU queue while still loading the crash helper. Compilers,
+Python, CMake, git and Apple tools start normally without `run-safe.sh`.
+Environment variables go in front of the wrapper. Always pass `--unattended`
+and an explicit `--scene` (or `--sceneFile`) to DayScene; small Objective-C
+check programs also wrap `main` in `@try/@catch` and print the exception so an
+uncaught `NSException` never opens a dialog:
 
 ```bash
 cd T850/bin/macOS/Release
@@ -81,9 +88,10 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
   works only when the program is started directly with no intervening tool.
 - `run-safe.sh` takes the GPU lock itself (`lockf -k -t 1800
   /private/tmp/t850-gpu.lock`) and applies the time limit (exit 124), so do
-  **not** wrap it in another `lockf` or `timeout`. Set `T850_LOCKED=1` only when
-  the process is already inside that GPU lock. Do not run GPU work while someone
-  measures performance.
+  **not** wrap it in another `lockf` or `timeout`. Set `T850_LOCKED=1` when the
+  process is already inside that GPU lock, or before `run-safe.sh` for a
+  non-GPU self-compiled program (skips the GPU queue, keeps the crash helper).
+  Do not run GPU work while someone measures performance.
 - It also checks the program's linked libraries first (exit 67), exports
   `ASAN_OPTIONS`/`UBSAN_OPTIONS` with `detect_container_overflow=0` and
   `exitcode=77` (address/UB sanitizer builds end with 77 instead of aborting),
@@ -114,8 +122,23 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
 - `MTL_DEBUG_LAYER=1` enables Metal API validation; read its output before
   trusting a silent exit. Zero `[ERROR]` lines and an exit code of 0 are both
   required.
+- **Check the real size before quoting any timing or resolution.** Read
+  `[LinuxFramework] Metal runtime ready (WxH)` from the run log (logged before
+  `CreateAssets`, so even `--dump-frame` runs have it), plus
+  `[Metal] Driver initialized: device='...' (WxH)` and, for offscreen render
+  targets, `[Offscreen] Created ... (WxH)`. Do not trust the requested
+  `--width/--height` alone: a normal macOS window is clamped to the visible
+  screen (for example requested 1920x1080 renders at 1710x985 and logs
+  `[LinuxFramework] WARNING: requested window 1920x1080, got 1710x985`). On
+  macOS `--offscreen` now creates a hidden window (`SDL_WINDOW_HIDDEN`, logged
+  as `hidden=1`) at the exact requested pixel size, with no mismatch warning;
+  use it for 1920x1080/3840x2160 captures and timings. The per-scene
+  frame-overlap timing table in `metal-backend-plan.md` was measured at
+  1710x985 (requested 1920x1080), not at 1920x1080.
 - Run T8ditor the same way (`../../../scripts/macos/run-safe.sh 120 ./T8ditor
   --api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30 --unattended`).
+  Add `--offscreen` to T8ditor (or DayScene) to get a hidden window at the exact
+  requested size on macOS; verify the logged size as above.
 - Remove generated `dumps_*`, `logs/`, `Shaders/.t8shadercache` from the
   source tree after runs unless they are evidence being kept.
 

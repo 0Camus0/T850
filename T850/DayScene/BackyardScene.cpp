@@ -1675,7 +1675,7 @@ void BackyardScene::RunPickTestStep() {
       if (d < best) { best = d; m_pickTestVictim = static_cast<int>(index); }
     }
     if (!check(m_pickTestTarget >= 0 && m_pickTestVictim >= 0,
-               "two balls are in view (run with --backyard-spawn 2 or more)")) {
+               "two balls are in view (pick-test default is --backyard-spawn 6)")) {
       finish();
       return;
     }
@@ -2121,63 +2121,64 @@ void BackyardScene::DrawWindGizmo() {
 }
 
 void BackyardScene::OnDraw() {
-  if (!m_assetsCreated) return;
-  if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle))
-    water->SetVisible(!m_hideWater);
-  m_renderContainer.Execute(pFramework->pVideoDriver, m_deltaSeconds);
+  if (m_assetsCreated) {
+    if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle))
+      water->SetVisible(!m_hideWater);
+    m_renderContainer.Execute(pFramework->pVideoDriver, m_deltaSeconds);
 #ifdef OS_ANDROID
-  if (m_fluidDebugView.Any() || m_showWind)
-    pFramework->pVideoDriver->SetPrePresentOverlayCallback([this]() { DrawFluidDebug(); DrawWindGizmo(); });
+    if (m_fluidDebugView.Any() || m_showWind)
+      pFramework->pVideoDriver->SetPrePresentOverlayCallback([this]() { DrawFluidDebug(); DrawWindGizmo(); });
 #else
-  DrawFluidDebug();
-  DrawWindGizmo();
+    DrawFluidDebug();
+    DrawWindGizmo();
 #endif
 
-  // The probe's readbacks stall the GPU, so skip them when nothing would be logged.
-  if (m_fluidReady && t850::Log::GetMaxLevel() >= t850::Log::LVL_INFO) {
-    static int probeFrame = 0;
-    if (++probeFrame % 60 == 0) {
-      t850::FluidSimulation::Diagnostics diagnostics;
-      if (m_fluid.ReadDiagnostics(pFramework->pVideoDriver, diagnostics))
-        T8_LOG_INFO("[Backyard][fluid] samples=%u meanSpeed=%.4f maxSpeed=%.4f nonFinite=%u",
-                    diagnostics.samples, diagnostics.meanSpeed, diagnostics.maxSpeed, diagnostics.nonFinite);
-      const t850::FluidSphere& s = m_fluid.DroppedSphere();
-      T8_LOG_INFO("[Backyard][sphere] y=%.3f vy=%.3f submerged=%.2f enabled=%d t=%.2f",
-                  s.y, s.vy, s.submerged, s.enabled ? 1 : 0, m_fluid.SimulationTime());
-      // Rendered surface elevation relative to the authored water plane, read from the
-      // texture the vertex shader displaces with. The profile is the only way to tell a
-      // dimple that tracks the body apart from waves that propagate: a rendered frame
-      // cannot show the difference.
-      std::vector<float> surface;
-      if (m_fluid.ReadSurface(pFramework->pVideoDriver, surface)) {
-        const t850::FluidSettings& fs = m_fluid.Settings();
-        const uint32_t w = fs.width, dep = fs.depth;
-        auto delta = [&](uint32_t x, uint32_t z) {
-          return surface[(x + static_cast<size_t>(w) * z) * 4];
-        };
-        float minH = 1e9f, maxH = -1e9f, sum = 0.0f, sumSq = 0.0f;
-        for (uint32_t z = 0; z < dep; ++z) {
-          for (uint32_t x = 0; x < w; ++x) {
-            const float d = delta(x, z);
-            minH = (std::min)(minH, d);
-            maxH = (std::max)(maxH, d);
-            sum += d;
-            sumSq += d * d;
+    // The probe's readbacks stall the GPU, so skip them when nothing would be logged.
+    if (m_fluidReady && t850::Log::GetMaxLevel() >= t850::Log::LVL_INFO) {
+      static int probeFrame = 0;
+      if (++probeFrame % 60 == 0) {
+        t850::FluidSimulation::Diagnostics diagnostics;
+        if (m_fluid.ReadDiagnostics(pFramework->pVideoDriver, diagnostics))
+          T8_LOG_INFO("[Backyard][fluid] samples=%u meanSpeed=%.4f maxSpeed=%.4f nonFinite=%u",
+                      diagnostics.samples, diagnostics.meanSpeed, diagnostics.maxSpeed, diagnostics.nonFinite);
+        const t850::FluidSphere& s = m_fluid.DroppedSphere();
+        T8_LOG_INFO("[Backyard][sphere] y=%.3f vy=%.3f submerged=%.2f enabled=%d t=%.2f",
+                    s.y, s.vy, s.submerged, s.enabled ? 1 : 0, m_fluid.SimulationTime());
+        // Rendered surface elevation relative to the authored water plane, read from the
+        // texture the vertex shader displaces with. The profile is the only way to tell a
+        // dimple that tracks the body apart from waves that propagate: a rendered frame
+        // cannot show the difference.
+        std::vector<float> surface;
+        if (m_fluid.ReadSurface(pFramework->pVideoDriver, surface)) {
+          const t850::FluidSettings& fs = m_fluid.Settings();
+          const uint32_t w = fs.width, dep = fs.depth;
+          auto delta = [&](uint32_t x, uint32_t z) {
+            return surface[(x + static_cast<size_t>(w) * z) * 4];
+          };
+          float minH = 1e9f, maxH = -1e9f, sum = 0.0f, sumSq = 0.0f;
+          for (uint32_t z = 0; z < dep; ++z) {
+            for (uint32_t x = 0; x < w; ++x) {
+              const float d = delta(x, z);
+              minH = (std::min)(minH, d);
+              maxH = (std::max)(maxH, d);
+              sum += d;
+              sumSq += d * d;
+            }
           }
+          const float count = static_cast<float>(w * dep);
+          const float mean = sum / count;
+          T8_LOG_INFO("[Backyard][surface] delta vs water plane (m): min=%.4f max=%.4f mean=%.4f rms=%.4f",
+                      minH, maxH, mean, std::sqrt((std::max)(sumSq / count - mean * mean, 0.0f)));
+          const float rowF = (s.z - fs.basinMinZ) / fs.cellSize;
+          const uint32_t row = static_cast<uint32_t>((std::min)((std::max)(rowF, 0.0f), static_cast<float>(dep - 1)));
+          char line[32];
+          std::string profile;
+          for (uint32_t x = 0; x < w; x += 4) {
+            std::snprintf(line, sizeof(line), " %+.0f", delta(x, row) * 100.0f);
+            profile += line;
+          }
+          T8_LOG_INFO("[Backyard][columns] surface delta (cm) along X, z=%u:%s", row, profile.c_str());
         }
-        const float count = static_cast<float>(w * dep);
-        const float mean = sum / count;
-        T8_LOG_INFO("[Backyard][surface] delta vs water plane (m): min=%.4f max=%.4f mean=%.4f rms=%.4f",
-                    minH, maxH, mean, std::sqrt((std::max)(sumSq / count - mean * mean, 0.0f)));
-        const float rowF = (s.z - fs.basinMinZ) / fs.cellSize;
-        const uint32_t row = static_cast<uint32_t>((std::min)((std::max)(rowF, 0.0f), static_cast<float>(dep - 1)));
-        char line[32];
-        std::string profile;
-        for (uint32_t x = 0; x < w; x += 4) {
-          std::snprintf(line, sizeof(line), " %+.0f", delta(x, row) * 100.0f);
-          profile += line;
-        }
-        T8_LOG_INFO("[Backyard][columns] surface delta (cm) along X, z=%u:%s", row, profile.c_str());
       }
     }
   }
@@ -2198,7 +2199,17 @@ void BackyardScene::OnDraw() {
         {m_renderContainer.Graph().GetRTHandle("Deferred"), t850::BaseDriver::DEPTH_ATTACHMENT, "WaterDepth"}};
     m_dumper.DumpFrame(
         pFramework->pVideoDriver, m_camera, m_lightCamera, SceneProp, targets, m_deltaSeconds);
-    if (m_dumper.ShouldExit()) std::exit(0);
+  }
+  // The in-process input tests end through a dump request. Exit as soon as the dump
+  // is written even if --keepRunning is set, so a finished pick/pad test never waits
+  // for a window loop; normal dumps keep using ShouldExit(). A failed test exits 1
+  // while ordinary dumps and passing/SKIP tests keep exit 0.
+  const bool pickTestDone = s_pickTest && m_pickTestDone;
+  const bool padTestDone = s_padTest && m_padTestDone;
+  if (m_dumper.ShouldExit() || pickTestDone || padTestDone) {
+    const bool testFailed = (pickTestDone && m_pickTestFailures != 0) ||
+                            (padTestDone && m_padTestFailures != 0);
+    std::exit(testFailed ? 1 : 0);
   }
 }
 

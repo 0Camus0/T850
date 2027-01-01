@@ -1195,8 +1195,19 @@ back-solves density, so editing either updates the other without them fighting e
 - `--backyard-spawn N` drops N extra balls at startup; `--backyard-pick-test` exercises Ctrl +
   click picking, dragging into another ball, release and re-grab by feeding a synthetic
   `InputManager` to `BackyardScene::ProcessSceneInput` (no OS input), logs
-  `[BackyardPickTest] PASS|FAIL`, and dumps a frame with the ball held at a logged pixel. Run it
-  with `--unattended --regressionFixedDt 0.0033 --backyard-spawn 6`.
+  `[BackyardPickTest] PASS|FAIL|SKIP`, and dumps a frame with the ball held at a logged pixel.
+  It selects scene 7 automatically (a conflicting `--sceneFile` is an error), defaults
+  `--backyard-spawn` to 6 and `--backyard-spawn-seed` to 1 so a bare run is deterministic, and
+  lets explicit `--backyard-spawn N` / `--backyard-spawn-seed N` win (including a small spawn
+  count that may fail). It finishes by itself after writing the dump, with exit 0 for PASS/SKIP
+  and 1 for FAIL (`--unattended --regressionFixedDt 0.0033 --backyard-spawn 6` remains a valid
+  longer run).
+- `--backyard-pad-test` uses scene 7 and the same exit codes, defaults/raises `--backyard-spawn`
+  to at least 2, and finishes after its dump; `--backyard-selftest`
+  and `--fluid-selftest` create a hidden window, log `[BackyardSelfTest] progress: stage=...
+  step=N of M` about every 5 s at info, and stop cleanly on window close or SIGTERM with
+  `[BackyardSelfTest] interrupted (...)` and exit 130 when no gate failed (1 if one had);
+  no `PASS` line is printed.
 - `T850\scripts\validation` holds the reviewer's scripts (`telemetry.ps1`, `perf.ps1`,
   `bisect_perf.ps1`, `input_test.ps1`, `cmp_ppm.py`, `ppm2png.py`); they write under
   `T850\build\diag` and take `-ExeDir`/`-OutRoot` if another layout is needed. `backyard-diag`

@@ -152,6 +152,11 @@ int ParseLogLevel(const std::string& value, int fallback) {
   if (lowered == "debug" || lowered == "2") return 2;
   if (lowered == "verbose" || lowered == "3") return 3;
   if (lowered == "trace" || lowered == "4") return 4;
+  const char* fallbackName = fallback <= 0 ? "error" : fallback == 1 ? "info"
+    : fallback == 2 ? "debug" : fallback == 3 ? "verbose" : "trace";
+  std::cerr << "[config] Unknown logLevel '" << value
+            << "'; expected error, info, debug, verbose, trace or 0..4; using "
+            << fallbackName << ".\n";
   return fallback;
 }
 
@@ -1050,9 +1055,13 @@ void PrintHelp() {
     << "  --backyard-no-ball                 Run the gates without the scripted ball\n"
     << "  --backyard-cell-size <metres>      Override the derived cell size (debug)\n"
     << "  --backyard-spawn <N>               Spawn N extra balls as soon as the solver is ready\n"
+    << "                                      (pick test defaults to 6; pad test defaults to 2)\n"
     << "  --backyard-spawn-seed <N>          Fix the spawn/random-material RNG for a reproducible run\n"
-    << "  --backyard-pick-test               Drive the real pick/drag path in-process, then exit\n"
-    << "  --backyard-pad-test                Drive the gamepad grab and pad quick actions in-process, then exit\n"
+    << "  --backyard-pick-test               Drive the real pick/drag path in-process (selects scene 7;\n"
+    << "                                      defaults --backyard-spawn 6, --backyard-spawn-seed 1),\n"
+    << "                                      then exits 0 (PASS/SKIP) or 1 (FAIL)\n"
+    << "  --backyard-pad-test                Drive the gamepad grab and pad quick actions in-process\n"
+    << "                                      (selects scene 7; defaults --backyard-spawn to 2), then exit 0/1\n"
     << "  --backyard-ball-probe <N>          Log body 0's state plus the radial surface profile every N\n"
     << "                                      frames: level vs plane, current, ring-far, covered min-ring,\n"
     << "                                      10 cm bands. The only instrument that sees a local moat\n"

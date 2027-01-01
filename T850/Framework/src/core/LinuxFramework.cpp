@@ -541,6 +541,20 @@ namespace t850 {
       flags |= SDL_WINDOW_FULLSCREEN;
     }
 #endif
+    // Compute/fluid/backyard self-tests never present an interactive window; a hidden
+    // window still gives Vulkan/Metal a real surface and drawable. On macOS an offscreen
+    // run also uses a hidden window because macOS clamps a normal window to the visible
+    // screen (so a requested 1920x1080 or 3840x2160 would render at ~1710x985); the hidden
+    // window keeps the exact requested pixel size. Linux/Deck keep their normal window type.
+    bool hideWindow = aplicationDescriptor.hiddenWindow;
+#if defined(OS_MAC) && !defined(OS_IOS)
+    if (g_config.flags.offscreen) hideWindow = true;
+#endif
+    if (hideWindow) {
+      flags |= SDL_WINDOW_HIDDEN;
+    }
+    const unsigned int requestedWidth = aplicationDescriptor.width;
+    const unsigned int requestedHeight = aplicationDescriptor.height;
 
     // Centred on the primary display rather than at the desktop origin, which is the leftmost
     // monitor. Wayland compositors ignore the position and place the window themselves.
@@ -560,8 +574,10 @@ namespace t850 {
     }
     const char* displayName = SDL_GetDisplayName(display);
     const char* videoDriver = SDL_GetCurrentVideoDriver();
-    T8_LOG_INFO("[LinuxFramework] Window centred on primary display '%s' (video driver %s)",
-                displayName ? displayName : "unknown", videoDriver ? videoDriver : "unknown");
+    const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(m_pWindow);
+    T8_LOG_INFO("[LinuxFramework] Window centred on primary display '%s' (video driver %s, hidden=%d)",
+                displayName ? displayName : "unknown", videoDriver ? videoDriver : "unknown",
+                (windowFlags & SDL_WINDOW_HIDDEN) ? 1 : 0);
 #if !defined(OS_IOS)
     // iOS: SDL_StartTextInput focuses SDL's hidden text field and raises the software
     // keyboard; imgui_impl_sdl3 starts/stops text input on demand when a field is active.
@@ -571,8 +587,14 @@ namespace t850 {
     int pixelWidth = 0;
     int pixelHeight = 0;
     if (SDL_GetWindowSizeInPixels(m_pWindow, &pixelWidth, &pixelHeight)) {
-      aplicationDescriptor.width = static_cast<unsigned int>((std::max)(1, pixelWidth));
-      aplicationDescriptor.height = static_cast<unsigned int>((std::max)(1, pixelHeight));
+      const unsigned int actualWidth = static_cast<unsigned int>((std::max)(1, pixelWidth));
+      const unsigned int actualHeight = static_cast<unsigned int>((std::max)(1, pixelHeight));
+      if (actualWidth != requestedWidth || actualHeight != requestedHeight) {
+        T8_LOG_INFO("[LinuxFramework] WARNING: requested window %ux%u, got %ux%u",
+                    requestedWidth, requestedHeight, actualWidth, actualHeight);
+      }
+      aplicationDescriptor.width = actualWidth;
+      aplicationDescriptor.height = actualHeight;
     }
 #if defined(OS_IOS)
     // The iOS drawable is the real viewport (portrait or rotated); publish it before
@@ -609,14 +631,15 @@ namespace t850 {
         return;
       }
     }
-    RefreshEngineContextFromGlobals();
-    pBaseApp->CreateAssets();
-    pVideoDriver->BuildPipelineObjects();
-
+    // Log the active window/drawable size before CreateAssets: a frame-dump run exits
+    // from inside CreateAssets, so this is the size every run actually rendered at.
     T8_LOG_INFO("[LinuxFramework] %s runtime ready (%ux%u)",
                 api == GraphicsApi::METAL ? "Metal" : "Vulkan",
                 aplicationDescriptor.width,
                 aplicationDescriptor.height);
+    RefreshEngineContextFromGlobals();
+    pBaseApp->CreateAssets();
+    pVideoDriver->BuildPipelineObjects();
   }
 
   void LinuxFramework::ReleaseMouseMode() {

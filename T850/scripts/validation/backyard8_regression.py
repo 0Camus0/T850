@@ -13,6 +13,10 @@ Example:
 Windows:
   python scripts\validation\backyard8_regression.py --api d3d12 ^
     --day-scene bin\x64\Release\DayScene.exe
+
+On macOS DayScene runs through scripts/macos/run-safe.sh (crash helper, GPU lock,
+time limit); the crash helper is built with BuildCrashStack.sh when missing and
+the script falls back to a direct run with a warning if that is unavailable.
 """
 import argparse
 import json
@@ -32,6 +36,9 @@ DEFAULT_ASSETS = PROJECT / "Assets" / "Scenes" / "Backyard8Fluid.json"
 DEFAULT_REFS = HERE / "backyard8_references.json"
 PREFIX = "dumps_"
 CHANNELS = 3
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from macos_run_safe import macos_run_safe
 
 
 def read_ppm(path):
@@ -120,11 +127,11 @@ def run_capture(exe, assets, api, mode, frame, timeout, shader_flow=None):
     for old in cwd.glob(f"{PREFIX}{api}_f{frame}_*"):
         if old.is_dir():
             shutil.rmtree(old, ignore_errors=True)
-    args = [str(exe), "--unattended", "--api", api, "--scene", "8",
+    args = ["--unattended", "--api", api, "--scene", "8",
             "--backyard-no-hud", "--backyard-start", "water",
             "--width", "960", "--height", "540",
             "--regressionFixedDt", "0.0166667", "--postProcessMode", "compute",
-            "--dump-frame", str(frame), "--logLevel", "warn"]
+            "--dump-frame", str(frame), "--logLevel", "error"]
     if shader_flow:
         args += ["--shaderFlow", shader_flow]
     if mode == "spheres":
@@ -136,9 +143,10 @@ def run_capture(exe, assets, api, mode, frame, timeout, shader_flow=None):
         args += ["--fluid-config", str(cfg_path)]
     else:
         args += ["--fluid-render", mode]
-    result = subprocess.run(args, cwd=str(cwd), env=environment(),
+    prefix, outer_timeout = macos_run_safe(exe, timeout)
+    result = subprocess.run(prefix + args, cwd=str(cwd), env=environment(),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=timeout)
+                            text=True, timeout=outer_timeout)
     if result.returncode != 0:
         return None, f"exit {result.returncode}: {result.stdout[-500:]}"
     dump = find_dump(cwd, api, frame)
@@ -176,17 +184,18 @@ def run_level(exe, api, start, timeout, shader_flow=None):
         env = environment()
         env["T850_PBF_DUMP"] = "1800"
         env["T850_PBF_DUMP_DIR"] = tmp
-        args = [str(exe), "--unattended", "--api", api, "--scene", "8",
+        args = ["--unattended", "--api", api, "--scene", "8",
                 "--backyard-no-hud", "--width", "640", "--height", "360",
                 "--regressionFixedDt", "0.0166667", "--postProcessMode", "compute",
-                "--dump-frame", "1800", "--logLevel", "warn"]
+                "--dump-frame", "1800", "--logLevel", "error"]
         if shader_flow:
             args += ["--shaderFlow", shader_flow]
         if start == "water":
             args += ["--backyard-start", "water"]
-        result = subprocess.run(args, cwd=str(exe.parent), env=env,
+        prefix, outer_timeout = macos_run_safe(exe, timeout)
+        result = subprocess.run(prefix + args, cwd=str(exe.parent), env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=timeout)
+                                text=True, timeout=outer_timeout)
         if result.returncode != 0:
             return None, f"exit {result.returncode}: {result.stdout[-500:]}"
         csv_path = Path(tmp) / "pbf_f1800.csv"

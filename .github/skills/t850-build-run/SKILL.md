@@ -138,6 +138,51 @@ Add `--unattended` to every DayScene run an agent or script starts: the window i
 activated and the app never captures the mouse. Never move or click the real cursor or send
 keystrokes; test input in-process (for example `--backyard-pick-test`).
 
+On macOS GPU programs (DayScene, T8ditor, and validation scripts that drive them) go through
+`T850/scripts/macos/run-safe.sh <seconds> <program> [args...]` with environment variables in
+front (it is not wrapped in `lockf`/`timeout`; see `t850-crash-debugging`). Compilers, Python,
+CMake, git and Apple tools start normally without `run-safe.sh`. Self-compiled programs that do
+not use the GPU (`hlsl2spv`, parsers, unit checks, in any folder) use
+`T850_LOCKED=1 T850/scripts/macos/run-safe.sh <seconds> <program> ...` to skip the GPU queue
+while keeping the crash helper. Small Objective-C checks also wrap `main` in `@try/@catch` and
+print the exception so an uncaught `NSException` never opens a dialog. The validation scripts
+`backyard8_regression.py` and `check_scene2_aspect.py` run DayScene through run-safe
+automatically on macOS via the shared `scripts/validation/macos_run_safe.py` helper and build
+`build/metal-port/crashstack-macos.dylib` with `BuildCrashStack.sh` when missing (they print a
+warning and fall back to a direct run if the helper cannot be built). On macOS the helper passes
+no Python subprocess timeout when run-safe is used: run-safe owns the time limit and may wait up
+to 1800 s for the GPU lock (Windows/Linux/web keep their original `timeout`).
+
+On macOS `--offscreen` creates a hidden window at the exact requested `--width`/`--height`
+(normal macOS windows clamp to the visible screen, e.g. requested 1920x1080 renders at
+1710x985). T8ditor and `check_scene2_aspect.py --offscreen` pass it through; Linux/Steam Deck
+keep their normal window type. Logs report the actual size in
+`[LinuxFramework] Metal runtime ready (WxH)` and log one
+`[LinuxFramework] WARNING: requested window WxH, got AxB` when a window's actual size differs
+from the requested one. Use `--offscreen` for exact-size captures/timings and check the logged
+size before quoting a resolution.
+
+### Self-test windows, progress and exit codes
+
+- `--compute-selftest`, `--fluid-selftest`, `--backyard-selftest` and
+  `--webgpu-recovery-selftest` create their SDL window hidden (`SDL_WINDOW_HIDDEN`); a normal run
+  stays visible (`[LinuxFramework] Window centred ... hidden=0` versus `hidden=1`).
+  `--game-selftest` runs before framework startup and has no window.
+- Long self-test loops pump window-close events and SIGTERM/SIGINT every few steps, log
+  `[<Test>] progress: stage=... step=N of M` at info about every 5 s, and on a close/SIGTERM
+  stop cleanly with `[<Test>] interrupted (<reason>) at step ...`, exit **130** when no gate
+  failed (1 if a gate had already failed) and print no `PASS` line. `run-safe.sh` timeout alarm
+  returns 124; direct SIGTERM to DayScene returns 130. Allow 600 s for `--backyard-selftest`.
+- `--backyard-pick-test` selects scene 7 automatically, rejects a conflicting `--sceneFile`,
+  defaults `--backyard-spawn` to 6 and `--backyard-spawn-seed` to 1, and finishes by itself
+  after its dump (exit 0 PASS/SKIP, 1 FAIL); explicit `--backyard-spawn N` or
+  `--backyard-spawn-seed N` wins, including small spawn counts that may fail.
+  `--backyard-pad-test` selects scene 7, rejects a conflicting `--sceneFile`, keeps the
+  default/raise-to-2 spawn rule, and exits 0 PASS/SKIP or 1 FAIL.
+- `--logLevel` accepts only `error`, `info`, `debug`, `verbose`, `trace`, `0..4`; `warn` is not a
+  level (an unknown value prints `[config] Unknown logLevel ...` and keeps the fallback). Use
+  `--logLevel error` for timing runs.
+
 ### Gameplay suite
 
 ```powershell
@@ -153,7 +198,9 @@ Any fail blocks completion. For external editor hosts, also use the
 The default consecutive recreation budget is 3. Override it with
 `--webgpuRecoveryAttempts <1..10>`. Use `--webgpu-recovery-selftest` for one
 recoverable loss and `--webgpu-recovery-stress-selftest` to prove three
-recreations followed by clean exhaustion on the fourth loss.
+recreations followed by clean exhaustion on the fourth loss. Stress replenishment exhaustion
+exits 0; a window close/Escape/gamepad-back/SIGINT/SIGTERM interruption on Win32 logs
+`[WebGPURecoverySelfTest] interrupted (<reason>)` and exits 130.
 
 ### Offline glTF
 

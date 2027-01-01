@@ -70,7 +70,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
 
   // Minimal CLI: --api {d3d12|d3d11|vulkan|gl|metal (Apple only)}, --width N, --height N,
   // --logFile PATH, --logLevel {error|info|debug|verbose|trace|0..4}, --mesh PATH,
-  // --dump-frame N.
+  // --dump-frame N, --offscreen (macOS uses a hidden window at the requested size).
   // Default API is D3D12 (Metal on Apple).
   int   logLevel = 3;
   std::string logFile;
@@ -100,6 +100,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
     else if (a == "--mesh"   && i + 1 < argc) meshPath = argv[++i];
     else if ((a == "--sceneFile" || a == "--t8scene") && i + 1 < argc) sceneFilePath = argv[++i];
     else if ((a == "--dump-frame" || a == "--dumpFrame") && i + 1 < argc) dumpFrame = std::stoi(argv[++i]);
+    else if (a == "--offscreen") t850::g_config.flags.offscreen = true;
     else if (a == "--logFile" && i + 1 < argc) logFile = argv[++i];
     else if (a == "--d3d12debug") t850::g_config.flags.d3d12Debug = true;
     else if (a == "--postProcessMode" && i + 1 < argc) {
@@ -137,6 +138,13 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
       else if (v == "debug"   || v == "2") logLevel = 2;
       else if (v == "verbose" || v == "3") logLevel = 3;
       else if (v == "trace"   || v == "4") logLevel = 4;
+      else {
+        const char* fallbackName = logLevel == 0 ? "error" : logLevel == 1 ? "info"
+          : logLevel == 2 ? "debug" : logLevel == 3 ? "verbose" : "trace";
+        std::fprintf(stderr,
+                     "[config] Unknown logLevel '%s'; expected error, info, debug, verbose, trace or 0..4; using %s.\n",
+                     v.c_str(), fallbackName);
+      }
     }
   }
 

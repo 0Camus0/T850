@@ -847,6 +847,15 @@ namespace t850 {
       pRT = nullptr;
     }
     RTs.clear();
+    // Offscreen targets live in RTs too; drop their handles so the next
+    // BeginFrame/Clear recreates them instead of pointing at unrelated RTs
+    // allocated by a new render graph (offscreen T8ditor/loading progress).
+    CurrentRT = -1;
+    m_offscreenRTs.clear();
+    m_offscreenWidth = 0;
+    m_offscreenHeight = 0;
+    m_offscreenFrameIndex = 0;
+    m_offscreenFrameCounter = 0;
   }
   int BaseDriver::CreateTechnique(std::string path)
   {

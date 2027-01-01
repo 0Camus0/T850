@@ -120,6 +120,7 @@ set(T850_ANDROID_FRAMEWORK_SOURCES
   ${T850_SOURCE_DIR}/Framework/src/utils/ConfigRuntime.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/DeviceInfo.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/RuntimeProfile.cpp
+  ${T850_SOURCE_DIR}/Framework/src/utils/SelfTestEvents.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ComputeKernelRegistry.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ShaderDiskCache.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ShaderPreprocessor.cpp

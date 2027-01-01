@@ -112,6 +112,13 @@ namespace t850 {
     virtual void ResetApplication() = 0;
     virtual void ChangeAPI(GraphicsApi::E api) = 0;
 
+    // True when UpdateApplication() stopped because of a user quit request
+    // (window close, Escape, gamepad back or SIGINT/SIGTERM) rather than normal
+    // completion. Self-tests that use the framework loop use this to report the
+    // interrupted exit code (130) and log the reason.
+    virtual bool WasInterrupted() const { return false; }
+    virtual const char* InterruptReason() const { return nullptr; }
+
     void UnloadScene(SceneBase& scene) {
       if (pVideoDriver) pVideoDriver->FlushGPUResources();
       scene.OnDestoryScene();

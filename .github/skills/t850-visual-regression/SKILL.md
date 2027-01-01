@@ -75,6 +75,10 @@ Require:
 
 Do not rely on process exit alone.
 
+### macOS exact-size captures
+
+A normal macOS window is clamped to the visible screen (a requested 1920x1080 window renders at 1710x985). On macOS pass `--offscreen` (to DayScene, T8ditor, or `scripts/validation/check_scene2_aspect.py --offscreen`) to create a hidden window at the exact requested size for 1920x1080 or 3840x2160 captures. Verify the PPM header dimensions and `[LinuxFramework] Metal runtime ready (WxH)` in the log; a one-time `[LinuxFramework] WARNING: requested window WxH, got AxB` means the run rendered at the actual `AxB` size, not the requested one. Linux/Steam Deck keep their normal window type; iOS fullscreen uses the native drawable.
+
 ## B. Manifest Visual Regression
 
 ### Reference

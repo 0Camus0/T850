@@ -6,6 +6,7 @@
 #include <scene/WaterTunables.h>
 #include <utils/Log.h>
 #include <utils/ResourceLocator.h>
+#include <utils/SelfTestEvents.h>
 #include <BackyardWaterJson.h>
 
 #include <algorithm>
@@ -262,6 +263,19 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     }
   }
 
+  SelfTestEvents events("[BackyardSelfTest]");
+  bool interrupted = false;
+  const auto tick = [&](const char* stage, uint64_t step, uint64_t total) -> bool {
+    if (!events.Tick(stage, step, total)) return false;
+    interrupted = true;
+    return true;
+  };
+  const auto finishInterrupted = [&]() -> int {
+    events.LogInterrupted();
+    fluid.Shutdown(driver);
+    return SelfTestEvents::InterruptedExitCode(failures);
+  };
+
   // ── Gate 1: a still pool is still ───────────────────────────────────────────
   // Bias and noise are separate gates on purpose. A uniform offset gives a non-zero
   // rms with no dynamics, and a zero-mean slosh gives a non-zero rms with no bias;
@@ -276,6 +290,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     // static bias from a growing one.
     const uint32_t stillSteps = static_cast<uint32_t>(std::ceil(2.0f / options.fixedDt));
     for (uint32_t i = 0; i < stillSteps && failures == 0; ++i) {
+      if (tick("still pool", static_cast<uint64_t>(i) + 1, stillSteps)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] still pool: step failed"); ++failures; break; }
       if (i % 60 == 59) {
         SurfaceField probe;
@@ -288,6 +303,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
         }
       }
     }
+    if (interrupted) return finishInterrupted();
     SurfaceField field;
     if (!CaptureSurface(fluid, driver, field)) { T8_LOG_ERROR("[BackyardSelfTest] still pool: readback failed"); ++failures; }
     else {
@@ -381,6 +397,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     // of outward propagation.
     const uint32_t totalFrames = static_cast<uint32_t>(std::ceil(3.0f / options.fixedDt));
     for (uint32_t frame = 0; frame < totalFrames && failures == 0; ++frame) {
+      if (tick("drop", static_cast<uint64_t>(frame) + 1, totalFrames)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] drop: step failed"); ++failures; break; }
       if (impactTime < 0.0f && ball.submerged > 0.0f) impactTime = fluid.SimulationTime();
 
@@ -460,6 +477,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
         if (checkEarly) earlyIsotropySampled = true;
       }
     }
+    if (interrupted) return finishInterrupted();
 
     if (failures == 0) {
       T8_LOG_INFO("[BackyardSelfTest] drop  impact=%.2fs arrival@0.5m=%.2fs (delta %.2fs)",
@@ -504,6 +522,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     float worstDrift = 0.0f;
     const uint32_t massFrames = static_cast<uint32_t>(std::ceil(10.0f / options.fixedDt));
     for (uint32_t i = 0; i < massFrames && failures == 0; ++i) {
+      if (tick("mass", static_cast<uint64_t>(i) + 1, massFrames)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] mass: step failed"); ++failures; break; }
       if (i % 15 == 14) {
         float volume = 0.0f;
@@ -513,6 +532,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
         }
       }
     }
+    if (interrupted) return finishInterrupted();
     float endVolume = 0.0f;
     fluid.MeasureVolumeFraction(driver, endVolume);
     const float endpointDrift = startVolume > 0.0f ? 100.0f * (endVolume - startVolume) / startVolume : 0.0f;
@@ -611,13 +631,18 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     float impact = -1.0f;
     const uint32_t limit = static_cast<uint32_t>(std::ceil(2.0f / options.fixedDt));
     for (uint32_t frame = 0; frame < limit && impact < 0.0f && failures == 0; ++frame) {
+      if (tick("surface", static_cast<uint64_t>(frame) + 1, limit)) break;
       if (!fluid.Step(driver)) { ++failures; break; }
       if (ball.submerged > 0.0f) impact = fluid.SimulationTime();
     }
+    if (interrupted) return finishInterrupted();
     // A little way past impact, so the cavity has formed and the rim has risen.
     const uint32_t settle = static_cast<uint32_t>(std::ceil(0.15f / options.fixedDt));
-    for (uint32_t frame = 0; frame < settle && failures == 0; ++frame)
+    for (uint32_t frame = 0; frame < settle && failures == 0; ++frame) {
+      if (tick("surface settle", static_cast<uint64_t>(frame) + 1, settle)) break;
       if (!fluid.Step(driver)) { ++failures; }
+    }
+    if (interrupted) return finishInterrupted();
 
     std::vector<float> surface;
     if (failures == 0 && !fluid.ReadSurface(driver, surface)) {
@@ -758,6 +783,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     uint32_t wetTopSamples = 0;
     uint32_t sampled = 0;
     for (uint32_t i = 0; i < ceilingFrames && failures == 0; ++i) {
+      if (tick("ceiling", static_cast<uint64_t>(i) + 1, ceilingFrames)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] ceiling: step failed"); ++failures; break; }
       if (i % 30 != 29) continue;
       std::vector<float> alpha;
@@ -787,6 +813,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
       }
       ++sampled;
     }
+    if (interrupted) return finishInterrupted();
     T8_LOG_INFO("[BackyardSelfTest] open ceiling  top-row peak alpha=%.3f rise=%+.3f m fall=%+.3f m  "
                 "wet-top samples=%u/%u  top-face |v| max=%.4f m/s",
                 topRowPeak, peakRise, peakFall, wetTopSamples, sampled, topFaceSpeedMax);
@@ -834,6 +861,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     float worstJerk = 0.0f;
     float worstJerkDistance = 0.0f;
     for (uint32_t i = 0; i < settleFrames && failures == 0; ++i) {
+      if (tick("float", static_cast<uint64_t>(i) + 1, settleFrames)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] float: step failed"); ++failures; break; }
       if (i < flickerBegin || i >= flickerEnd) continue;
       if (!fluid.ReadSurface(driver, current)) { T8_LOG_ERROR("[BackyardSelfTest] float: surface readback failed"); ++failures; break; }
@@ -852,6 +880,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
       previous2.swap(previous);
       previous.swap(current);
     }
+    if (interrupted) return finishInterrupted();
     if (failures == 0) {
       T8_LOG_INFO("[BackyardSelfTest] float flicker  worst frame-to-frame jerk 3-4 s=%.4f m at %.2f m from the ball",
                   worstJerk, worstJerkDistance);
@@ -1046,8 +1075,11 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     fluid.SetDeltaTime(stepDt);
     fluid.SetMaxSubstepDt((std::max)(w.maxSubstepDt, 1.0f / 1000.0f));
     const uint32_t airSteps = static_cast<uint32_t>(std::ceil(30.0f / stepDt));
-    for (uint32_t i = 0; i < airSteps && failures == 0; ++i)
+    for (uint32_t i = 0; i < airSteps && failures == 0; ++i) {
+      if (tick("air", static_cast<uint64_t>(i) + 1, airSteps)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] air: step failed"); ++failures; }
+    }
+    if (interrupted) return finishInterrupted();
     FluidSimulation::MassAudit audit;
     if (failures == 0 && !fluid.AuditMass(driver, audit)) {
       T8_LOG_ERROR("[BackyardSelfTest] air: audit readback failed");
@@ -1139,7 +1171,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
       const float expected = windSpeed * q / (1.0f + q);
 
       auto runWind = [&](float airDrag, float seconds, double* meanAlong, double* meanCross,
-                         float* endX, float* endZ) -> bool {
+                         float* endX, float* endZ, const char* stage) -> bool {
         ball.vx = ball.vy = ball.vz = 0.0f;
         ball.airDragCoefficient = airDrag;
         const uint32_t steps = static_cast<uint32_t>(std::ceil(seconds / stepDt));
@@ -1147,6 +1179,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
         double sumAlong = 0.0, sumCross = 0.0;
         uint32_t samples = 0;
         for (uint32_t i = 0; i < steps; ++i) {
+          if (tick(stage, static_cast<uint64_t>(i) + 1, steps)) return false;
           if (!fluid.Step(driver)) return false;
           if (i + 1 >= windowStart) {
             sumAlong += alongX ? ball.vx : ball.vz;
@@ -1164,13 +1197,15 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
 
       double along = 0.0, cross = 0.0, stillAlong = 0.0, stillCross = 0.0;
       float endX = 0.0f, endZ = 0.0f, stillX = 0.0f, stillZ = 0.0f;
-      const bool measured = runWind(ball.airDragCoefficient, 20.0f, &along, &cross, &endX, &endZ);
-      const bool measuredStill = runWind(0.0f, 20.0f, &stillAlong, &stillCross, &stillX, &stillZ);
+      const bool measured = runWind(ball.airDragCoefficient, 20.0f, &along, &cross, &endX, &endZ, "wind");
+      const bool measuredStill = !interrupted &&
+        runWind(0.0f, 20.0f, &stillAlong, &stillCross, &stillX, &stillZ, "wind (no air drag)");
       ball.airDragCoefficient = 0.47f;
       fluid.SetWind(previousWindX, 0.0f, previousWindZ);
       fluid.SetDeltaTime(options.fixedDt);
       fluid.SetMaxSubstepDt(options.fixedDt);
 
+      if (interrupted) return finishInterrupted();
       if (!measured || !measuredStill) {
         T8_LOG_ERROR("[BackyardSelfTest] wind: step failed");
         ++failures;
@@ -1255,6 +1290,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     uint32_t nonFiniteFrames = 0;
     uint32_t overFrames = 0;
     for (uint32_t i = 0; i < cflFrames && failures == 0; ++i) {
+      if (tick("cfl", static_cast<uint64_t>(i) + 1, cflFrames)) break;
       if (!fluid.Step(driver)) { T8_LOG_ERROR("[BackyardSelfTest] cfl: step failed"); ++failures; break; }
       FluidSimulation::Diagnostics diagnostics;
       if (!fluid.ReadDiagnostics(driver, diagnostics)) {
@@ -1276,6 +1312,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     fluid.SetMinCflSpeed(w.minCflSpeed);
     fluid.SetDeltaTime(options.fixedDt);
     fluid.SetMaxSubstepDt(options.fixedDt);
+    if (interrupted) return finishInterrupted();
     if (failures == 0) {
       // Two limits, because a measured scheme cannot be exact on the frame a free surface pinches:
       // * 1.25 on the worst single substep. The sizing is one readback behind, so a transient
@@ -1327,6 +1364,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
       uint32_t decoded = 0;
       uint32_t firstFailure = 0;
       for (uint32_t i = 0; i < count; ++i) {
+        if (tick("ball materials", static_cast<uint64_t>(i) + 1, count)) break;
         const std::string folder = "Textures/Ball/" + palette.materials[i].id + "/";
         const std::string names[3] = {palette.maps.color, palette.maps.normal, palette.maps.orm};
         bool present = true;
@@ -1348,6 +1386,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
         if (ok) ++decoded;
         else if (firstFailure == 0) firstFailure = i + 1;
       }
+      if (interrupted) return finishInterrupted();
 
       t850::BackyardBallMaterialBag bag;
       bag.Reset(12345u);
@@ -1383,6 +1422,7 @@ int RunBackyardSelfTest(BaseDriver* driver, const BackyardSelfTestOptions& optio
     }
   }
 
+  if (events.Poll()) return finishInterrupted();
   fluid.Shutdown(driver);
   if (failures == 0) {
     T8_LOG_INFO("[BackyardSelfTest] PASS: api=%s", api);

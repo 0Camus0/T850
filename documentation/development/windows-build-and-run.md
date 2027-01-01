@@ -828,10 +828,17 @@ Supported editor arguments:
 --mesh PATH
 --sceneFile PATH | --t8scene PATH
 --dump-frame N | --dumpFrame N
+--offscreen
 --logLevel error|info|debug|verbose|trace|0..4
 --logFile PATH
 --d3d12debug
 ```
+
+`--offscreen` is accepted on every platform; on macOS it creates a hidden window at the exact requested size (normal macOS windows clamp to the visible screen), while Windows/Linux keep their normal window type.
+
+The accepted `--logLevel` words are `error`, `info`, `debug`, `verbose`, `trace` and `0..4`;
+`warn` is not a level. An unknown value prints `[config] Unknown logLevel ...` on stderr and keeps
+the previous level (use `--logLevel error` for timing runs).
 
 ## Windows Deployment and CI Artifacts
 

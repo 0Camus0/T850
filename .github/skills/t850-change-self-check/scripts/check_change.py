@@ -12,6 +12,7 @@ Exit status: 0 when no check fails (warnings allowed), 1 when a check fails, 2 o
 import argparse
 import json
 import os
+import posixpath
 import py_compile
 import re
 import subprocess
@@ -224,6 +225,326 @@ def run_validator(repo, script, check):
         check.errors.append(f"{script} exited {r.returncode}:\n" + "\n".join("        " + t for t in tail))
 
 
+
+# ---------------------------------------------------------------------------
+# android-sdl: the Android target builds without SDL3 headers or library. Any SDL
+# include that is active with OS_ANDROID defined in a source AndroidBuild.cmake
+# compiles, or in a repo header such a source reaches, is an error: guard it with an
+# OS_ANDROID condition (for example #if !defined(OS_ANDROID)).
+ANDROID_PREPROCESSOR_DEFINES = {
+    "OS_ANDROID": "1",
+    "__ANDROID__": "1",
+    "ANDROID": "1",
+    "T850_ANDROID_NATIVE_ACTIVITY": "1",
+}
+
+
+def _repo_relative(repo, path):
+    try:
+        return path.resolve().relative_to(repo.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def _android_build_info(repo):
+    """(compiled source paths, include dirs) from T850/cmake/AndroidBuild.cmake."""
+    cmake = repo / "T850" / "cmake" / "AndroidBuild.cmake"
+    try:
+        text = cmake.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return set(), []
+    sources = set()
+    source_re = re.compile(r"\$\{T850_SOURCE_DIR\}/([A-Za-z0-9_./-]+\.(?:cpp|c))")
+    for m in source_re.finditer(text):
+        sources.add("T850/" + posixpath.normpath(m.group(1)))
+    for gm in re.finditer(r"file\s*\(\s*GLOB(?:_RECURSE)?\s+(?:\w+\s+)?([^)]*)\)", text):
+        for pattern in re.findall(r"\$\{T850_SOURCE_DIR\}/([A-Za-z0-9_./*?-]+)", gm.group(1)):
+            for match in sorted((repo / "T850").glob(pattern)):
+                if match.is_file() and match.suffix in (".cpp", ".c"):
+                    rel = _repo_relative(repo, match)
+                    if rel:
+                        sources.add(rel)
+    include_dirs = []
+    for block in re.finditer(r"target_include_directories\s*\(([^)]*)\)", text):
+        body = block.group(1)
+        for token in re.findall(r"\$\{T850_SOURCE_DIR\}/([A-Za-z0-9_./-]+)", body):
+            candidate = repo / "T850" / token
+            if candidate.is_dir():
+                include_dirs.append(candidate)
+        if "${T850_ANDROID_VCPKG_ROOT}" in body:
+            for triplet in ("arm64-android", "x64-android"):
+                candidate = (repo / "T850" / "Librerias" / "vcpkg" / "installed" /
+                             triplet / "include")
+                if candidate.is_dir():
+                    include_dirs.append(candidate)
+    for token in ("DayScene", "FrameworkImGui/include", "Framework", "Framework/include"):
+        candidate = repo / "T850" / token
+        if candidate.is_dir():
+            include_dirs.append(candidate)
+    unique = []
+    seen = set()
+    for d in include_dirs:
+        key = str(d.resolve())
+        if key not in seen:
+            seen.add(key)
+            unique.append(d)
+    return sources, unique
+
+
+def _strip_cpp_comments(text):
+    out = []
+    i, n, quote = 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            if i < n:
+                out.append("  ")
+                i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _directive_lines(text):
+    """(first line number, logical line) with C comments stripped and \\ continuations joined."""
+    lines = _strip_cpp_comments(text).splitlines()
+    result, buf, start = [], None, 0
+    for number, raw in enumerate(lines, 1):
+        if buf is None:
+            buf, start = raw, number
+        else:
+            buf += raw
+        if buf.endswith("\\"):
+            buf = buf[:-1]
+            continue
+        result.append((start, buf))
+        buf = None
+    if buf is not None:
+        result.append((start, buf))
+    return result
+
+
+def _macro_value(text):
+    value = text.strip()
+    if not value:
+        return "1"
+    if re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|\d+)[uUlL]*", value):
+        return re.sub(r"[uUlL]+$", "", value)
+    return "1"
+
+
+def _eval_cpp_condition(expr, defs, include_exists):
+    expr = expr.strip()
+
+    def defined_repl(m):
+        return "1" if m.group(1) in defs else "0"
+
+    expr = re.sub(r"\bdefined\s*\(\s*([A-Za-z_]\w*)\s*\)", defined_repl, expr)
+    expr = re.sub(r"\bdefined\s+([A-Za-z_]\w*)", defined_repl, expr)
+
+    def has_include_repl(m):
+        header = m.group(1).strip().strip("<>\"")
+        return "1" if header and include_exists(header) else "0"
+
+    expr = re.sub(r"\b__has_include(?:_next)?\s*\(\s*([^()]*)\s*\)",
+                  has_include_repl, expr)
+    expr = re.sub(r"\b__has_(?:builtin|cpp_attribute|attribute|feature|extension)"
+                  r"\s*\(\s*[^()]*\s*\)", "0", expr)
+    for _ in range(4):
+        expanded = re.sub(
+            r"\b([A-Za-z_]\w*)\s*\(\s*([^()]*)\s*\)",
+            lambda m: defs.get(m.group(1), "0")
+            if re.fullmatch(r"-?(?:0[xX][0-9a-fA-F]+|\d+)", defs.get(m.group(1), ""))
+            else "0", expr)
+        if expanded == expr:
+            break
+        expr = expanded
+
+    def ident_repl(m):
+        name = m.group(0)
+        if name == "true":
+            return "1"
+        if name == "false":
+            return "0"
+        return defs.get(name, "0")
+
+    expr = re.sub(r"\b[A-Za-z_]\w*\b", ident_repl, expr)
+    expr = re.sub(r"&&", " and ", expr)
+    expr = re.sub(r"\|\|", " or ", expr)
+    expr = re.sub(r"(?<![=!<>])!(?!=)", " not ", expr)
+    expr = re.sub(r"\b(\d+)[uUlL]+\b", r"\1", expr)
+    if not re.fullmatch(r"[\s0-9A-Za-z_+\-*/%<>=!()&|~.]+", expr):
+        return True
+    try:
+        return bool(eval(expr, {"__builtins__": {}}, {}))
+    except Exception:
+        return True
+
+def _resolve_header(repo, current, header, include_dirs, cache):
+    key = (str(current), header)
+    if key in cache:
+        return cache[key]
+    found = None
+    for directory in [current.parent] + include_dirs:
+        candidate = directory / header
+        try:
+            if candidate.is_file():
+                rel = _repo_relative(repo, candidate)
+                if rel:
+                    found = rel
+                    break
+        except OSError:
+            pass
+    cache[key] = found
+    return found
+
+
+def _parse_android_file(repo, rel, include_dirs, resolve_cache):
+    """(SDL includes active under OS_ANDROID, repo headers it includes) for one file."""
+    path = repo / rel
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return [], []
+    defs = dict(ANDROID_PREPROCESSOR_DEFINES)
+    stack = []
+    sdl_events, includes = [], []
+
+    def include_exists(header):
+        return _resolve_header(repo, path, header, include_dirs, resolve_cache) is not None
+
+    for number, line in _directive_lines(text):
+        m = re.match(r"^\s*#\s*([A-Za-z_]\w*)\b(.*)$", line)
+        if not m:
+            continue
+        directive, rest = m.group(1).lower(), m.group(2)
+        parent_active = stack[-1][2] if stack else True
+        if directive == "if":
+            cond = _eval_cpp_condition(rest, defs, include_exists) if parent_active else False
+            stack.append([parent_active, cond, parent_active and cond])
+            continue
+        if directive == "ifdef":
+            name = rest.strip().split()[0] if rest.strip() else ""
+            cond = name in defs
+            stack.append([parent_active, cond, parent_active and cond])
+            continue
+        if directive == "ifndef":
+            name = rest.strip().split()[0] if rest.strip() else ""
+            cond = name not in defs
+            stack.append([parent_active, cond, parent_active and cond])
+            continue
+        if directive == "elif":
+            if stack:
+                parent, taken, _ = stack[-1]
+                if parent and not taken:
+                    cond = _eval_cpp_condition(rest, defs, include_exists)
+                    stack[-1] = [parent, cond, cond]
+                else:
+                    stack[-1] = [parent, taken, False]
+            continue
+        if directive == "else":
+            if stack:
+                parent, taken, _ = stack[-1]
+                stack[-1] = [parent, True, parent and not taken]
+            continue
+        if directive == "endif":
+            if stack:
+                stack.pop()
+            continue
+        active = stack[-1][2] if stack else True
+        if not active:
+            continue
+        if directive == "define":
+            dm = re.match(r"\s*([A-Za-z_]\w*)(?:\([^)]*\))?\s*(.*)$", rest)
+            if dm:
+                defs[dm.group(1)] = _macro_value(dm.group(2))
+        elif directive == "undef":
+            name = rest.strip().split()[0] if rest.strip() else ""
+            defs.pop(name, None)
+        elif directive == "include":
+            im = re.match(r"\s*([<\"])([^>\"]+)[>\"]", rest)
+            if not im:
+                continue
+            header = im.group(2)
+            if header.startswith("SDL"):
+                sdl_events.append((number, header))
+            target = _resolve_header(repo, path, header, include_dirs, resolve_cache)
+            if target is not None and target not in includes:
+                includes.append(target)
+    return sdl_events, includes
+
+
+def check_android_sdl(repo, changed, check):
+    sources, include_dirs = _android_build_info(repo)
+    if not sources:
+        return
+    changed_files = {p for p in changed if (repo / p).is_file()}
+    if not changed_files:
+        return
+    parsed, resolve_cache = {}, {}
+
+    def parsed_file(rel):
+        if rel not in parsed:
+            parsed[rel] = _parse_android_file(repo, rel, include_dirs, resolve_cache)
+        return parsed[rel]
+
+    # Every repo header that any Android-compiled source can reach.
+    reachable, pending = set(), list(sources)
+    while pending:
+        rel = pending.pop()
+        if rel in reachable:
+            continue
+        reachable.add(rel)
+        _, includes = parsed_file(rel)
+        pending.extend(h for h in includes if h not in reachable)
+    roots = sorted(p for p in changed_files if p in sources or p in reachable)
+    if not roots:
+        return
+    targets, pending = {}, [(r, [r]) for r in roots]
+    while pending:
+        rel, chain = pending.pop(0)
+        if rel in targets:
+            continue
+        targets[rel] = chain
+        _, includes = parsed_file(rel)
+        for header in includes:
+            if header not in targets:
+                pending.append((header, chain + [header]))
+    for rel in sorted(targets):
+        sdl_events, _ = parsed_file(rel)
+        for number, header in sdl_events:
+            chain = targets[rel]
+            via = f" (via {' -> '.join(chain)})" if len(chain) > 1 else ""
+            check.errors.append(
+                f"{rel}:{number}: active SDL include <{header}> under OS_ANDROID; "
+                f"Android has no SDL3 headers/library{via}")
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--base", help="base ref (default origin/master, else master)")
@@ -330,6 +651,9 @@ def main():
 
     c = Check("build-lists"); checks.append(c)
     check_build_lists(repo, added, deleted, desktop_only, c)
+
+    c = Check("android-sdl"); checks.append(c)
+    check_android_sdl(repo, changed, c)
 
     c = Check("json"); checks.append(c)
     for path in sorted(p for p in changed if p.endswith(".json") and (repo / p).is_file()

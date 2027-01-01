@@ -43,6 +43,8 @@ namespace t850 {
     void ResetApplication();
     void ChangeAPI(GraphicsApi::E api);
     bool ResizeApplicationWindow(int width, int height);
+    bool WasInterrupted() const override { return m_interrupted; }
+    const char* InterruptReason() const override { return m_interruptReason; }
     ~Win32Framework() {	}
 
     bool	m_alive;
@@ -71,6 +73,8 @@ namespace t850 {
     std::string m_handheldReason;
     unsigned m_deviceRecoveryAttempts = 0;
     bool m_deviceRecoveryPending = false;
+    bool m_interrupted = false;
+    const char* m_interruptReason = nullptr;
   };
 }
 

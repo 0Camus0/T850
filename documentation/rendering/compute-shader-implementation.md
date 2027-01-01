@@ -188,6 +188,27 @@ never recycled, because it must present.
   `ReadWriteTexture` name means write-only storage, RGBA8 UNORM or RGBA16F.
   A resource cannot be both sampled/read and written in one dispatch. Samplers
   must use the texture bound at the same logical register.
+- **Per-stage storage binding counts are a capability.** `BaseDriver::SupportsComputeStorageBindings(readOnlyBuffers, readWriteBuffers, storageTextures)`
+  reports whether one compute stage can bind that combination at once. D3D11/SM5 allows 128
+  SRV slots and 8 UAV slots (read-write structured buffers and typed storage textures share the
+  UAV slots); D3D12 uses the same conservative SM5 floors; Metal uses the 31-buffer/31-texture
+  floor of its lowest target family; Vulkan queries the physical device's per-stage storage
+  buffer/image limits; GL uses `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS` and `GL_MAX_IMAGE_UNITS`;
+  WebGPU queries the device's `maxStorageBuffersPerShaderStage` and
+  `maxStorageTexturesPerShaderStage`. `SupportsComputeThreadGroup(x, y, z)` checks the
+  per-group invocation and dimension limits (Vulkan `maxComputeWorkGroupInvocations`/`Size`,
+  WebGPU `maxComputeInvocationsPerWorkgroup`/`maxComputeWorkgroupSize*`, GL
+  `GL_MAX_COMPUTE_WORK_GROUP_*`, D3D11/D3D12 CS 5.0 and Metal's device minimum). The packed
+  water pressure kernels use both queries to choose their path: `fluid_pressure_setup` binds
+  one read-only and two read-write buffers,
+  `fluid_pressure_sweep` one of each and `fluid_pressure_store` one read-only buffer and one
+  storage texture, with thread groups 4x4x4 and 64x2x2. When a limit or the thread-group shape
+  is unavailable or a packed pipeline/buffer cannot be created,
+  `FluidSimulation` keeps the legacy `fluid_pressure` ping-pong kernel; the startup line
+  `[Fluid] Pressure solver on <api>: ...` records the path, and
+  `T850_FLUID_PRESSURE_SOLVER=legacy` forces the legacy kernel for measurement. The three
+  kernels are registered in `compute_kernels.json` and `shader_permutations.json`, with GLSL
+  twins generated from the HLSL and native Metal twins next to them.
 - **Read-only cube textures are portable.** A kernel may declare
   `"dimension": "cube"` on a `sampled_texture` binding in `compute_kernels.json`
   and sample it (`EnvironmentMap` in `CS_ParticleShade.hlsl`). Every backend binds
@@ -577,10 +598,12 @@ generic typed resource resolution and dispatch.
 
 ### Sorted PBF neighbour path (scene 8)
 
-`PbfFluid` has two forms of the same solver. The default builds a
-fixed-capacity grid (`CS_PbfClearGrid`/`CS_PbfBuildGrid`, 64 slots per cell)
-and runs `CS_PbfDensity`/`CS_PbfSolve`/`CS_PbfUpdateVelocity` over its
-buckets. The sorted path counting-sorts predicted positions (and velocities)
+`PbfFluid` has two forms of the same solver. The sorted-by-cell path below is
+the default wherever the device limits allow it; the fixed-capacity grid
+(`CS_PbfClearGrid`/`CS_PbfBuildGrid`, 64 slots per cell, running
+`CS_PbfDensity`/`CS_PbfSolve`/`CS_PbfUpdateVelocity` over its buckets) is the
+fallback when the sorted path is unavailable or a sorted dispatch fails. The
+sorted path counting-sorts predicted positions (and velocities)
 by grid cell once per substep — `CS_PbfSortClear`/`SortCount` (atomic
 in-cell slots, as in `BuildGrid`), `SortSums`/`SortBlocks`/`SortCells`
 (prefix scans over `cells + 2` bins, the last two being a
@@ -594,16 +617,22 @@ kernels share the shipped `PbfConstants` cbuffer (36 DWORDs); density and
 solve keep the shipped `PairOffset`, boundary and Poly6/Spiky normalisation,
 and neighbour scans walk cells in fixed `z/y` order, so per-particle sums
 do not depend on thread finish order (only the in-cell slot order from the
-atomic, exactly as in `BuildGrid`). The sorted path is enabled in
+atomic, exactly as in `BuildGrid`). The `SortBlocks` serial scan is
+intentional: it is the whole per-frame block-prefix pass (one short
+single-group dispatch over at most 2048 block sums), and a parallel rewrite
+must still cover every block and preserve the exclusive prefix — the earlier
+256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
+`CellStart` above 65,536 bins — so do not replace it with a first-256 scan.
+The sorted path is enabled (and is the default) in
 `PbfFluid::CreatePipelines` only when all ten pipelines exist and the
 driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
 `MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits cover every
 sorted kernel; the limits are checked against the manifest bindings
 before any sorted pipeline is created, so a device with only 4 dynamic
 storage buffers (WebGPU's default) skips the sorted path without a failed
-pipeline layout. If a sorted dispatch (or the scratch allocation) fails
-before the unsort, the grid path runs that substep from the untouched
-`Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
+pipeline layout. When it is disabled or a sorted dispatch (or the scratch
+allocation) fails before the unsort, the grid path runs that substep from the
+untouched `Predicted` buffer. The Metal `SortSums`/`SortCells` kernels
 declare their `threadgroup` storage inside the kernel body: the Metal
 encoder binds only argument buffers and never calls `setThreadgroupMemory`,
 so a `[[threadgroup(0)]]` parameter fails the debug layer. HLSL/GL scan

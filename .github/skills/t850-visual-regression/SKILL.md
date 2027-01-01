@@ -243,6 +243,32 @@ Compare the same target, scene, resolution, frame/state, and API. Cross-API comp
 
 Do not loosen tolerance until same-binary nondeterminism has been eliminated and the remaining bound is measured/reviewed.
 
+Scene 7 (Backyard water) varies in a normal run: the scripted ball material uses a time seed
+unless `--backyard-spawn-seed 1` is passed, and real frame times change the simulation. With
+`--backyard-spawn-seed 1 --regressionFixedDt 0.0166666667` the water is repeatable on one
+machine and one API (readbacks are delivered only when their frame slot is waited for, so
+their order is fixed; adaptive substeps stay on; never edit `Scenes/BackyardWater.json` for a
+test). Compare `T850_FLUID_PRESSURE_SOLVER=legacy`
+with the default packed solve on the same binary across all six PPMs: on a Mac they must be
+identical, and a difference is a real finding, not noise. On other compilers the packed and
+legacy solvers use the same arithmetic and order but can differ by rounding, which grows in a
+moving simulation (RADV frame 120 differs slightly in all six targets; from a fresh identical
+state 50 iterations change 136/32768 velocity values by at most 3.05e-5; each solver alone
+repeats exactly); there compare `--fluid-selftest --fluid-dump-volume <dir>`: `iter1/after`
+must be identical, while later folders (after 60 full steps) may differ.
+
+SSAO is separate: on macOS and Linux global `rand()` is shared with other code in the process,
+so `NOISE_RAW(4x4)` and the SSAO kernel can differ between runs (the kernel can differ alone).
+Then only the lighting targets differ; GBuffer and WaterDepth must always match. For lighting
+targets repeat the run and compare runs with the same `NOISE_RAW(4x4)`.
+
+`MTL_SHADER_VALIDATION=1` changes the scene 7 picture (up to 108 of 255 in BackBuffer), the
+same way for the old and new solver and repeatably; compare only runs with the same validation
+setting (`MTL_DEBUG_LAYER=1` alone does not change it).
+
+`--backyard-start` only acts on scene 8; on scene 7 use only `--backyard-spawn-seed 1` and,
+for dropped balls, `--backyard-spawn 6`.
+
 ## Cleanup
 
 The harness removes raw dump directories unless `-KeepRawDumps`. It retains curated case directories/manifests.

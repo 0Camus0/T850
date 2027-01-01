@@ -1461,6 +1461,23 @@ uint32_t WebGPUDriver::MaxComputeDynamicStorageBuffersPerPipelineLayout() const 
     return limits.maxDynamicStorageBuffersPerPipelineLayout;
   return 4;
 }
+bool WebGPUDriver::SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                                  uint32_t storageTextures) const {
+  wgpu::Limits limits{};
+  if (!m_state->context.device || m_state->context.device.GetLimits(&limits) != wgpu::Status::Success)
+    return false;
+  return readOnlyBuffers + readWriteBuffers <= limits.maxStorageBuffersPerShaderStage &&
+         storageTextures <= limits.maxStorageTexturesPerShaderStage;
+}
+bool WebGPUDriver::SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const {
+  wgpu::Limits limits{};
+  if (!m_state->context.device || m_state->context.device.GetLimits(&limits) != wgpu::Status::Success)
+    return false;
+  const uint64_t threads = static_cast<uint64_t>(x) * y * z;
+  return x > 0u && y > 0u && z > 0u && threads <= limits.maxComputeInvocationsPerWorkgroup &&
+         x <= limits.maxComputeWorkgroupSizeX && y <= limits.maxComputeWorkgroupSizeY &&
+         z <= limits.maxComputeWorkgroupSizeZ;
+}
 WGPUTextureFormat WebGPUDriver::SurfaceFormat() const { return static_cast<WGPUTextureFormat>(m_state->context.configuration.format); }
 int WebGPUDriver::SurfaceColorFormat() const {
   switch (m_state->context.configuration.format) {

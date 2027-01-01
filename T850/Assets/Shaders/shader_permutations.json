@@ -4944,6 +4944,30 @@
       "permutation": "base",
       "defines": []
     },
+    "CS_FluidPressureSetup3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureSetup3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureSetup3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_FluidPressureSweep3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureSweep3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureSweep3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_FluidPressureStore3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureStore3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureStore3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
     "CS_FluidSeed3D.hlsl:CS:base": {
       "key": "CS_FluidSeed3D.hlsl:CS:base",
       "kind": "compute",

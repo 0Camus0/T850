@@ -287,7 +287,7 @@ path and no fallback:
 [Metal] Native target shader missing: target='ios' shader='FS_Mesh' path='Shaders/targets/ios/FS_Mesh.metal'
 ```
 
-The other 83 `.metal` files stay shared at `Assets/Shaders/`. On `macos`,
+The other 86 `.metal` files stay shared at `Assets/Shaders/`. On `macos`,
 `T850EncodeGbufferEmissive` returns `float4(rgb, 0.0)` and `FS_Quad` samples
 emissive as usual, so the `macos` target output is identical to the
 shared-shader Metal path. On `ios`, COLOR4 is `RGBA8` with packed HDR emissive:
@@ -345,15 +345,15 @@ reports `border=edge` instead of `border=white`.
 
 ## Coverage and validation
 
-`Assets/Shaders/` holds 83 shared top-level `.metal` files plus four
+`Assets/Shaders/` holds 86 shared top-level `.metal` files plus four
 target-specific files under `targets/{macos,ios}/` (`FS_Mesh`, `FS_Quad`),
-three shared `.inc` files and the 85 `.hlsl` sources:
+three shared `.inc` files and the 88 `.hlsl` sources:
 
 - Graphics (14 shared top-level `.metal` files): `VS/FS`, `VS_W/FS_W`,
   `VS_Text/FS_Text`, `VS_tri/FS_tri`, `VS_EditorLine/FS_EditorLine`,
   `FS_LineFlat`, `FS_WireMesh`, `VS_Mesh`, `VS_Quad`, plus the per-target
   `FS_Mesh`/`FS_Quad` files (16 graphics shader families).
-- Compute (69): the 64 `compute_kernels.json` kernels (PBF, fluid 3D/2D,
+- Compute (72): the 67 `compute_kernels.json` kernels (PBF, fluid 3D/2D,
   particles, post-process, pattern/self-test kernels) plus the
   `CS_SeparableBlur`/`CS_Volume*` self-test kernels.
 
@@ -454,7 +454,7 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
 - Shaders created from inline source strings (unnamed shaders, e.g. some test
   fixtures) keep using the translator; they have no `.metal` file.
 - The iOS app bundle (`T850/bin/iOS/<Config>/DayScene.app`) copies
-  `Assets/Shaders/` (the 83 shared `.metal` files, the four target files under
+  `Assets/Shaders/` (the 86 shared `.metal` files, the four target files under
   `targets/`, `include/`, and the HLSL/GLSL/WGSL twins) and the other asset
   folders into the bundle; `T850_METAL_NATIVE_ONLY` is forced on for iOS. See
   [iOS build and run](../platform/ios.md).

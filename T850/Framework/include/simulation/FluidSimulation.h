@@ -431,6 +431,19 @@ namespace t850 {
     std::unique_ptr<ComputePipeline> m_forces;
     std::unique_ptr<ComputePipeline> m_divergencePipeline;
     std::unique_ptr<ComputePipeline> m_pressurePipeline;
+    // Packed pressure solve (CS_FluidPressureSetup3D/Sweep3D/Store3D): Setup classifies
+    // every cell once into two half-width colour arrays with a zero border, Sweep updates
+    // one colour in place per half sweep, Store writes the result back to the volume.
+    bool SolvePressurePacked(BaseDriver* driver, uint32_t iterations);
+    bool HasPackedPressure() const {
+      return m_pressureSetupPipeline && m_pressureSweepPipeline && m_pressureStorePipeline &&
+             m_packedPressure && m_packedStencil;
+    }
+    std::unique_ptr<ComputePipeline> m_pressureSetupPipeline;
+    std::unique_ptr<ComputePipeline> m_pressureSweepPipeline;
+    std::unique_ptr<ComputePipeline> m_pressureStorePipeline;
+    std::unique_ptr<ComputeBuffer> m_packedPressure;
+    std::unique_ptr<ComputeBuffer> m_packedStencil;
     std::unique_ptr<ComputePipeline> m_gradientPipeline;
     std::unique_ptr<ComputePipeline> m_extrapolatePipeline;
     std::unique_ptr<ComputePipeline> m_surfacePipeline;

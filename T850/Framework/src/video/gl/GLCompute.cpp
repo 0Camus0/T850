@@ -317,8 +317,13 @@ const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() const {
       GLint limit = 0;
       glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &limit);
       m_computeLimits.maxWorkGroups[axis] = limit > 0 ? static_cast<uint32_t>(limit) : 65535u;
+      limit = 0;
+      glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &limit);
+      m_computeLimits.maxWorkGroupSize[axis] = limit > 0 ? static_cast<uint32_t>(limit) : 1024u;
     }
     GLint value = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &value);
+    m_computeLimits.maxWorkGroupInvocations = value > 0 ? static_cast<uint32_t>(value) : 1024u;
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &value);
     m_computeLimits.maxTextureUnits = value > 0 ? static_cast<uint32_t>(value) : 16u;
     glGetIntegerv(GL_MAX_IMAGE_UNITS, &value);
@@ -330,6 +335,21 @@ const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() const {
     m_computeLimits.initialized = true;
   }
   return m_computeLimits;
+}
+
+bool GLDriver::SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                              uint32_t storageTextures) const {
+  const ComputeLimits& limits = ComputeLimitsCached();
+  return readOnlyBuffers + readWriteBuffers <= limits.maxStorageBlocks &&
+         storageTextures <= limits.maxImageUnits;
+}
+
+bool GLDriver::SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const {
+  const ComputeLimits& limits = ComputeLimitsCached();
+  return x > 0u && y > 0u && z > 0u &&
+         x <= limits.maxWorkGroupSize[0] && y <= limits.maxWorkGroupSize[1] &&
+         z <= limits.maxWorkGroupSize[2] &&
+         static_cast<uint64_t>(x) * y * z <= limits.maxWorkGroupInvocations;
 }
 
 uint32_t GLDriver::AllocateDispatchConstants(const uint32_t* data, uint32_t byteCount) {

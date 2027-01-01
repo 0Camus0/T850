@@ -335,7 +335,12 @@ solid plus `CS_FluidObstacleVelocity3D`. Since W-02 the storage binding of `flui
 `r32float`, and `fluid_clear_float` (`CS_FluidClearFloat3D`) clears those volumes on reset; the
 storage format is part of the binding, so `fluid_clear` cannot serve both.
 
-The 16 original fluid kernels:
+The packed pressure solve adds `fluid_pressure_setup`, `fluid_pressure_sweep` and
+`fluid_pressure_store` (rows below). `fluid_pressure` stays registered as the legacy
+two-texture path, selected by `T850_FLUID_PRESSURE_SOLVER=legacy` for measurement or when the
+device cannot bind the packed kernels' storage resources.
+
+The original fluid kernels and the packed pressure kernels:
 
 | id | source | bindings (type:register@binding_index) |
 |---|---|---|
@@ -343,6 +348,9 @@ The 16 original fluid kernels:
 | `fluid_forces` | `CS_FluidForces3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), storage_texture:0@2(3d), read_only_buffer:8@3, **sampled_texture:2@4(3d) (α, for the wind)** |
 | `fluid_divergence` | `CS_FluidDivergence3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), storage_texture:0@2(3d), read_only_buffer:8@3, sampled_texture:2@4(3d) |
 | `fluid_pressure` | `CS_FluidPressure3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), sampled_texture:1@2(3d), storage_texture:0@3(3d), read_only_buffer:8@4, sampled_texture:2@5(3d) |
+| `fluid_pressure_setup` | `CS_FluidPressureSetup3D.hlsl` | constants:0@0[20], sampled_texture:0@1(3d), sampled_texture:1@2(3d), sampled_texture:2@3(3d), read_only_buffer:8@4, read_write_buffer:0@5, read_write_buffer:1@6 |
+| `fluid_pressure_sweep` | `CS_FluidPressureSweep3D.hlsl` | constants:0@0[20], read_write_buffer:0@1, read_only_buffer:0@2 |
+| `fluid_pressure_store` | `CS_FluidPressureStore3D.hlsl` | constants:0@0[20], read_only_buffer:0@1, storage_texture:0@2(3d, r32float) |
 | `fluid_gradient` | `CS_FluidGradient3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), sampled_texture:1@2(3d), storage_texture:0@3(3d), read_only_buffer:8@4, sampled_texture:2@5(3d) |
 | `fluid_surface` | `CS_FluidSurface3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), sampled_texture:1@2(3d), **constants:1@3[4]**, storage_texture:0@4 |
 | `fluid_diagnostics` | `CS_FluidDiagnostics3D.hlsl` | constants:0@0[16], sampled_texture:0@1(3d), read_write_buffer:0@2 |
@@ -457,13 +465,48 @@ Ends with `velocity *= saturate(1 - Damping*dt)` and `clamp(velocity, ±12)`.
 Solid neighbours contribute zero flux (wall no-penetration via the mask). Air cells get
 divergence = 0.
 
-**`CS_FluidPressure3D`** — one red-black Gauss-Seidel pass with SOR. Parity is packed into
-`Iteration`, ω into `Padding0`. Because storage textures are write-only, an in-place
-Gauss-Seidel is impossible: the ping-pong pair carries the intermediate field and cells of the
-other colour are copied through. Boundaries:
+**`CS_FluidPressureSetup3D` / `CS_FluidPressureSweep3D` / `CS_FluidPressureStore3D`** — the
+packed pressure solve used by default when `BaseDriver::SupportsComputeStorageBindings` accepts
+its storage bindings (`1 RO + 2 RW` buffers for Setup, `1 RO + 1 RW` for Sweep, `1 RO buffer +
+1 storage texture` for Store) and `SupportsComputeThreadGroup` accepts its 4x4x4 and 64x2x2
+groups. Setup (`4x4x4`) classifies every cell once with the same solid /
+liquid / air / open-ceiling / theta rules as the legacy kernel and packs pressure, divergence
+and the stencil diagonal into two half-width colour arrays (parity of x+y+z) with a one-cell
+border of zeros. In a row the cells of colour c are `x = 2*i + ((y + z + c) & 1)` and the six
+neighbours of a cell all live in the other colour's array. Sweep (`64x2x2`) performs one
+red-black Gauss-Seidel half sweep with SOR in place: it reads the other colour and writes only
+its own, summing the six neighbours in the legacy order. A diagonal `<= 0` takes the legacy
+target 0 and `lerp(center, 0, omega)` (non-liquid cells hold 0). Store (`4x4x4`) writes the
+packed pressure back to the R32F volume. The solve dispatches Setup, `2*iterations` Sweep
+dispatches and Store, `2*iterations + 2` dispatches in total (242 for scene 7's 120 iterations),
+against `2*iterations` for the legacy kernel. The solver uses the same arithmetic and
+neighbour order as `CS_FluidPressure3D`: it is identical on Apple GPUs (Metal native, Metal
+SPIR-V and ios) and MoltenVK, while on other compilers it is equal up to rounding, which grows
+in a moving simulation (RADV frame 120 differs slightly in all six targets; from a fresh
+identical state 50 iterations change 136/32768 velocity values by at most 3.05e-5, and each
+solver alone repeats exactly). With `--backyard-spawn-seed 1 --regressionFixedDt 0.0166666667`
+(adaptive substeps on; no scene-file edits), scene 7 frame 120 with the same SSAO noise state
+matches the legacy kernel byte for byte on Metal native, Metal SPIR-V, ios and MoltenVK; on
+other compilers the two solvers agree up to rounding (RADV frame 120 differs slightly). On
+macOS and Linux `rand()` is shared with other code in the
+process, so the SSAO noise (`NOISE_RAW(4x4)`) and kernel can differ between runs; when they
+differ only the lighting targets differ, while GBuffer and WaterDepth must always match —
+repeat and compare runs with the same noise. For an exact check on other compilers compare
+`--fluid-selftest --fluid-dump-volume <dir>`: `iter1/after` must be identical, while later
+folders (after 60 full steps) may differ. `T850_FLUID_PRESSURE_SOLVER`
+selects the path: `packed` (default) or `legacy`; an unavailable device or failed pipeline
+creation falls back to `CS_FluidPressure3D` with an INFO log, and the chosen path is logged as
+`[Fluid] Pressure solver on <api>: ...`.
 - **Dirichlet p = 0 at air** — this makes the pressure matrix non-singular, so **no mean
   removal is needed**.
-- **Neumann at solid** (`PressureAt` returns the centre pressure for solid neighbours).
+- **Neumann at solid** — a solid neighbour adds no stencil term.
+
+**`CS_FluidPressure3D`** — the legacy pressure kernel: one red-black Gauss-Seidel pass with
+SOR, parity packed into `Iteration` and ω into `Padding0`. Because storage textures are
+write-only, an in-place Gauss-Seidel is impossible: the ping-pong pair carries the intermediate
+field and cells of the other colour are copied through. Keep it as the selectable fallback and
+measuring path (`T850_FLUID_PRESSURE_SOLVER=legacy`); it has the same boundaries (Dirichlet
+p = 0 at air, Neumann at solid).
 
 **`CS_FluidGradient3D`** — `u -= ∇p`, then a per-face no-penetration clamp: a velocity
 component pointing into a solid neighbour is zeroed. Air velocity is deliberately **not**
@@ -1147,6 +1190,8 @@ back-solves density, so editing either updates the other without them fighting e
 - Later additions (details in [backyard-water-remaining-work.md](backyard-water-remaining-work.md)
   section 4): `ReadSurface`/`ReadWallMask` readbacks, the 11-gate `--backyard-selftest`, and the
   ImGui "Debug view" (`FluidDebugRenderer`: displaced mesh wireframe, voxels, velocity slice).
+- `--backyard-start` only acts on scene 8; on scene 7 use only `--backyard-spawn-seed 1` and,
+  for dropped balls, `--backyard-spawn 6`.
 - `--backyard-spawn N` drops N extra balls at startup; `--backyard-pick-test` exercises Ctrl +
   click picking, dragging into another ball, release and re-grab by feeding a synthetic
   `InputManager` to `BackyardScene::ProcessSceneInput` (no OS input), logs
@@ -1180,7 +1225,10 @@ back-solves density, so editing either updates the other without them fighting e
 | `T850/Assets/Shaders/CS_FluidAdvect3D.hlsl` | Semi-Lagrangian velocity self-advection |
 | `T850/Assets/Shaders/CS_FluidForces3D.hlsl` | Viscosity, gravity, optional synthetic stir, damping |
 | `T850/Assets/Shaders/CS_FluidDivergence3D.hlsl` | Divergence over wet cells |
-| `T850/Assets/Shaders/CS_FluidPressure3D.hlsl` | Red-black Gauss-Seidel + SOR, Dirichlet at air |
+| `T850/Assets/Shaders/CS_FluidPressure3D.hlsl` | Legacy red-black Gauss-Seidel + SOR, Dirichlet at air |
+| `T850/Assets/Shaders/CS_FluidPressureSetup3D.hlsl` | Packed pressure step 1: classify and pack pressure/divergence/diagonal |
+| `T850/Assets/Shaders/CS_FluidPressureSweep3D.hlsl` | Packed pressure step 2: red-black half sweep in place |
+| `T850/Assets/Shaders/CS_FluidPressureStore3D.hlsl` | Packed pressure step 3: write back to the R32F volume |
 | `T850/Assets/Shaders/CS_FluidGradient3D.hlsl` | Pressure gradient subtraction + wall clamp |
 | `T850/Assets/Shaders/CS_FluidSurface3D.hlsl` | Volume fraction → 2D surface + tent reconstruction |
 | `T850/Assets/Shaders/CS_FluidSurfaceCopy.hlsl` | Ping-pong surface → stable output |

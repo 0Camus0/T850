@@ -87,6 +87,10 @@ Entry shape:
 Rules that bite:
 
 - `source` must be a **filename unique** across the manifest; duplicates abort loading.
+- Also add the permutation to `Assets/Shaders/shader_permutations.json` under
+  `compute_permutations`, keyed `<source>:<entry>:<permutation>` (for example
+  `CS_FluidPressureSetup3D.hlsl:CS:base`). `ShaderPrecompiler` rejects a compute permutation
+  whose source is not registered, and Android precompiles that list.
 - `constant_count` must equal the HLSL `cbuffer` size in DWORDs and be a **multiple of 4**.
   `scripts/validation/check_fluid_constants.py` cross-checks both and fails on a mismatch; pad
   the cbuffer and the host struct together (a 29-field struct becomes 32).
@@ -180,12 +184,14 @@ checker tolerates that one naming difference, as it does for `CS_PbfUpdateVeloci
 
 ### Sorted PBF kernels (`CS_PbfSort*`, `CS_PbfSorted*`, `CS_PbfUnsort`)
 
-Host-driven, not render-graph passes: `PbfFluid::CreatePipelines` creates all ten and
-`StepSorted` dispatches them after `CS_PbfIntegrate`. Manifest ids are
+The sorted-by-cell path is the default wherever the device limits allow it; the
+fixed-capacity grid path is the fallback. Host-driven, not render-graph passes:
+`PbfFluid::CreatePipelines` creates all ten and `StepSorted` dispatches them after
+`CS_PbfIntegrate`. Manifest ids are
 `pbf_sort_clear`, `pbf_sort_count`, `pbf_sort_sums`, `pbf_sort_blocks`,
 `pbf_sort_cells`, `pbf_sort_scatter`, `pbf_sorted_density`,
 `pbf_sorted_solve`, `pbf_unsort`, `pbf_sorted_velocity` — all `base` only,
-all 36-DWORD constants. Particle kernels are 64 threads; `SortSums` and
+all using the 36-DWORD `PbfConstants` cbuffer. Particle kernels are 64 threads; `SortSums` and
 `SortCells` are **256** threads, one group per 256 bins (and declare
 `threadgroup` storage **inside** the kernel body —
 `threadgroup uint a[256];`, `threadgroup atomic_uint t;` — because the
@@ -197,7 +203,11 @@ binding"). HLSL twins use `groupshared`, GLSL twins `shared`.
 scans **all** `blocks` block sums serially (up to 2048 at the grid limit):
 a 256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
 `CellStart` on grids over 65,536 bins (repro: `--pbf-radius 0.08`, 431
-blocks). Keep the interface/manifest unchanged if you touch it.
+blocks). The serial scan is intentional: it is the whole per-frame
+block-prefix pass (one short single-group dispatch over at most 2048 block
+sums), and a parallel rewrite must still cover every block and preserve the
+exclusive prefix before replacing it. Keep the interface/manifest unchanged if
+you touch it.
 
 Metal `T850Args` fields are named by kind + `binding_index`: `ubo0` for
 constants, `ro<N>` read-only, `rw<N>` read/write (`ro1`/`rw3` etc. match
@@ -237,14 +247,34 @@ glslang without optimisation produces invalid SPIR-V for a buffer
 parameter (VUID-VkShaderModuleCreateInfo-pCode-08737); `CS_PbfSortedSolve`
 `Collide` was the only kernel that did this.
 
-Package 02's GL twins were hand-written next to the HLSL (no
-`glslangValidator` binary in the tree) with the `hlsl-sha256` stamped in
-line 2; regenerate with `generate_gl_compute_twins.py` when the tooling is
-present. `check_gl_twins.py` checks every GENERATED-banner twin: the
-`hlsl-sha256` must match the current `.hlsl` and the twin's
-`layout(binding = N)` set must equal the manifest's `binding_index` set
-(non-generated hand-written twins are presence-only, so keep the GENERATED
-banner on the sorted twins).
+The GLSL files of the sorted kernels are currently the hand-written files in the tree;
+they carry `GENERATED ... hlsl-sha256=...` banners (used by `check_gl_twins.py`) and will
+be regenerated with `scripts/shaders/generate_gl_compute_twins.py` in a follow-up change.
+`check_gl_twins.py` checks every GENERATED-banner twin: the `hlsl-sha256` must match the
+current `.hlsl` and the twin's `layout(binding = N)` set must equal the manifest's
+`binding_index` set.
+
+- **Native Metal twin.** Add `Assets/Shaders/<Stem>.metal` next to the HLSL for every new
+  compute kernel: `--shaderFlow metal` (and `auto` when present) compiles it on macOS/iOS.
+  Start with `#include <metal_stdlib>` and `using namespace metal;`, put
+  `// T850-THREADGROUP: X Y Z` in a comment matching the HLSL `[numthreads(X, Y, Z)]`, and
+  declare `struct T850Args` with dense `[[id(n)]]` members named `<prefix><binding_index>`
+  (`ubo0`, `ro4`, `rw5`, `tex2`, ...) matching `compute_kernels.json` binding indices, not HLSL
+  registers. Buffer element types must match the HLSL declaration (`const device float2*` for
+  `StructuredBuffer<float2>`, `device float2*` for `RWStructuredBuffer<float2>`); storage
+  textures use `texture3d<float, access::write>`. Check with `compile_msl`/`native_check
+  audit-all` (or `--target ios --api metal --shaderFlow metal` for a runtime check).
+- **Multi-storage kernels need a capability gate.** One compute stage's buffer and storage
+  texture limits are small on D3D11/SM5 (8 UAV slots; read-write buffers and storage textures
+  share them) and WebGPU (defaults: 8 storage buffers and 4 storage textures per stage).
+  `BaseDriver::SupportsComputeStorageBindings(readOnlyBuffers, readWriteBuffers,
+  storageTextures)` reports the per-backend counts and
+  `SupportsComputeThreadGroup(x, y, z)` checks per-group invocations/dimensions (Vulkan's
+  minimum is 128 invocations; a 64x2x2 Sweep group needs 256). The packed water pressure
+  kernels (`fluid_pressure_setup` = 1 RO + 2 RW buffers, `fluid_pressure_sweep` = 1 + 1,
+  `fluid_pressure_store` = 1 RO buffer + 1 storage texture; 4x4x4 and 64x2x2) use both, fall
+  back to the legacy `fluid_pressure` kernel when a check fails, and keep
+  `T850_FLUID_PRESSURE_SOLVER=legacy` as a measuring switch.
 
 - Update `documentation/rendering/render-graph.md` (schema, validation rules) and
   `documentation/rendering/compute-shader-implementation.md` (kernel behaviour) in the same
@@ -274,6 +304,9 @@ grep -E "dispatched compute|enabled compute kernel|using graphics implementation
 ```
 
 - `enabled compute kernel '<x>'` + `dispatched compute N x M x Z` = working.
+- For the scene 7 water pressure kernels the startup line `[Fluid] Pressure solver on <api>:
+  packed (CS_FluidPressureSetup3D/Sweep3D/Store3D)` proves the packed path; run again with
+  `T850_FLUID_PRESSURE_SOLVER=legacy` to prove the legacy fallback still builds and runs.
 - `using graphics implementation by post-process mode` = compute is off; add
   `--postProcessMode compute`.
 - `compute dispatch failed; using graphics fallback` = it ran and failed; read the preceding

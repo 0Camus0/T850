@@ -271,6 +271,17 @@ public:
   bool SupportsComputeShaders() const override { return true; }
   bool SupportsComputeTextures() const override { return true; }
   bool SupportsComputeTextures3D() const override { return true; }
+  bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                      uint32_t storageTextures) const override {
+    // The lowest Metal GPU family T850 targets allows 31 buffers and 31 textures per stage;
+    // the constant buffer uses one of the buffer slots.
+    return readOnlyBuffers + readWriteBuffers <= 30u && storageTextures <= 31u;
+  }
+  bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+    // Apple GPUs allow at least 512 threads per threadgroup and 1024 per dimension.
+    const uint64_t threads = static_cast<uint64_t>(x) * y * z;
+    return x > 0u && y > 0u && z > 0u && x <= 1024u && y <= 1024u && z <= 1024u && threads <= 512u;
+  }
   bool SupportsRenderTargetMipGeneration() const override { return true; }
   bool SupportsCubeRenderTargets() const override { return false; }
   bool SupportsComparisonSamplers() const override { return true; }

@@ -440,6 +440,22 @@ namespace t850 {
     // WebGPU overrides this from the device. Other backends have no separate limit, so
     // their per-stage storage-buffer limit above is the only restriction.
     virtual uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const { return 0xFFFFFFFFu; }
+    // Whether one compute stage can bind this many storage resources at once: read-only
+    // structured buffers, read-write structured buffers and read-write storage textures.
+    // Backends with small per-stage limits (WebGPU defaults: 8 storage buffers, 4 storage
+    // textures; D3D11: 8 UAV slots shared by read-write buffers and storage textures)
+    // report them; the default leaves callers on their fallback path.
+    virtual bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                                uint32_t storageTextures) const {
+      (void)readOnlyBuffers; (void)readWriteBuffers; (void)storageTextures;
+      return false;
+    }
+    // Whether a compute dispatch with this thread-group shape fits the device's per-group
+    // invocations and dimension limits.
+    virtual bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const {
+      (void)x; (void)y; (void)z;
+      return false;
+    }
     virtual const char* ApiTag() const { return "unknown"; }
     virtual const char* ProviderTag() const { return "native"; }
     virtual const char* UnderlyingBackendTag() const { return ApiTag(); }

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <filesystem>
@@ -59,6 +60,20 @@ namespace {
 
   const ComputeKernelDefinition* FindKernel(const char* source) {
     return FindComputeKernel(source);
+  }
+
+  enum class PressureSolverRequest { Packed, Legacy };
+
+  // Measuring switch: T850_FLUID_PRESSURE_SOLVER=legacy selects the original two-texture
+  // ping-pong CS_FluidPressure3D kernel; "packed" (the default) selects the packed
+  // Setup/Sweep/Store solve when the device can bind its storage resources.
+  PressureSolverRequest RequestedPressureSolver() {
+    const char* value = std::getenv("T850_FLUID_PRESSURE_SOLVER");
+    if (!value || !*value) return PressureSolverRequest::Packed;
+    if (std::strcmp(value, "legacy") == 0) return PressureSolverRequest::Legacy;
+    if (std::strcmp(value, "packed") == 0) return PressureSolverRequest::Packed;
+    T8_LOG_INFO("[Fluid] Unknown T850_FLUID_PRESSURE_SOLVER='%s'; using packed", value);
+    return PressureSolverRequest::Packed;
   }
 
 } // namespace
@@ -677,6 +692,48 @@ bool FluidSimulation::TryInitialize(BaseDriver* driver, const FluidSettings& set
   m_forces = CreatePipeline(driver, "CS_FluidForces3D.hlsl");
   m_divergencePipeline = CreatePipeline(driver, "CS_FluidDivergence3D.hlsl");
   m_pressurePipeline = CreatePipeline(driver, "CS_FluidPressure3D.hlsl");
+  if (RequestedPressureSolver() == PressureSolverRequest::Packed) {
+    // Setup binds one read-only buffer and two read-write buffers, Sweep one of each and
+    // Store one read-only buffer and one storage texture. Only try the packed solve when
+    // the device can bind that many at once; otherwise it stays on the legacy kernel.
+    const bool capable = driver->SupportsComputeStorageBindings(1, 2, 0) &&
+                         driver->SupportsComputeStorageBindings(1, 1, 0) &&
+                         driver->SupportsComputeStorageBindings(1, 0, 1) &&
+                         driver->SupportsComputeThreadGroup(4, 4, 4) &&
+                         driver->SupportsComputeThreadGroup(64, 2, 2);
+    if (capable) {
+      m_pressureSetupPipeline = CreatePipeline(driver, "CS_FluidPressureSetup3D.hlsl");
+      m_pressureSweepPipeline = CreatePipeline(driver, "CS_FluidPressureSweep3D.hlsl");
+      m_pressureStorePipeline = CreatePipeline(driver, "CS_FluidPressureStore3D.hlsl");
+      const uint32_t halfWidth = (m_settings.width + 1u) / 2u;
+      const uint32_t cells = 2u * (halfWidth + 2u) * (m_settings.height + 2u) * (m_settings.depth + 2u);
+      // The border of both colour arrays has to stay 0: the sweeps read it instead of
+      // checking bounds. The setup pass writes every inner cell before the first sweep.
+      const std::vector<float> zeros(static_cast<size_t>(cells) * 2u, 0.0f);
+      ComputeBufferDesc bufferDesc;
+      bufferDesc.access = ComputeBufferAccess::ReadWrite;
+      bufferDesc.structureStride = sizeof(float);
+      bufferDesc.byteWidth = cells * static_cast<uint32_t>(sizeof(float));
+      bufferDesc.debugName = "Fluid Packed Pressure";
+      m_packedPressure = driver->CreateComputeBuffer(bufferDesc, zeros.data());
+      bufferDesc.structureStride = 2u * sizeof(float);
+      bufferDesc.byteWidth = cells * 2u * static_cast<uint32_t>(sizeof(float));
+      bufferDesc.debugName = "Fluid Packed Stencil";
+      m_packedStencil = driver->CreateComputeBuffer(bufferDesc, zeros.data());
+      if (!HasPackedPressure()) {
+        T8_LOG_INFO("[Fluid] Packed pressure solver unavailable on %s; using CS_FluidPressure3D",
+                    driver->ApiTag());
+        m_pressureSetupPipeline.reset();
+        m_pressureSweepPipeline.reset();
+        m_pressureStorePipeline.reset();
+        m_packedPressure.reset();
+        m_packedStencil.reset();
+      }
+    } else {
+      T8_LOG_INFO("[Fluid] Device %s cannot bind the packed pressure solver's storage resources; using CS_FluidPressure3D",
+                  driver->ApiTag());
+    }
+  }
   m_gradientPipeline = CreatePipeline(driver, "CS_FluidGradient3D.hlsl");
   m_surfacePipeline = CreatePipeline(driver, "CS_FluidSurface3D.hlsl");
   m_seedPipeline = CreatePipeline(driver, "CS_FluidSeed3D.hlsl");
@@ -743,6 +800,9 @@ bool FluidSimulation::TryInitialize(BaseDriver* driver, const FluidSettings& set
   T8_LOG_INFO("[Fluid] Solver ready on %s: grid=%ux%ux%u iterations=%u",
               driver->ApiTag(), m_settings.width, m_settings.height, m_settings.depth,
               m_settings.pressureIterations);
+  T8_LOG_INFO("[Fluid] Pressure solver on %s: %s", driver->ApiTag(),
+              HasPackedPressure() ? "packed (CS_FluidPressureSetup3D/Sweep3D/Store3D)"
+                                  : "legacy (CS_FluidPressure3D)");
   return true;
 }
 
@@ -752,6 +812,11 @@ void FluidSimulation::Shutdown(BaseDriver* driver) {
   m_forces.reset();
   m_divergencePipeline.reset();
   m_pressurePipeline.reset();
+  m_pressureSetupPipeline.reset();
+  m_pressureSweepPipeline.reset();
+  m_pressureStorePipeline.reset();
+  m_packedPressure.reset();
+  m_packedStencil.reset();
   m_gradientPipeline.reset();
   m_extrapolatePipeline.reset();
   m_surfacePipeline.reset();
@@ -1980,6 +2045,54 @@ bool FluidSimulation::Step(BaseDriver* driver) {
   return ok;
 }
 
+bool FluidSimulation::SolvePressurePacked(BaseDriver* driver, uint32_t iterations) {
+  if (iterations == 0) return true;
+  if (!driver || !HasPackedPressure()) return false;
+  const uint32_t width = m_settings.width;
+  const uint32_t height = m_settings.height;
+  const uint32_t depth = m_settings.depth;
+  const auto dispatch = [driver](ComputePipeline& pipeline, uint32_t x, uint32_t y, uint32_t z,
+                                 const std::vector<ComputeBindingDesc>& bindings) {
+    return driver->DispatchCompute(pipeline, bindings,
+                                   (x + pipeline.threadGroupSize[0] - 1) / pipeline.threadGroupSize[0],
+                                   (y + pipeline.threadGroupSize[1] - 1) / pipeline.threadGroupSize[1],
+                                   (z + pipeline.threadGroupSize[2] - 1) / pipeline.threadGroupSize[2]);
+  };
+  const std::vector<uint32_t> constants[2] = {BuildConstants(0), BuildConstants(1)};
+  const uint32_t words = static_cast<uint32_t>(constants[0].size());
+  const std::vector<ComputeBindingDesc> setup = {
+    {ComputeBindingType::Constants32, 0, nullptr, constants[0].data(), words},
+    {ComputeBindingType::ReadOnlyTexture, 0, nullptr, nullptr, 0, nullptr, m_pressure[m_pressureCurrent].get()},
+    {ComputeBindingType::ReadOnlyTexture, 1, nullptr, nullptr, 0, nullptr, m_divergence.get()},
+    {ComputeBindingType::ReadOnlyTexture, 2, nullptr, nullptr, 0, nullptr, m_alpha[m_alphaCurrent].get()},
+    {ComputeBindingType::ReadOnlyBuffer, 8, m_wallMask.get(), nullptr, 0},
+    {ComputeBindingType::ReadWriteBuffer, 0, m_packedPressure.get(), nullptr, 0},
+    {ComputeBindingType::ReadWriteBuffer, 1, m_packedStencil.get(), nullptr, 0}
+  };
+  if (!dispatch(*m_pressureSetupPipeline, width, height, depth, setup)) return false;
+  std::vector<ComputeBindingDesc> sweep[2];
+  for (int parity = 0; parity < 2; ++parity) {
+    sweep[parity] = {
+      {ComputeBindingType::Constants32, 0, nullptr, constants[parity].data(), words},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_packedPressure.get(), nullptr, 0},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_packedStencil.get(), nullptr, 0}
+    };
+  }
+  const uint32_t halfWidth = (width + 1u) / 2u;
+  for (uint32_t half = 0; half < iterations * 2u; ++half) {
+    if (!dispatch(*m_pressureSweepPipeline, halfWidth, height, depth, sweep[half & 1u])) return false;
+  }
+  const uint32_t target = (m_pressureCurrent + 1u) % kPressureCount;
+  const std::vector<ComputeBindingDesc> store = {
+    {ComputeBindingType::Constants32, 0, nullptr, constants[0].data(), words},
+    {ComputeBindingType::ReadOnlyBuffer, 0, m_packedPressure.get(), nullptr, 0},
+    {ComputeBindingType::ReadWriteTexture, 0, nullptr, nullptr, 0, nullptr, m_pressure[target].get()}
+  };
+  if (!dispatch(*m_pressureStorePipeline, width, height, depth, store)) return false;
+  m_pressureCurrent = target;
+  return true;
+}
+
 bool FluidSimulation::StepInternal(BaseDriver* driver, bool writeSurface) {
   if (!m_ready || !driver) return false;
   m_time += m_settings.deltaTime;
@@ -2017,20 +2130,22 @@ bool FluidSimulation::StepInternal(BaseDriver* driver, bool writeSurface) {
                       m_divergence.get(), 0, true))
     return false;
 
-  // 4. Red-black Gauss-Seidel pressure sweeps with over-relaxation. Each sweep
-  // is two dispatches: one relaxes the even cells, the next relaxes the odd
-  // cells against those freshly updated neighbours. Storage textures are
-  // write-only here, so an in-place Gauss-Seidel is impossible and the ping-pong
-  // pair carries the intermediate field; cells of the other colour are copied
-  // through unchanged.
-  for (uint32_t iteration = 0; iteration < m_settings.pressureIterations; ++iteration) {
-    for (uint32_t parity = 0; parity < 2; ++parity) {
-      const uint32_t source = m_pressureCurrent;
-      const uint32_t target = (source + 1) % kPressureCount;
-      if (!DispatchVolume(driver, *m_pressurePipeline, m_pressure[source].get(), m_divergence.get(),
-                          m_pressure[target].get(), parity, true))
-        return false;
-      m_pressureCurrent = target;
+  // 4. Red-black Gauss-Seidel pressure sweeps with over-relaxation. The packed path runs
+  // Setup, 2 * iterations half sweeps over the packed colour arrays and Store; the legacy
+  // path runs one half sweep per dispatch over the ping-pong pair. Both relax the even
+  // cells and then the odd cells against the freshly updated neighbours.
+  if (HasPackedPressure()) {
+    if (!SolvePressurePacked(driver, m_settings.pressureIterations)) return false;
+  } else {
+    for (uint32_t iteration = 0; iteration < m_settings.pressureIterations; ++iteration) {
+      for (uint32_t parity = 0; parity < 2; ++parity) {
+        const uint32_t source = m_pressureCurrent;
+        const uint32_t target = (source + 1) % kPressureCount;
+        if (!DispatchVolume(driver, *m_pressurePipeline, m_pressure[source].get(), m_divergence.get(),
+                            m_pressure[target].get(), parity, true))
+          return false;
+        m_pressureCurrent = target;
+      }
     }
   }
 
@@ -2207,6 +2322,7 @@ bool FluidSimulation::StepStage(BaseDriver* driver, const char* stage) {
   if (name == "pressure") {
     // One full red-black sweep: relax the even cells, then the odd cells against
     // the freshly updated even ones.
+    if (HasPackedPressure()) return SolvePressurePacked(driver, 1);
     for (uint32_t parity = 0; parity < 2; ++parity) {
       const uint32_t source = m_pressureCurrent;
       const uint32_t target = (source + 1) % kPressureCount;

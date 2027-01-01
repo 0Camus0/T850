@@ -199,6 +199,14 @@ Check these before trusting a number:
 Scene 6 is draw and streaming heavy and shows upload behavior most clearly.
 Scene 3 exercises graph-owned pre-pass bone texture upload after scene-owned pose/ragdoll updates.
 
+Scene 7 pressure-solver A/B: the default packed solve (`CS_FluidPressureSetup3D/Sweep3D/Store3D`)
+and the legacy ping-pong kernel (`CS_FluidPressure3D`) are selected per process by
+`T850_FLUID_PRESSURE_SOLVER=legacy` vs default; the startup line
+`[Fluid] Pressure solver on <api>: packed (...)` or `legacy (CS_FluidPressure3D)` proves which
+one ran. Alternate matched runs of the same binary (or compare inside one run with the switch
+that the profiling harness provides), pass `--backyard-spawn-seed 1` so the water content
+matches. `--regressionFixedDt` is limited to 60 FPS.
+
 `--frames` is not a runtime limit. Telemetry-only runs need a verified stop
 condition and a process timeout; do not leave a diagnostic process running.
 For pure telemetry overhead measurements, do not enable GPU profiling just to

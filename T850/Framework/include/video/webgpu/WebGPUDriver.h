@@ -38,6 +38,9 @@ public:
   unsigned MaxRenderTargetColorAttachments() const override;
   uint32_t MaxComputeStorageBuffersPerStage() const override;
   uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const override;
+  bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                      uint32_t storageTextures) const override;
+  bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override;
   int SurfaceColorFormat() const override;
   void InitDriver() override;
   std::unique_ptr<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override;

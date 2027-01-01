@@ -59,6 +59,19 @@ finite alternating runs; its report distinguishes workload mismatch from a
 timing conclusion. MSBuild `/p:T850EnableProfiling=0` and CMake
 `-DT850_ENABLE_PROFILING=OFF` compile instrumentation out.
 
+## Fluid Pressure Solver Selector
+
+`T850_FLUID_PRESSURE_SOLVER` selects the scene 7 water pressure solve at solver creation:
+`packed` (the default; also used for empty, unset or unknown values, the latter with an INFO
+log) runs `CS_FluidPressureSetup3D`, `CS_FluidPressureSweep3D` and `CS_FluidPressureStore3D`
+when the device can bind their storage resources; `legacy` forces the original
+`CS_FluidPressure3D` ping-pong kernel. A device whose limits reject the packed bindings or
+thread groups (4x4x4 Setup/Store, 64x2x2 Sweep), or whose packed resources fail to create,
+falls back to the legacy kernel automatically. The
+startup line `[Fluid] Pressure solver on <api>: packed (...)` or
+`legacy (CS_FluidPressure3D)` records the chosen path. This is a process-start measuring
+switch, not a scene setting.
+
 ## WebGPU Shader Flow
 
 From the selected Windows x64 executable directory:
@@ -456,6 +469,7 @@ the Backyard ones. Every automated run also passes `--unattended`.
                                    together with the ceiling this is how W-31's A/B was measured
 --backyard-spawn N                 spawn N extra balls once the solver is ready
 --backyard-spawn-seed N            fix the spawn and material RNG for a reproducible run
+--backyard-start MODE              scene 8 start (balls|water|lake); no effect on scene 7
 --backyard-pick-test               drive the pick/drag input path in-process, then exit
 --backyard-pad-test                drive the gamepad grab (RT/LS/LT) and the pad quick actions
                                    in-process with a synthetic pad, then exit; needs --backyard-spawn 2+

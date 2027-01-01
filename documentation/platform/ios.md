@@ -154,7 +154,7 @@ DayScene.app/
   DayScene        # Mach-O arm64, LC_BUILD_VERSION platform IOS (or IOSSIMULATOR), minos 17.0
   Info.plist      # generated from cmake/ios/Info.plist.in
   config.json     # copied from T850/cmake/ios/config.json (iOS defaults; see Inputs and options); loaded at startup on iOS unless --config overrides it
-  Shaders/        # all HLSL/GLSL/WGSL twins, 83 shared .metal files, plus targets/ and include/
+  Shaders/        # all HLSL/GLSL/WGSL twins, 86 shared .metal files, plus targets/ and include/
   Models/  Fonts/  Textures/  Scenes/  Layouts/
   _CodeSignature/ # ad-hoc signature written by the post-build codesign step
 ```
@@ -329,7 +329,7 @@ Device bundle (`bin/iOS/Release/DayScene.app`):
   `codesign --verify --deep --strict` OK (`Identifier=com.t850.dayscene`,
   `Signature=adhoc`).
 - Bundle contents: executable, `Info.plist`, `config.json`, `Shaders`
-  (recursive copy, including the 83 shared `.metal` files plus
+  (recursive copy, including the 86 shared `.metal` files plus
   `targets/{macos,ios}/` and `include/`), `Models`, `Fonts`, `Textures`,
   `Scenes`, `Layouts`, `_CodeSignature`; no symlinks; 1.7 GB.
 

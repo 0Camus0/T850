@@ -58,6 +58,17 @@ namespace t850 {
     bool SupportsComputeShaders() const override { return true; }
     bool SupportsComputeTextures() const override { return true; }
     bool SupportsComputeTextures3D() const override { return true; }
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override {
+      // Shader Model 5.0 guarantees 128 SRV slots and 8 UAV slots (read-write buffers and
+      // storage textures share the UAV slots); SM 5.1 descriptors give more.
+      return readOnlyBuffers <= 128u && readWriteBuffers + storageTextures <= 8u;
+    }
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+      // Shader Model 5.0: up to 1024 threads per group, X/Y <= 1024, Z <= 64.
+      return x > 0u && y > 0u && z > 0u && x <= 1024u && y <= 1024u && z <= 64u &&
+             static_cast<uint64_t>(x) * y * z <= 1024u;
+    }
     bool SupportsCubeRenderTargets() const override { return true; }
     uint64_t ProfilingAdapterId() const override;
 

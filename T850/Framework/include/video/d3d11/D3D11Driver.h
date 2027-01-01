@@ -49,6 +49,17 @@ namespace t850 {
     uint32_t MaxComputeUAVs() const override { return 8; }
     bool SupportsComputeTextures() const override { return m_supportsComputeTextures; }
     bool SupportsComputeTextures3D() const override { return m_supportsComputeTextures; }
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override {
+      // Feature level 11_0 gives a compute stage 8 UAV slots (structured UAV buffers and
+      // typed UAV storage textures share them) and 128 SRV slots (structured read buffers).
+      return readOnlyBuffers <= 128u && readWriteBuffers + storageTextures <= 8u;
+    }
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+      // Compute Shader 5.0: up to 1024 threads per group, X/Y <= 1024, Z <= 64.
+      return x > 0u && y > 0u && z > 0u && x <= 1024u && y <= 1024u && z <= 64u &&
+             static_cast<uint64_t>(x) * y * z <= 1024u;
+    }
     void	InitDriver();
     void	CreateSurfaces();
     void	DestroySurfaces();

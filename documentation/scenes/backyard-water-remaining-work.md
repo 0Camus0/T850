@@ -133,7 +133,7 @@ keep the ball under half a cell per substep; capped at 12). Each substep (`StepI
 | 2 | `CS_FluidForces3D` | Viscosity (`ν·dt/h²`, capped at 1/6), gravity on V faces, optional wind, damping |
 | 3 | `CS_FluidObstacleVelocity3D` | **Boundary kernel**: every solid face gets its boundary value (0, or the ball's velocity) |
 | 4 | `CS_FluidDivergence3D` | Divergence of liquid cells |
-| 5 | `CS_FluidPressure3D` × 2·N | Red-black SOR, ghost-fluid free surface |
+| 5 | `CS_FluidPressureSetup3D` + `CS_FluidPressureSweep3D` × 2·N + `CS_FluidPressureStore3D` (packed, default) or `CS_FluidPressure3D` × 2·N (legacy) | Red-black SOR, ghost-fluid free surface |
 | 6 | `CS_FluidGradient3D` | `u -= dt·∇p` on liquid faces; solid faces get boundary values |
 | 7 | `CS_FluidExtrapolate3D` | One layer of velocity extrapolation into air faces |
 | 8 | `CS_FluidAlphaAdvect3D` | Flux-form upwind volume fraction + bounded interface sharpening |
@@ -1199,6 +1199,12 @@ GBuffer 0.15 ms, everything else ≤ 0.04 ms.
 Checked and fine: the whole solver runs in compute shaders (no pixel-shader simulation); the
 post-processing passes that have compute versions already use them; the 3D volumes need both UAV
 and SRV access, which is what they have; GBuffer, shadows and the water draw are cheap at 720p.
+
+**P2 update (2026-12-30).** `FluidSimulation::StepInternal` and `StepStage("pressure")` now
+default to the packed pressure solve (`CS_FluidPressureSetup3D/Sweep3D/Store3D`: Setup, two
+half-width colour packs with a zero border, one in-place half sweep per Sweep dispatch, Store)
+and keep `CS_FluidPressure3D` selectable with `T850_FLUID_PRESSURE_SOLVER=legacy` or as the
+capability fallback. The in-place red-black and groupshared tile options above were not shipped.
 
 **Profiling pitfalls.** The engine profiler records scopes only while its frame is open, and
 `FluidSimulation::Step` runs in `OnUpdate` before that, so GPU scopes placed inside the solver are

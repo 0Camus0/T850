@@ -61,6 +61,25 @@ namespace t850 {
     uint32_t MaxComputeStorageBuffersPerStage() const override;
     bool SupportsComputeTextures() const override { return m_supportsComputeTextures; }
     bool SupportsComputeTextures3D() const override { return m_supportsComputeTextures; }
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override {
+      if (m_physicalDevice == VK_NULL_HANDLE) return false;
+      VkPhysicalDeviceProperties properties{};
+      vkGetPhysicalDeviceProperties(m_physicalDevice, &properties);
+      return readOnlyBuffers + readWriteBuffers <= properties.limits.maxPerStageDescriptorStorageBuffers &&
+             storageTextures <= properties.limits.maxPerStageDescriptorStorageImages;
+    }
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+      if (m_physicalDevice == VK_NULL_HANDLE) return false;
+      VkPhysicalDeviceProperties properties{};
+      vkGetPhysicalDeviceProperties(m_physicalDevice, &properties);
+      const uint64_t threads = static_cast<uint64_t>(x) * y * z;
+      return x > 0u && y > 0u && z > 0u &&
+             threads <= properties.limits.maxComputeWorkGroupInvocations &&
+             x <= properties.limits.maxComputeWorkGroupSize[0] &&
+             y <= properties.limits.maxComputeWorkGroupSize[1] &&
+             z <= properties.limits.maxComputeWorkGroupSize[2];
+    }
     int SurfaceColorFormat() const override {
       if (m_swapChainFormat == VK_FORMAT_R8G8B8A8_UNORM) return BaseRT::RGBA8;
       if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM) return BaseRT::BGRA8;

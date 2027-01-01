@@ -239,21 +239,39 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
   }
 
   EngineContext& context = pEngineContext ? *pEngineContext : t850::GetEngineContext();
+  struct UploadBatchGuard {
+    BaseDriver* driver = nullptr;
+    ~UploadBatchGuard() { if (driver) driver->EndResourceUploadBatch(); }
+  } uploadBatchGuard{context.driver};
   context.driver->BeginResourceUploadBatch();
+  // The new geometry buffers are not owned by this mesh until the tail of this function.
+  // A LoadingCancelled thrown out of CreateTexture below must retire them, not leak them.
+  struct PendingGeometryGuard {
+    BaseDriver* driver = nullptr;
+    VertexBuffer* vertexBuffer = nullptr;
+    IndexBuffer* indexBuffer = nullptr;
+    ~PendingGeometryGuard() {
+      if (!driver) return;
+      if (vertexBuffer) driver->RetireBuffer(vertexBuffer);
+      if (indexBuffer) driver->RetireBuffer(indexBuffer);
+    }
+    void Release() { vertexBuffer = nullptr; indexBuffer = nullptr; }
+  } pendingGeometry{context.driver};
   BufferDesc vertexDesc;
   vertexDesc.byteWidth = static_cast<int>(snapshot.vertices.size() * sizeof(MutableMeshVertex));
   vertexDesc.usage = BufferUsage::DEFAULT;
   VertexBuffer* newVertexBuffer = static_cast<VertexBuffer*>(context.device->CreateBuffer(
       BufferType::VERTEX, vertexDesc, snapshot.vertices.data()));
+  pendingGeometry.vertexBuffer = newVertexBuffer;
   BufferDesc indexDesc;
   indexDesc.byteWidth = static_cast<int>(snapshot.indices.size() * sizeof(uint32_t));
   indexDesc.usage = BufferUsage::DEFAULT;
   IndexBuffer* newIndexBuffer = static_cast<IndexBuffer*>(context.device->CreateBuffer(
       BufferType::INDEX, indexDesc, snapshot.indices.data()));
+  pendingGeometry.indexBuffer = newIndexBuffer;
   context.driver->EndResourceUploadBatch();
+  uploadBatchGuard.driver = nullptr;
   if (!newVertexBuffer || !newIndexBuffer) {
-    if (newVertexBuffer) context.driver->RetireBuffer(newVertexBuffer);
-    if (newIndexBuffer) context.driver->RetireBuffer(newIndexBuffer);
     if (error) *error = "mutable mesh buffer creation failed";
     return false;
   }
@@ -266,8 +284,6 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
     if (texturePath.starts_with("Textures/")) texturePath.erase(0, 9);
     const int textureId = context.driver->CreateTexture(texturePath);
     if (textureId < 0) {
-      context.driver->RetireBuffer(newVertexBuffer);
-      context.driver->RetireBuffer(newIndexBuffer);
       if (error) *error = "Cannot load terrain material texture: " + material.baseColorTexture;
       return false;
     }
@@ -277,6 +293,7 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
   m_materialTextures = std::move(materialTextures);
   m_vertexBuffer = newVertexBuffer;
   m_indexBuffer = newIndexBuffer;
+  pendingGeometry.Release();
   m_vertexCount = snapshot.vertices.size();
   m_indexCount = snapshot.indices.size();
   m_snapshot = std::move(snapshot);
@@ -452,7 +469,9 @@ void MutableMesh::RetireGeometryBuffers() {
 }
 
 void MutableMesh::Destroy() {
-  if (!m_created && !m_vertexBuffer && !m_indexBuffer) return;
+  // Idempotent and safe on a half-built mesh: Create() can leave a subset of the constant
+  // buffers behind while m_created is still false, and ReplaceSnapshot() can be interrupted
+  // with the previous geometry still live.
   EngineContext& context = pEngineContext ? *pEngineContext : t850::GetEngineContext();
   RetireGeometryBuffers();
   auto retire = [&](Buffer*& buffer) {
@@ -473,11 +492,13 @@ void MutableMesh::Destroy() {
   m_frameCB = nullptr;
   m_instanceCB = nullptr;
   m_materialCB = nullptr;
+  m_materialTextures.clear();
   m_snapshot = MutableMeshSnapshot{};
   m_vertexCount = 0;
   m_indexCount = 0;
   m_vertexShaderSource.clear();
   m_fragmentShaderSource.clear();
+  m_shaderFamily = ShaderFamilyId{};
   m_created = false;
   m_shadersCompiled = false;
 }

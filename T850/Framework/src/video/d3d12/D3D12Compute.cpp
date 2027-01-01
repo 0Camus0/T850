@@ -1048,11 +1048,10 @@ namespace t850 {
     ID3D12GraphicsCommandList* cmdList = GetCmdList();
     TransitionBuffer(cmdList, *buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmdList->CopyBufferRegion(slot.resource.Get(), 0, buffer->GetResource(), 0, byteCount);
-    // The frame's fence value is decided when the frame is submitted; record the frame so
-    // Consume can ask the fence that will actually cover this copy.
+    // The frame that recorded this copy is tracked by its serial; Consume delivers only after
+    // the frame slot has been waited for again (strict slot-waited rule, same as Metal/Vulkan).
     slot.frame = m_currentBackBuffer;
     slot.serial = m_frameSerial;
-    slot.fenceValue = 0;
     slot.pending = true;
     slot.ticket = ++m_readbackTicketCounter;
     return slot.ticket;
@@ -1064,16 +1063,17 @@ namespace t850 {
     for (uint32_t index = 0; index < kReadbackSlotsPerFrame; ++index) {
       PendingReadback& slot = m_pendingReadbacks[frame][index];
       if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount) continue;
-      // The copy was recorded into the frame that was open when it was requested; that frame
-      // has completed once the serial has advanced past it, and its fence value then covers
-      // the copy.
-      if (m_frameSerial <= slot.serial) {
-        T8_LOG_DEBUG("[D3D12][Compute] readback not ready: serial %llu <= %llu",
+      // Strict slot-waited delivery rule, the same as Metal and Vulkan: deliver when the frame
+      // slot was waited for again, never earlier on a fence-status poll and never by waiting
+      // here. Once the serial distance reaches kBackBufferCount, WaitForFrameSlot/BeginFrame has
+      // already waited the frame's slot; no extra fence wait is needed.
+      if (m_frameSerial <= slot.serial || m_frameSerial - slot.serial < kBackBufferCount) {
+        T8_LOG_DEBUG("[D3D12][Compute] readback not ready: serial %llu minus %llu < %u",
                      static_cast<unsigned long long>(m_frameSerial),
-                     static_cast<unsigned long long>(slot.serial));
+                     static_cast<unsigned long long>(slot.serial),
+                     static_cast<unsigned>(kBackBufferCount));
         return false;
       }
-      if (slot.fenceValue != 0 && GetCompletedFenceValue() < slot.fenceValue) return false;
       void* mapped = nullptr;
       const D3D12_RANGE readRange = {0, byteCount};
       if (FAILED(slot.resource->Map(0, &readRange, &mapped)) || !mapped) return false;

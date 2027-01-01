@@ -346,6 +346,8 @@ bool BackyardScene::RebuildFluid() {
   m_fluid.Shutdown(driver);
   m_fluidReady = false;
   SetWaterFluidFeature(false);
+  m_windArrow.Destroy();
+  m_windArrowReady = false;
   if (m_waterSurfaceRT >= 0) {
     driver->DestroyRT(m_waterSurfaceRT);
     m_waterSurfaceRT = -1;
@@ -504,18 +506,19 @@ t850::FluidSettings BackyardScene::MakeFluidSettings() const {
 }
 
 void BackyardScene::DestroyAssets() {
-  if (!m_assetsCreated && !pFramework) return;
+  // Cleanup must not depend on m_assetsCreated/m_fluidReady/m_windArrowReady: CreateAssets
+  // or RebuildFluid can be interrupted by LoadingCancelled (or fail) after allocating GPU
+  // resources but before those flags are set. Every member Destroy/Shutdown is idempotent
+  // and safe on a half-built object.
   EndBallDrag();
-  if (m_fluidReady && pFramework && pFramework->pVideoDriver) {
+  if (pFramework && pFramework->pVideoDriver) {
     m_fluid.Shutdown(pFramework->pVideoDriver);
   }
   m_fluidReady = false;
   m_fluidDebug.Destroy();
   m_fluidDebugMeshBound = false;
-  if (m_windArrowReady) {
-    m_windArrow.Destroy();
-    m_windArrowReady = false;
-  }
+  m_windArrow.Destroy();
+  m_windArrowReady = false;
   if (m_waterSurfaceRT >= 0 && pFramework && pFramework->pVideoDriver)
     pFramework->pVideoDriver->DestroyRT(m_waterSurfaceRT);
   m_waterSurfaceRT = -1;

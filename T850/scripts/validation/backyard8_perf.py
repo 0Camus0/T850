@@ -20,7 +20,7 @@ Real-time mode (--realtime), per view/start cell:
   --telemetryFrequencyFrames 1 --telemetryOutput <tmp>.json.
   The first 60 frames are skipped; reports the mean/median/p90/p99 of
   deltaMs, fps = 1000 / mean, and the mean CPU ms of gpu.gpu_wait,
-  gpu.encode and render.pass.Deferred Light Volumes.
+  gpu.frame_slot_wait, gpu.encode and render.pass.Deferred Light Volumes.
 
 Contention guard (every mode, every run):
   - Before each run, wait until nvidia-smi reports GPU utilization below 10
@@ -239,7 +239,8 @@ def parse_telemetry(telemetry_path, skip=60):
 
     Skips the first `skip` frames (startup transients), then reports the
     mean/median/p90/p99 of deltaMs, fps = 1000 / mean, and the mean CPU ms
-    of gpu.gpu_wait, gpu.encode and render.pass.Deferred Light Volumes."""
+    of gpu.gpu_wait, gpu.frame_slot_wait, gpu.encode and
+    render.pass.Deferred Light Volumes."""
     with open(telemetry_path) as fh:
         data = json.load(fh)
     frames = [f for f in data["frames"] if not f["startup"]][skip:]
@@ -269,6 +270,7 @@ def parse_telemetry(telemetry_path, skip=60):
         "fps": 1000.0 / statistics.mean(deltas),
         "scopeMeanMs": {
             "gpu.gpu_wait": scope_mean("gpu.gpu_wait"),
+            "gpu.frame_slot_wait": scope_mean("gpu.frame_slot_wait"),
             "gpu.encode": scope_mean("gpu.encode"),
             "render.pass.Deferred Light Volumes":
                 scope_mean("render.pass.Deferred Light Volumes"),
@@ -385,7 +387,8 @@ def print_realtime(cells, views, starts, guarded=True):
         m = cell["scopeMeanMs"]
         print(f"{label}: n={cell['frames']} delta mean={d['mean']:.2f} med={d['median']:.2f} "
               f"p90={d['p90']:.2f} p99={d['p99']:.2f} -> fps(mean)={cell['fps']:.0f}; "
-              f"gpu_wait mean={m['gpu.gpu_wait']:.2f} encode={m['gpu.encode']:.2f} "
+              f"gpu_wait mean={m['gpu.gpu_wait']:.2f} frame_slot_wait={m['gpu.frame_slot_wait']:.2f} "
+              f"encode={m['gpu.encode']:.2f} "
               f"Deferred Light Volumes={m['render.pass.Deferred Light Volumes']:.2f}")
 
 

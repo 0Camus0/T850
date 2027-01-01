@@ -76,11 +76,19 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-  Loop["while m_alive"] --> Input["ProcessInput"]
+  Loop["while m_alive"] --> Wait["pVideoDriver->WaitForFrameSlot()"]
+  Wait --> Input["ProcessInput"]
   Input --> Update["AppBase::OnUpdate"]
   Update --> Loop
   Loop -->|exit| ReleaseMouse["ReleaseMouseMode"]
 ```
+
+`LinuxFramework::UpdateApplication()` uses the same order: `WaitForFrameSlot()`
+before `ProcessInput()`. The early wait (D3D12, Vulkan, Metal; empty default on
+other backends) keeps the CPU wait for the GPU out of input latency;
+`BaseDriver::BeginFrame()` calls the same function when the platform did not, so
+a frame waits at most once. Its telemetry is `gpu.frame_slot_wait` (buffered by
+the driver and published into the next frame at `BeginFrame`).
 
 The app itself usually calls draw from inside `OnUpdate()`. Runtime `App::OnUpdate()` calls `OnDraw()` after update/input. Editor `EditorApp::OnUpdate()` also calls `OnDraw()` at the end.
 
@@ -190,6 +198,12 @@ flowchart TD
 ```
 
 `LinuxFramework::ProcessInput()` uses SDL key/mouse/gamepad/window events and feeds `InputManager`.
+A quit request during `AppBase::CreateAssets()` cancels the loading loop through
+`LoadingProgress::RequestCancel()` / `LoadingCancelled` (see
+[Debug and diagnostics](../debug/diagnostics.md)); `LinuxFramework` records
+`m_assetsCreated` so `OnDestroyApplication()` still runs `DestroyAssets()` and
+shuts ImGui down while the driver is alive, before `DestroyDriver()`, even when
+`m_inited` became false during the load.
 
 Self-tests that bypass `UpdateApplication()` (`--compute-selftest`, `--fluid-selftest`,
 `--backyard-selftest`) create their window hidden (`SDL_WINDOW_HIDDEN`, set from
@@ -271,6 +285,7 @@ Android input uses:
 
 `BaseDriver` defines common frame methods:
 
+- `WaitForFrameSlot()` — early slot wait before input (no-op default; D3D12, Vulkan, Metal implement it; `BeginFrame` reuses it)
 - `BeginFrame(FrameTargetMode)`
 - `EndFrame()`
 - `CompleteFrame(FrameCompletionMode)`

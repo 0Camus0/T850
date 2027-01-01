@@ -44,11 +44,23 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+
 #include <utility>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <chrono>
+
+namespace {
+struct OwnedRenderMeshDeleter {
+  void operator()(t850::RenderMesh* mesh) const {
+    if (!mesh) return;
+    mesh->Destroy();
+    delete mesh;
+  }
+};
+}  // namespace
 
 using namespace t850;
 using std::string;
@@ -1483,7 +1495,7 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
   }
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1492,7 +1504,6 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1515,7 +1526,8 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
     }
   }
   const int meshIndex = m_mobMeshStartIndex + mobIndex;
-  Meshes[meshIndex].CreateInstance(mesh, &VP);
+  Meshes[meshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[meshIndex].SetVisible(mobIndex < m_mobCount);
   UpdateMobInstance(mobIndex);
   if (hasGlowingEyes && mobIndex == 0) {
@@ -1699,7 +1711,7 @@ void MinecraftScene::CreateWeaponMesh() {
   finalGeometry.Subsets.push_back(subset);
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1708,7 +1720,6 @@ void MinecraftScene::CreateWeaponMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1726,7 +1737,8 @@ void MinecraftScene::CreateWeaponMesh() {
       }
     }
   }
-  Meshes[m_weaponMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_weaponMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_weaponMeshIndex].SetVisible(false);
 }
 
@@ -1913,7 +1925,7 @@ void MinecraftScene::CreateStructureDecorationMesh() {
   finalGeometry.Subsets.push_back(subset);
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1922,7 +1934,6 @@ void MinecraftScene::CreateStructureDecorationMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1937,7 +1948,8 @@ void MinecraftScene::CreateStructureDecorationMesh() {
       }
     }
   }
-  Meshes[m_structureMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_structureMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_structureMeshIndex].Update();
   T8_LOG_INFO("[Minecraft] Structure decorations ready: boxes=%zu", boxCount);
 }
@@ -2118,7 +2130,7 @@ void MinecraftScene::CreateTorchBaseMesh() {
   }
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -2127,7 +2139,6 @@ void MinecraftScene::CreateTorchBaseMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -2146,7 +2157,8 @@ void MinecraftScene::CreateTorchBaseMesh() {
     }
   }
 
-  Meshes[m_torchMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_torchMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_torchMeshIndex].SetVisible(true);
   Meshes[m_torchMeshIndex].Update();
   T8_LOG_INFO(
@@ -2402,12 +2414,14 @@ void MinecraftScene::BuildChunkMesh(int cx, int cz) {
       Meshes[idx].pBase->Destroy();
       delete Meshes[idx].pBase;
     }
-    mesh = new t850::MutableMesh();
-    mesh->SetEngineContext(pEngineContext);
-    mesh->SetSceneProps(&SceneProp);
-    mesh->Create();
+    std::unique_ptr<t850::MutableMesh> ownedMesh(new t850::MutableMesh());
+    ownedMesh->SetEngineContext(pEngineContext);
+    ownedMesh->SetSceneProps(&SceneProp);
+    ownedMesh->Create();
+    mesh = ownedMesh.get();
     Meshes[idx].CreateInstance(mesh, &VP);
     Meshes[idx].SetTexture(m_atlasTexture, 0);
+    ownedMesh.release();
   }
 
   std::string error;
@@ -2889,12 +2903,14 @@ void MinecraftScene::UploadChunkMesh(PendingChunk& pc) {
       Meshes[idx].pBase->Destroy();
       delete Meshes[idx].pBase;
     }
-    mesh = new t850::MutableMesh();
-    mesh->SetEngineContext(pEngineContext);
-    mesh->SetSceneProps(&SceneProp);
-    mesh->Create();
+    std::unique_ptr<t850::MutableMesh> ownedMesh(new t850::MutableMesh());
+    ownedMesh->SetEngineContext(pEngineContext);
+    ownedMesh->SetSceneProps(&SceneProp);
+    ownedMesh->Create();
+    mesh = ownedMesh.get();
     Meshes[idx].CreateInstance(mesh, &VP);
     Meshes[idx].SetTexture(m_atlasTexture, 0);
+    ownedMesh.release();
   }
   std::string error;
   if (!pc.meshSnapshot || !mesh->ReplaceSnapshot(std::move(*pc.meshSnapshot), &error, false)) {

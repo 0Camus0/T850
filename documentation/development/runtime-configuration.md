@@ -72,6 +72,35 @@ startup line `[Fluid] Pressure solver on <api>: packed (...)` or
 `legacy (CS_FluidPressure3D)` records the chosen path. This is a process-start measuring
 switch, not a scene setting.
 
+## Frame queue depth (`T850_*_FRAMES`)
+
+Frame-bound backends queue **2** frames by default and keep three swapchain
+images on D3D12/Vulkan; only the queued-frame count changes:
+
+| Variable | Backend | Values |
+|---|---|---|
+| `T850_METAL_FRAMES` | Metal | `1\|2\|3`, default 2; values outside 1..3 are ignored (unchanged behaviour) |
+| `T850_VULKAN_FRAMES` | Vulkan (including MoltenVK) | `1\|2\|3`, default 2; non-numeric values log an error and use 2, out-of-range values clamp to 1..3 and log an error |
+| `T850_D3D12_FRAMES` | D3D12 | `1\|2\|3`, default 2; non-numeric values log an error and use 2, out-of-range values clamp to 1..3 and log an error |
+
+`BaseDriver::WaitForFrameSlot()` (called once per frame before `ProcessInput()`)
+and `BeginFrame()` share the slot wait, so both use the same queued count and a
+frame waits at most once; the early wait is telemetry scope
+`gpu.frame_slot_wait`. `BaseDriver::FramesInFlight()` returns the active count
+on every backend. Keep the same value across runs that are compared: switching
+inside one run flatters the longer queue (see the `t850-profiling` skill). D3D12
+still delivers asynchronous compute readback after its three back-buffer slots,
+so `FramesInFlight() + 2` patience covers all settings.
+
+**Vulkan picture comparison:** the new default `T850_VULKAN_FRAMES=2` makes scene 7
+differ slightly from `T850_VULKAN_FRAMES=3` and from pre-two-frame builds: the ball
+gets its water level one frame earlier (the same arrival rule as Metal). The diff is
+about 6 % of pixels, with 0.09 % differing by more than 8/255, so a scene 7 Vulkan
+picture captured with the default can no longer be compared byte-for-byte with one
+from before. `T850_VULKAN_FRAMES=3` is byte-identical to the pre-change picture.
+Vulkan scenes 0, 1, 2, 5 and 6 are byte-identical with 2 and 3 frames in flight; all
+six scenes (0, 1, 2, 5, 6, 7) are identical with `T850_VULKAN_FRAMES=3`.
+
 ## WebGPU Shader Flow
 
 From the selected Windows x64 executable directory:

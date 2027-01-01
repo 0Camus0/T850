@@ -59,9 +59,21 @@ and repeated matched runs rather than assuming a particular nanosecond cost.
 
 ## Comparison rules
 
-- Compare two versions only inside one run that switches every 20 frames. The
-  GPU clock varies up to 2.7 times between separate runs, so numbers from two
-  runs are not comparable.
+- **Shader and draw changes:** compare two versions inside one run that switches
+  every 20 frames. The GPU clock varies up to 2.7 times between separate runs, so
+  numbers from two runs are not comparable for small changes.
+- **Queue depth, waits and frame pacing:** do not switch inside one run. The
+  longer queue refills after every switch, which flatters it (measured on
+  Windows as 2 to 4 % for two versus three frames in flight inside one run, but
+  +0.1 % with separate runs). Use at least **5 alternating pairs of separate
+  runs** with the same workload and compare pairs or medians. Frame-count
+  settings are `T850_METAL_FRAMES=1|2|3` (default 2),
+  `T850_VULKAN_FRAMES=1|2|3` (default 2) and `T850_D3D12_FRAMES=1|2|3`
+  (default 2); D3D12 and Vulkan keep three swapchain images. On Vulkan the default
+  2 makes scene 7 differ slightly from `=3`/pre-change (ball water level one frame
+  earlier, like Metal; 6 % pixels, 0.09 % >8/255); use `=3` for byte-identical
+  scene 7 pictures. Vulkan scenes 0, 1, 2, 5, 6 are identical with 2 and 3
+  (all six scenes including 7 identical with 3).
 - Check that the program really loads the edited shaders (shader flow, source
   and cache identity in the log) before trusting a measurement.
 - `--regressionFixedDt` is limited to 60 FPS: it sleeps to the fixed step, so it
@@ -99,10 +111,16 @@ Scopes are engine-wide and must use identical names on all five backends.
 | Streaming | `terrain.voxel.stream_update`, `terrain.voxel.mesh_build`, `terrain.voxel.upload`, `terrain.heightmap.commit` |
 | Animation | `animation.pose_update`, `animation.bone_texture_upload` (`animation.update_and_upload` only for standalone combined paths) |
 | Render | `render.cull`, `render.pass.<name>` |
-| Driver, same names where the phase exists | `gpu.encode`, `gpu.submit`, `gpu.present`, `gpu.gpu_wait`, `gpu.upload_batch` |
+| Driver, same names where the phase exists | `gpu.encode`, `gpu.submit`, `gpu.present`, `gpu.gpu_wait`, `gpu.frame_slot_wait`, `gpu.upload_batch` |
 | Assets, event-scoped | `asset.gltf.parse`, `asset.gltf.image_decode`, `asset.gltf.draco` |
 
 Anything not on this list needs justification before it is added.
+
+`gpu.frame_slot_wait` is the early `BaseDriver::WaitForFrameSlot()` wait that
+D3D12, Vulkan and Metal run before the framework reads input. It runs between
+telemetry frames, so the driver buffers its duration and publishes it into the
+next frame at `BeginFrame`; `gpu.gpu_wait` still wraps the wait inside
+`BeginFrame` and reads about zero when the early wait already served the frame.
 
 The unchanged-shadow cache publishes a counter, not a scope: `render.pass.shadow_kept`
 counts skipped shadow-depth passes per frame (1 for scene 8's static sun pass, 4 for

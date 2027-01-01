@@ -5,6 +5,12 @@
  *                   pipeline management, rendering operations.
  *********************************************************/
 
+#include <utils/Log.h>
+// Anything still allocated when a VMA memory block is destroyed is reported through
+// T8_LOG_ERROR in every build (Debug also keeps VMA's leak assert). The macro must be
+// defined before the first vk_mem_alloc.h include (VulkanDriver.h includes it).
+#define VMA_LEAK_LOG_FORMAT(format, ...) T8_LOG_ERROR("[Vulkan][VMA] " format, __VA_ARGS__)
+
 #include <video/vulkan/VulkanDriver.h>
 
 #if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
@@ -39,13 +45,32 @@
 #include <fstream>
 #include <string>
 #include <cassert>
+#include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <algorithm>
 #include <utility>
 
 namespace t850 {
 
   namespace {
+    uint32_t VulkanFramesInFlightEnv() {
+      const char* value = std::getenv("T850_VULKAN_FRAMES");
+      if (!value || !value[0]) return VulkanDriver::kFramesInFlight;
+      char* end = nullptr;
+      const long parsed = std::strtol(value, &end, 10);
+      if (!end || end == value || *end != '\0') {
+        T8_LOG_ERROR("[Vulkan] Invalid T850_VULKAN_FRAMES='%s'; expected 1|2|3, using %u",
+                     value, VulkanDriver::kFramesInFlight);
+        return VulkanDriver::kFramesInFlight;
+      }
+      const long clamped = (std::min)((std::max)(parsed, 1L),
+                                      static_cast<long>(VulkanDriver::kBackBufferCount));
+      if (clamped != parsed)
+        T8_LOG_ERROR("[Vulkan] T850_VULKAN_FRAMES='%s' out of range; clamping to %ld", value, clamped);
+      return static_cast<uint32_t>(clamped);
+    }
+
     std::string GetVulkanDriverCacheSignature(VkPhysicalDevice physicalDevice) {
       std::ostringstream sig;
       sig << "vulkan;shaderCompiler=glslang-hlsl-spv1.0;pipelineCache=1";
@@ -731,6 +756,7 @@ namespace t850 {
     m_swapChainExtent = {};
     m_imageIndex = 0;
     m_currentFrame = 0;
+    m_frameSlotWaited = false;
     m_swapchainNeedsRecreate = false;
   }
 
@@ -766,6 +792,7 @@ namespace t850 {
     m_scissorRect = { {0, 0}, m_swapChainExtent };
     m_currentFrame = 0;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
     m_renderPassActive = false;
     m_activeRenderPass = VK_NULL_HANDLE;
     m_swapchainNeedsRecreate = false;
@@ -983,6 +1010,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] Depth image creation failed res=%d", res);
       return;
     }
+    vmaSetAllocationName(m_allocator, m_depthAllocation, "T850 swapchain depth image");
 
     VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     ivCI.image = m_depthImage;
@@ -1056,7 +1084,8 @@ namespace t850 {
       vkCreateSemaphore(m_device, &semCI, nullptr, &m_renderFinishedSemaphores[i]);
       vkCreateFence(m_device, &fenceCI, nullptr, &m_inFlightFences[i]);
     }
-    T8_LOG_INFO("[Vulkan] Sync objects created (%u frames in flight)", kBackBufferCount);
+    T8_LOG_INFO("[Vulkan] Sync objects created (%u frames in flight, %u swapchain images)",
+                FramesInFlight(), kBackBufferCount);
   }
 
   void VulkanDriver::CreateSwapchainImageSemaphores(uint32_t imageCount) {
@@ -1119,6 +1148,8 @@ namespace t850 {
   void VulkanDriver::InitDriver() {
     T8Device = new VulkanDevice;
     T8DeviceContext = new VulkanDeviceContext;
+    m_framesInFlight = VulkanFramesInFlightEnv();
+    m_frameSlotWaited = false;
 
     CreateInstance();
 
@@ -1203,6 +1234,9 @@ namespace t850 {
         VmaAllocationInfo allocInfo = {};
         vmaCreateBuffer(m_allocator, &bufInfo, &allocCI,
                         &m_cbRingBuffers[i], &m_cbRingAllocations[i], &allocInfo);
+        char ringName[48];
+        std::snprintf(ringName, sizeof(ringName), "T850 CB ring slot %u", i);
+        vmaSetAllocationName(m_allocator, m_cbRingAllocations[i], ringName);
         m_cbRingMapped[i] = allocInfo.pMappedData;
       }
       T8_LOG_INFO("[Vulkan] CB ring buffers created (%u KB x %u)", kCBRingBufferSize / 1024, kBackBufferCount);
@@ -1294,6 +1328,7 @@ namespace t850 {
     // Reset frame state
     m_currentFrame = 0;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
     m_renderPassActive = false;
     m_swapchainNeedsRecreate = false;
 
@@ -1324,6 +1359,20 @@ namespace t850 {
 
   void VulkanDriver::DestroyDriver() {
     FlushGPUResources();
+    // GPU is idle now: release every pending asynchronous readback staging buffer before the VMA
+    // allocator (and device) is destroyed. Pending tickets are dropped with the driver.
+    if (m_allocator) {
+      for (auto& frameSlots : m_pendingReadbacks) {
+        for (PendingReadback& slot : frameSlots) {
+          if (slot.buffer) {
+            // Persistently mapped (VMA_ALLOCATION_CREATE_MAPPED_BIT): vmaDestroyBuffer unmaps
+            // the block; calling vmaUnmapMemory here asserts on a persistent map.
+            vmaDestroyBuffer(m_allocator, slot.buffer, slot.allocation);
+          }
+          slot = PendingReadback{};
+        }
+      }
+    }
     for (PendingUploadBatch& batch : m_pendingUploadBatches) {
       if (batch.commandBuffer)
         vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &batch.commandBuffer);
@@ -1471,13 +1520,44 @@ namespace t850 {
   }
 
   void VulkanDriver::RetireComputeResource(std::function<void()> release) {
-    const uint32_t slot = m_frameStarted ? m_currentFrame : (m_currentFrame + kBackBufferCount - 1) % kBackBufferCount;
+    const uint32_t slot = m_frameStarted ? m_currentFrame : (m_currentFrame + m_framesInFlight - 1) % m_framesInFlight;
     m_retiredCompute[slot].push_back(std::move(release));
   }
 
   void VulkanDriver::WaitForGPU() {
     if (m_device) {
       vkDeviceWaitIdle(m_device);
+      // WaitForFrameSlot (called before input) resets the current slot's fence. If the frame is
+      // then abandoned without a submit - a resize or background transition inside ProcessInput,
+      // FlushGPUResources between frames - that fence is left unsignaled although the GPU is
+      // idle, and the next WaitForFrameSlot would wait forever. Signal idle resets with an empty
+      // submit; mid-frame calls keep the fence for the frame's own pending submission.
+      if (!m_frameStarted && m_graphicsQueue) {
+        VkSubmitInfo emptySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        bool submitted = false;
+        for (uint32_t i = 0; i < kBackBufferCount; ++i) {
+          VkFence fence = m_inFlightFences[i];
+          if (fence && vkGetFenceStatus(m_device, fence) == VK_NOT_READY) {
+            vkQueueSubmit(m_graphicsQueue, 1, &emptySubmit, fence);
+            submitted = true;
+          }
+        }
+        // Leave the GPU idle and the fences signaled again; the next WaitForFrameSlot then
+        // resets and reuses its slot normally.
+        if (submitted) {
+          vkQueueWaitIdle(m_graphicsQueue);
+          // The early WaitForFrameSlot already consumed this frame's slot wait, but the empty
+          // submit re-signaled the fence it reset. Clear the flag so BeginFrame's
+          // WaitForFrameSlot waits (immediately, the fence is signaled), resets the fence again
+          // and the frame submit uses an unsignaled fence. Mid-frame calls keep the flag and
+          // the fence for the frame's own pending submission.
+          // The extra m_frameSlotWaits increment from that second slot wait is harmless:
+          // RequestComputeReadback records the current count when the frame is open, so the
+          // next visit to the slot still advances it once for that request (same delivery
+          // frame as without the interruption).
+          m_frameSlotWaited = false;
+        }
+      }
       m_gpuCompletedSubmissionSerial = m_gpuSubmissionSerial;
     }
   }
@@ -1486,9 +1566,28 @@ namespace t850 {
   //  VulkanDriver — Frame lifecycle
   // ══════════════════════════════════════════════════════
 
+  void VulkanDriver::WaitForFrameSlot() {
+    if (m_frameStarted || m_frameSlotWaited || !m_device ||
+        !m_inFlightFences[m_currentFrame]) return;
+    const auto started = std::chrono::steady_clock::now();
+    WaitForFence(m_currentFrame);
+    // Strict readback delivery: only this slot's fence wait advances its generation.
+    ++m_frameSlotWaits[m_currentFrame];
+  #if T850_ENABLE_GPU_PROFILING
+    m_gpuCompletedSubmissionSerial = (std::max)(
+      m_gpuCompletedSubmissionSerial, m_frameGpuSubmissionSerial[m_currentFrame]);
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->Poll();
+  #endif
+    vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+    m_frameSlotWaited = true;
+    RecordFrameSlotWaitTelemetry(std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count());
+  }
+
   void VulkanDriver::BeginFrame(FrameTargetMode target) {
     if (m_frameStarted)
       return;
+    PublishPendingFrameSlotWaitTelemetry();
 
     const bool useSwapchain = target == FrameTargetMode::Swapchain && !IsOffscreenEnabled();
     m_frameUsesSwapchain = useSwapchain;
@@ -1510,15 +1609,7 @@ namespace t850 {
     {
       T8_PROFILE_CPU_SCOPE(t850::g_profiler, "VK_FenceWait");
       T8_TELEMETRY_SCOPE("gpu.gpu_wait");
-      WaitForFence(m_currentFrame);
-      // Strict readback delivery: only this slot's fence wait advances its generation.
-      ++m_frameSlotWaits[m_currentFrame];
-    #if T850_ENABLE_GPU_PROFILING
-      m_gpuCompletedSubmissionSerial = (std::max)(
-        m_gpuCompletedSubmissionSerial, m_frameGpuSubmissionSerial[m_currentFrame]);
-      if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->Poll();
-    #endif
-      vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+      WaitForFrameSlot();
     }
 
     for (auto iterator = m_retiredBuffers.begin(); iterator != m_retiredBuffers.end();) {
@@ -1550,9 +1641,10 @@ namespace t850 {
         // Reset the fence for the current frame before re-acquiring.
         WaitForFence(m_currentFrame);
         // ResizeSwapchain reset m_currentFrame to 0; this wait reuses that slot, so advance its
-        // readback generation the same way the wait above does.
+        // readback generation the same way WaitForFrameSlot does.
         ++m_frameSlotWaits[m_currentFrame];
         vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+        m_frameSlotWaited = true;
         // Re-acquire after recreation
         res = vkAcquireNextImageKHR(m_device, m_swapChain, UINT64_MAX,
                                     m_imageAvailableSemaphores[m_currentFrame],
@@ -1677,7 +1769,7 @@ namespace t850 {
   void VulkanDriver::EndFrame() {}
 
   void VulkanDriver::RetireBuffer(Buffer* buffer) {
-    if (buffer) m_retiredBuffers.push_back(RetiredEngineBuffer{buffer, kBackBufferCount});
+    if (buffer) m_retiredBuffers.push_back(RetiredEngineBuffer{buffer, m_framesInFlight});
   }
 
   VkCommandBuffer VulkanDriver::GetTransientCommandBuffer() {
@@ -2114,6 +2206,27 @@ namespace t850 {
     }
     VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
 
+    // A frame submission requires an unsignaled fence (VUID-vkQueueSubmit-fence-00063).
+    // WaitForFrameSlot resets it before the frame opens; an already-signaled fence means the
+    // wait/reset bookkeeping missed a path (for example an early wait whose fence WaitForGPU
+    // re-signaled), and waiting on it later would return while this frame is still running.
+    // Report it in every build and recover so the submission stays valid.
+    const auto ensureFrameFenceUnsignaled = [this](const char* path) {
+      const VkFence fence = m_inFlightFences[m_currentFrame];
+      if (!m_device || !fence) return;
+      const VkResult status = vkGetFenceStatus(m_device, fence);
+      // Only VK_SUCCESS means signaled. VK_NOT_READY is the normal case; errors such as
+      // VK_ERROR_DEVICE_LOST pass through to vkQueueSubmit, whose result path handles them,
+      // instead of reporting a signaled fence and aborting in Debug.
+      if (status != VK_SUCCESS) return;
+      T8_LOG_ERROR("[Vulkan] Frame fence already signaled before %s submit: slot=%u "
+                   "status=%d frameSlotWaited=%d; resetting fence",
+                   path, m_currentFrame, static_cast<int>(status),
+                   m_frameSlotWaited ? 1 : 0);
+      assert(false && "Vulkan frame fence already signaled before submit");
+      vkResetFences(m_device, 1, &fence);
+    };
+
     if (mode == FrameCompletionMode::Present && !IsOffscreenEnabled()) EnsureFrameSwapchainImage();
     // Presenting an image this frame never acquired (or a swap chain the surface already
     // rejected) leaves the window black on drivers that answer OUT_OF_DATE forever.
@@ -2145,6 +2258,7 @@ namespace t850 {
       submitInfo.commandBufferCount = 1;
       submitInfo.pCommandBuffers = &cmd;
 
+      ensureFrameFenceUnsignaled("offscreen");
       VkResult submitRes;
       {
         T8_TELEMETRY_SCOPE("gpu.submit");
@@ -2166,12 +2280,13 @@ namespace t850 {
             }
 
       m_frameStarted = false;
+      m_frameSlotWaited = false;
       if (IsOffscreenEnabled()) {
         CompleteOffscreenFrame();
       } else {
         CurrentRT = -1;
       }
-      m_currentFrame = (m_currentFrame + 1) % kBackBufferCount;
+      m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
       return;
     }
 
@@ -2236,6 +2351,7 @@ namespace t850 {
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = signalSemaphores;
 
+    ensureFrameFenceUnsignaled("present");
     VkResult submitRes;
     {
       T8_TELEMETRY_SCOPE("gpu.submit");
@@ -2289,8 +2405,9 @@ namespace t850 {
                    m_swapChainExtent.width, m_swapChainExtent.height);
     }
 
-    m_currentFrame = (m_currentFrame + 1) % kBackBufferCount;
+    m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
   }
 
   void VulkanDriver::SetBlendState(BlendStates state) {
@@ -2413,6 +2530,7 @@ namespace t850 {
     VmaAllocation stagingAlloc;
     VmaAllocationInfo stagingAllocInfo;
     vmaCreateBuffer(m_allocator, &bufInfo, &allocCI, &stagingBuf, &stagingAlloc, &stagingAllocInfo);
+    vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTColorFloat staging");
 
     // Record copy command
     VkCommandBuffer copyCmd;
@@ -2556,6 +2674,7 @@ namespace t850 {
       VmaAllocation stagingAlloc;
       VmaAllocationInfo stagingInfo;
       vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc, &stagingInfo);
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTToFile staging");
 
       // Record copy
       VkCommandBuffer copyCmd;
@@ -2729,6 +2848,7 @@ reopen:
       VmaAllocationInfo stagingInfo = {};
       if (vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc, &stagingInfo) != VK_SUCCESS)
         goto reopen_read_float;
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 ReadRTColorFloat staging");
 
       VkCommandBuffer copyCmd;
       VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
@@ -2840,6 +2960,7 @@ reopen:
     VmaAllocation stagingAlloc;
     VmaAllocationInfo stagingAllocInfo;
     vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
+    vmaSetAllocationName(m_allocator, stagingAlloc, "T850 UploadBufferData staging");
     memcpy(stagingAllocInfo.pMappedData, data, static_cast<size_t>(dataSize));
     RuntimeTelemetry::RecordActiveStaging(dataSize, 1);
     vmaFlushAllocation(m_allocator, stagingAlloc, 0, dataSize);
@@ -3196,6 +3317,7 @@ reopen:
     allocCI.usage = VMA_MEMORY_USAGE_AUTO;
 
     vmaCreateImage(m_allocator, &imgCI, &allocCI, &m_dummyImage, &m_dummyAllocation, nullptr);
+    if (m_dummyAllocation) vmaSetAllocationName(m_allocator, m_dummyAllocation, "T850 dummy texture");
 
     // Upload pixel via staging buffer
     VkBufferCreateInfo stagingInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -3211,6 +3333,7 @@ reopen:
     VmaAllocation stagingAlloc;
     VmaAllocationInfo stagingAllocInfo;
     vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
+    if (stagingAlloc) vmaSetAllocationName(m_allocator, stagingAlloc, "T850 dummy texture staging");
     memcpy(stagingAllocInfo.pMappedData, pixel, 4);
 
     VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
@@ -3279,6 +3402,7 @@ reopen:
     VkImage dummyCubeImage = VK_NULL_HANDLE;
     VmaAllocation dummyCubeAlloc = VK_NULL_HANDLE;
     vmaCreateImage(m_allocator, &cubeCI, &allocCI, &dummyCubeImage, &dummyCubeAlloc, nullptr);
+    if (dummyCubeAlloc) vmaSetAllocationName(m_allocator, dummyCubeAlloc, "T850 dummy cubemap");
 
     // Transition cube to SHADER_READ_ONLY (clear first to avoid UNDEFINED→read-only warning)
     {

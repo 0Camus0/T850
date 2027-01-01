@@ -54,7 +54,7 @@ flowchart LR
 
 | File/class | Role |
 |---|---|
-| `Framework/include/debug/LoadingProgress.h` | Header-only loading progress state, scoped steps, snapshots, and frame callback. |
+| `Framework/include/debug/LoadingProgress.h` / `Framework/src/debug/LoadingProgress.cpp` | Loading progress state, scoped steps, snapshots, and frame callback; the `.cpp` raises the SDL quit event on desktop and calls `RequestCancel()` on Android so the header has no SDL include. |
 | `Framework/include/debug/RuntimeTelemetry.h` / `Framework/src/debug/RuntimeTelemetry.cpp` | Runtime frame sampling, scope timers, counters, and telemetry JSON output. |
 | `Framework/include/debug/FrameDumper.h` / `Framework/src/debug/FrameDumper.cpp` | Render-target dump, snapshot capture, snapshot replay, frame-dump triggers. |
 | `Framework/src/debug/FrameDumperIO.cpp` | Glaze JSON snapshot load/save plus legacy text snapshot parser. |
@@ -93,7 +93,9 @@ Important APIs:
 | `GetSnapshot()` | Returns a thread-safe progress snapshot. |
 | `SetFrameCallback()` | Installs a callback for rendering/loading-frame pumping. |
 
-`LoadingProgress` throttles frame callback requests to roughly 33 ms unless forced. `FrameworkImGui::ImGuiSystem` installs a callback that renders a loading frame while long tasks run, and T8ditor can format snapshots for the console/loading UI.
+`LoadingProgress` throttles frame callback requests to roughly 33 ms unless forced. `FrameworkImGui::ImGuiSystem` installs a callback that renders a loading frame while long tasks run, and T8ditor can format snapshots for the console/loading UI. On DayScene the loading frame pumps `ProcessInput()`; when a quit request (window close, Escape, SIGINT/SIGTERM) arrives during loading, `RequestCancel()` makes the next `RequestFrame()` throw `LoadingCancelled`, which `App::CreateAssets()` catches and logs `[App] Loading cancelled by quit request` instead of finishing a long map load. Shutdown still runs `DestroyAssets()` (ImGui shutdown) before `DestroyDriver()`, including when `LinuxFramework::m_inited` is already false.
+
+The hidden DayScene option `--loadingQuitAt N` (not listed in `--help`) reproduces that path deterministically: N > 0 pushes the normal `SDL_EVENT_QUIT` at the Nth progress event (or calls `RequestCancel()` on Android, which has no SDL video event queue), and N=0 counts events, logs `[LoadingProgress] progress events=K (quitAt=0)` in `Clear()`, and quits cleanly after loading. An N larger than the scene's progress-event total also quits cleanly after loading: `Clear()` logs the total and raises the normal quit once if event N was not reached. `T850/scripts/validation/test_loading_quit.py` counts a scene, samples progress indices (with optional `--extra-quits` exact indices and repeatable `--scene-arg SCENE=ARGS`, for example a `--sceneFile`) and checks exit 0, `[App] Loading cancelled by quit request`, `ImGuiSystem] Shutdown complete`, `[Vulkan] Driver destroyed`, and no VMA leak report/assertion. See the `t850-gpu-resource-lifetime` and `t850-crash-debugging` skills for the full procedure and ownership rules; VMA leak logging (`[Vulkan][VMA] ...` plus `vmaSetAllocationName()` names) is active in every build.
 
 Common call sites include:
 
@@ -455,7 +457,13 @@ JSON version 2 retains named scopes/counters and adds actual `cpuFrameMs`
 (not simulation `deltaMs`), startup epochs, uploads, availability and backend
 metadata. Unsupported ring/pool/driver fields are `null`, never fabricated zero.
 Existing event-counter names are preserved. Driver phase names are `gpu.encode`,
-`gpu.submit`, `gpu.present` and `gpu.gpu_wait` where the phase exists. No wait or
+`gpu.submit`, `gpu.present`, `gpu.gpu_wait` and `gpu.frame_slot_wait` where the
+phase exists. `gpu.frame_slot_wait` is the early `BaseDriver::WaitForFrameSlot()`
+wait that D3D12, Vulkan and Metal run before the framework reads input: it runs
+between telemetry frames, so the driver buffers its duration and publishes it at
+the next `BeginFrame` into that frame's report. `gpu.gpu_wait` keeps wrapping the
+wait inside `BeginFrame` and reads about zero when the early wait already served
+the frame. No wait or
 flush was added to produce a metric; implicit D3D11/GL submission is not reported
 as a separate queue-submit duration.
 

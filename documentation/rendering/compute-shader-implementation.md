@@ -247,14 +247,17 @@ never recycled, because it must present.
   slot is waited for again), and never derive frame identity from the back-buffer
   index — offscreen
   compute frames pin it and overwrite the per-slot fence values, so D3D12 tracks
-  a monotonic frame serial and stamps the fence value at submit time. `Consume`
+  a monotonic frame serial and delivers only when `m_frameSerial - slot.serial`
+  reaches `kBackBufferCount` (its back-buffer slot was waited for again), never
+  on an earlier fence-status poll and never by waiting. `Consume`
   matches the ticket, and a slot is reused by the next request recorded in its
   frame, so keep one request in flight per buffer. D3D12 transitions the source
   to `COPY_SOURCE` before the copy (the debug layer rejects a copy from
   `UNORDERED_ACCESS`). Vulkan follows the same strict slot-waited rule as Metal: it
   counts the waits on each frame slot and delivers a copy only once that slot has
-  been waited on again (`BeginFrame` advances `m_frameSlotWaits[slot]`, including
-  the swapchain-recreation wait there). `Consume` never accepts on an earlier
+  been waited on again (`WaitForFrameSlot` advances `m_frameSlotWaits[slot]` when
+  called before input or from `BeginFrame`, including the swapchain-recreation
+  wait there). `Consume` never accepts on an earlier
   fence-status poll and never waits, so for a fixed readback schedule the answer
   arrives the same number of frames later regardless of GPU speed; an earlier poll
   made seeded scene 7 pictures vary between runs. A waited slot is accepted even
@@ -262,11 +265,25 @@ never recycled, because it must present.
   slot's previous submission before resetting its fence. A poll-only check had
   also missed completions indefinitely on GPU-bound devices (the Steam Deck and
   the Mali tablet left every floating ball on a stale water level for minutes).
+  Vulkan and D3D12 release every pending readback staging buffer in
+  `DestroyDriver()` after `FlushGPUResources()` and before the VMA allocator or
+  device is destroyed; Vulkan's staging allocation is persistently mapped, so it
+  is freed with `vmaDestroyBuffer()` (not `vmaUnmapMemory()`).
   `BaseDriver::FramesInFlight()` reports the backend's queued-frame count (Vulkan
-  and D3D12 `kBackBufferCount`, the Metal runtime count, the WebGPU context's 3
-  native / 6 browser bound, 1 for immediate backends); frame-bound callers such
-  as `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
-  patience and log a visible warning when they switch to the blocking read.
+  and D3D12 the `T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES` setting, default 2,
+  range 1..3, with three swapchain images kept; on Vulkan the default 2 reaches
+  the ball's water level one frame earlier than `=3`/pre-change, so scene 7
+  pictures are byte-identical only with `T850_VULKAN_FRAMES=3` (6 % pixels,
+  0.09 % >8/255 with 2; scenes 0, 1, 2, 5, 6 identical with 2 or 3); the Metal runtime count,
+  `T850_METAL_FRAMES`; the WebGPU context's 3 native / 6 browser bound; 1 for
+  immediate backends); frame-bound callers such as
+  `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
+  patience (which also covers D3D12's 3 back-buffer slots when the queued frame
+  count is 1) and log a visible warning when they switch to the blocking read.
+  D3D12, Vulkan and Metal call `BaseDriver::WaitForFrameSlot()` before the
+  framework reads input and `BeginFrame` uses the same wait, so the CPU wait for
+  the GPU is not added to input latency and a frame waits at most once; its own
+  telemetry scope is `gpu.frame_slot_wait` (see [Debug and diagnostics](../debug/diagnostics.md)).
 - **WebGPU readback has no frame slots.** Each request copies into its own
   `CopyDst | MapRead` staging buffer and starts `MapAsync`; `Consume` polls the future
   with a zero timeout and destroys the staging buffer once it has copied the data out.

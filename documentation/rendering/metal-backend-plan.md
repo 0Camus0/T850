@@ -72,18 +72,39 @@ frames at about 16.7 ms remains an open observation.
 
 ### Frame overlap and per-draw work
 
-The driver keeps **two frames in flight** (2026-12-30). `BeginFrame` waits only
-for the frame slot it reuses. Each slot owns a constant ring (16 MiB), an
-argument ring (4 MiB), its transient buffers and its retired buffers, so the CPU
-never writes memory that a running frame reads. `T850_METAL_FRAMES=1|2|3`
-overrides the count at driver start.
+The driver keeps **two frames in flight** (2026-12-30). `BaseDriver::WaitForFrameSlot()`
+is the common early-wait entry point (empty by default; implemented by Metal,
+Vulkan and D3D12): the platform framework calls it once per frame before reading
+input, so the CPU wait for the GPU is not added to input latency. `WaitForFrameSlot`
+and `BeginFrame` use the same driver wait and a frame waits only once: `BeginFrame`
+waits only for the frame slot it reuses, either through the early call or on its
+own. The early wait is telemetry scope `gpu.frame_slot_wait`; because it runs
+outside the telemetry frame, the driver buffers its duration and publishes it at
+the next `BeginFrame` (otherwise `gpu.gpu_wait`, which stays around `BeginFrame`,
+would read about zero). Each slot owns a constant ring (16 MiB), an argument ring
+(4 MiB), its transient buffers and its retired buffers, so the CPU never writes
+memory that a running frame reads. `T850_METAL_FRAMES=1|2|3` overrides the count
+at driver start. Vulkan and D3D12 use the same default and style with
+`T850_VULKAN_FRAMES=1|2|3` and `T850_D3D12_FRAMES=1|2|3`; their three swapchain
+images stay and only the queued-frame count changes. On Vulkan the default 2
+means a scene 7 picture differs slightly from `T850_VULKAN_FRAMES=3` and from
+pre-two-frame builds: the ball gets its water level one frame earlier, exactly
+like Metal (6 % of pixels, 0.09 % >8/255), so scene 7 Vulkan pictures from before
+can only be compared byte-for-byte with `=3`; Vulkan scenes 0, 1, 2, 5 and 6 are
+identical with 2 and 3 frames in flight, and all six scenes (including 7) are
+identical with 3.
 
 An asynchronous compute readback is delivered when its frame slot is reused,
 never earlier and never by waiting. Every frame slot keeps a wait/reuse
 generation that `WaitSlotCompletion` advances only when that slot is retired
-(`BeginFrame`, `WaitAllSlots`, ring-slot reuse); a ticket records its requesting
-slot and generation at `RequestComputeReadback` and is accepted only after the
-generation advances. Mid-frame blocking command-buffer waits (`CommitCurrentCommandBufferAndWait`,
+(`WaitForFrameSlot`, `BeginFrame`, `WaitAllSlots`, ring-slot reuse); a ticket
+records its requesting slot and generation at `RequestComputeReadback` and is
+accepted only after the generation advances. Vulkan and D3D12 follow the same
+strict slot-waited rule (D3D12 delivers when `m_frameSerial - slot.serial` reaches
+`kBackBufferCount`, its back-buffer slot cycle). On shutdown `DestroyDriver()`
+runs `FlushGPUResources()`, then `ReleaseMetalComputeState()` releases every
+pending readback `MTLBuffer`, then `DestroyShaders()`; Vulkan and D3D12 release
+their pending readback staging buffers before the device/allocator is torn down. Mid-frame blocking command-buffer waits (`CommitCurrentCommandBufferAndWait`,
 for example `CorrectVolumeFraction`'s read) and between-frame polls do not
 deliver a ticket. The result therefore arrives a fixed number of frames later
 for a fixed readback schedule and log level: a seeded scene 7

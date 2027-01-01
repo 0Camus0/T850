@@ -107,6 +107,7 @@ classDiagram
   class BaseDriver {
     +InitDriver()
     +DestroyDriver()
+    +WaitForFrameSlot()
     +BeginFrame()
     +EndFrame()
     +CompleteFrame()
@@ -234,7 +235,9 @@ Important details:
 - `main()` builds an `ApplicationDesc` from config/CLI.
 - `Win32Framework::OnCreateApplication()` initializes SDL, input/gamepads, thread pool, telemetry, navigation backend logging, then calls `ChangeAPI`.
 - `ChangeAPI()` creates or recreates the graphics driver/window and calls `AppBase::CreateAssets()`.
+- Each framework loop calls `BaseDriver::WaitForFrameSlot()` before `ProcessInput()`, and `BeginFrame()` reuses that wait (one wait per frame); see [Platform event loop](platform-event-loop.md).
 - Runtime app may enter `UpdateApplication()` immediately; the editor is also driven by the framework loop.
+- Normal shutdown and a quit during loading both call `BaseDriver::FlushGPUResources()`, then `AppBase::DestroyAssets()` (which shuts ImGui down while the driver is alive), then `BaseDriver::DestroyDriver()`; `LinuxFramework` tracks `m_assetsCreated` because `m_inited` is false when a quit arrives during `CreateAssets()`.
 - `BaseDriver`, API objects, resource registries and `ShaderProgramCache` are render-thread-affine. Worker jobs prepare owned CPU data and return it to this thread for GPU creation, mutation and destruction; Debug builds assert shader-cache affinity.
 
 ## Per-frame flow: runtime app

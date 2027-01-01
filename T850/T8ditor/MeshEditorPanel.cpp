@@ -50,7 +50,9 @@ void EditorApp::OpenMeshEditor(int objectIndex) {
   }
 
   SceneObject& obj = g_objects[objectIndex];
-  if (m_meshEditorScene && m_meshEditorSceneLoaded) {
+  // Destroy even when loaded was not set: a scene created before a throw/failure may
+  // already own a partially built render container/render graph.
+  if (m_meshEditorScene) {
     m_meshEditorScene->OnDestoryScene();
   }
   m_meshEditorScene.reset();
@@ -88,13 +90,14 @@ void EditorApp::CloseMeshEditor() {
   if (pFramework && pFramework->pVideoDriver) {
     pFramework->pVideoDriver->WaitForGPU();
   }
-  if (m_meshEditorScene && m_meshEditorSceneLoaded) {
+  if (m_meshEditorScene) {
     m_meshEditorScene->OnDestoryScene();
   }
   if (m_imguiReady) {
     ImGuiLogCaptureStart();
   }
   m_meshEditorScene.reset();
+  m_meshEditorSceneLoaded = false;
   m_meshEditorWindow.Reset(true);
   m_meshEditorObjectIndex = -1;
   DestroyMeshEditorViewportTarget();
@@ -200,10 +203,10 @@ void EditorApp::DestroyMeshEditorSceneResources() {
   destroyTexture(m_meshEditorCharlieLUTTexIndex);
   destroyTexture(m_meshEditorSheenELUTTexIndex);
 
-  if (m_meshEditorSSAOTextureReady) {
-    m_meshEditorSceneProps.SSAOKernel.Destroy();
-    m_meshEditorSSAOTextureReady = false;
-  }
+  // Do not gate on m_meshEditorSSAOTextureReady: Destroy() is null-safe/idempotent and the
+  // texture may exist before the ready flag is set.
+  m_meshEditorSceneProps.SSAOKernel.Destroy();
+  m_meshEditorSSAOTextureReady = false;
 
   m_meshEditorEnvMaps = t850::EnvironmentMapSet{};
   m_meshEditorCurrentCubemapPath.clear();
@@ -463,10 +466,8 @@ bool EditorApp::EnsureMeshEditorSceneState(SceneObject& obj) {
     m_meshEditorSceneSetupLoaded = true;
   }
 
-  if (m_meshEditorSSAOTextureReady) {
-    m_meshEditorSceneProps.SSAOKernel.Destroy();
-    m_meshEditorSSAOTextureReady = false;
-  }
+  m_meshEditorSceneProps.SSAOKernel.Destroy();
+  m_meshEditorSSAOTextureReady = false;
   m_meshEditorSceneProps = SceneProps{};
   m_meshEditorSceneProps.SSAOKernel.NoiseTex = nullptr;
   m_meshEditorSceneProps.SSAOKernel.InitTexture();

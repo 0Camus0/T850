@@ -50,11 +50,12 @@ namespace t850 {
   // ══════════════════════════════════════════════════════
   class D3D12Driver : public BaseDriver {
   public:
-    static const UINT kBackBufferCount = 3;  // triple-buffer for full CPU-GPU overlap
+    static const UINT kBackBufferCount = 3;  // swapchain images; queued frames are m_framesInFlight
+    static const UINT kFramesInFlight = 2;
 
     D3D12Driver() { m_currentAPI = GraphicsApi::D3D12; }
     const char* ApiTag() const override { return "d3d12"; }
-    uint32_t FramesInFlight() const override { return kBackBufferCount; }
+    uint32_t FramesInFlight() const override { return m_framesInFlight; }
     bool SupportsComputeShaders() const override { return true; }
     bool SupportsComputeTextures() const override { return true; }
     bool SupportsComputeTextures3D() const override { return true; }
@@ -99,6 +100,7 @@ namespace t850 {
 #endif
 
     // ── D3D12-specific overrides ──
+    void WaitForFrameSlot() override;
     void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) override;
     void EndFrame() override;
     void WaitForGPU() override;
@@ -230,7 +232,6 @@ namespace t850 {
     // slot is now never touched.
     struct PendingReadback {
       Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-      uint64_t fenceValue = 0;
       size_t byteCount = 0;
       uint32_t frame = 0;
       uint64_t serial = 0;
@@ -249,6 +250,10 @@ namespace t850 {
     ComPtr<ID3D12Fence> m_fence;
     UINT64              m_nextFenceValue = 1;              // next value to signal
     UINT64              m_frameFenceValues[kBackBufferCount] = {}; // value each BB must reach before reuse
+    UINT                m_framesInFlight = kFramesInFlight;  // 1..kBackBufferCount (T850_D3D12_FRAMES)
+    UINT64              m_submittedFences[kBackBufferCount] = {};  // present-path fences, last m_framesInFlight frames
+    UINT64              m_submittedFrames = 0;
+    bool                m_frameSlotWaited = false;
     HANDLE              m_fenceEvent = nullptr;
 
     // Tearing / waitable swap chain

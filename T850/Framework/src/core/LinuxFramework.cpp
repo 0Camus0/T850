@@ -17,6 +17,7 @@
 #include <utils/ShaderPermutationDump.h>
 #include <utils/DeviceInfo.h>
 #include <debug/RuntimeTelemetry.h>
+#include <debug/LoadingProgress.h>
 #include <navigation/NavigationSystem.h>
 
 #include <SDL3/SDL.h>
@@ -167,8 +168,9 @@ namespace t850 {
     ShutdownGamepads();
     if (pVideoDriver) {
       pVideoDriver->FlushGPUResources();
-      if (pBaseApp && m_inited) {
+      if (pBaseApp && (m_inited || m_assetsCreated)) {
         pBaseApp->DestroyAssets();
+        m_assetsCreated = false;
       }
       pVideoDriver->DestroyDriver();
       delete pVideoDriver;
@@ -193,6 +195,7 @@ namespace t850 {
 
   void LinuxFramework::UpdateApplication() {
     const auto frame = [this]() {
+      if (pVideoDriver) pVideoDriver->WaitForFrameSlot();
       ProcessInput();
       if (!m_alive) {
         return;
@@ -274,6 +277,7 @@ namespace t850 {
         T8_LOG_INFO("[LinuxFramework] SDL_EVENT_QUIT received; closing");
         ReleaseMouseMode();
         m_alive = false;
+        LoadingProgress::RequestCancel();
         break;
 
       case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -310,6 +314,7 @@ namespace t850 {
           if (!pBaseApp || !pBaseApp->IsModalActive()) {
             T8_LOG_INFO("[LinuxFramework] Escape pressed; closing");
             m_alive = false;
+            LoadingProgress::RequestCancel();
           }
         }
         if (t800key >= 0 && t800key < MAXKEYS) {
@@ -638,6 +643,7 @@ namespace t850 {
                 aplicationDescriptor.width,
                 aplicationDescriptor.height);
     RefreshEngineContextFromGlobals();
+    m_assetsCreated = true;
     pBaseApp->CreateAssets();
     pVideoDriver->BuildPipelineObjects();
   }

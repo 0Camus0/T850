@@ -900,6 +900,26 @@ namespace t850 {
 
     return Textures[id];
   }
+  void BaseDriver::RecordFrameSlotWaitTelemetry(double elapsedMs) {
+    if (!(elapsedMs > 0.0)) return;
+    static const auto scope = RuntimeTelemetry::RegisterScope("gpu.frame_slot_wait");
+    if (RuntimeTelemetry::IsFrameActive()) {
+      RuntimeTelemetry::RecordScope(scope, elapsedMs);
+      return;
+    }
+    m_pendingFrameSlotWaitMs += elapsedMs;
+    m_hasPendingFrameSlotWaitTelemetry = true;
+  }
+
+  void BaseDriver::PublishPendingFrameSlotWaitTelemetry() {
+    if (!m_hasPendingFrameSlotWaitTelemetry) return;
+    const double elapsedMs = m_pendingFrameSlotWaitMs;
+    m_pendingFrameSlotWaitMs = 0.0;
+    m_hasPendingFrameSlotWaitTelemetry = false;
+    static const auto scope = RuntimeTelemetry::RegisterScope("gpu.frame_slot_wait");
+    RuntimeTelemetry::RecordScope(scope, elapsedMs);
+  }
+
   void BaseDriver::DestroyShaders()
   {
     // Every backend's DestroyDriver() calls DestroyShaders() after its last GPU

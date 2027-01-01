@@ -1123,6 +1123,9 @@
     <ClCompile Include="src\debug\RuntimeTelemetry.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>
+    <ClCompile Include="src\debug\LoadingProgress.cpp">
+      <Filter>Source Files\utils</Filter>
+    </ClCompile>
     <ClCompile Include="src\debug\RenderTrace.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>

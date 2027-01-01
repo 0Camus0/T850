@@ -503,6 +503,11 @@ namespace t850 {
 
     // ── D3D12/Vulkan explicit API (no-ops for D3D11/GL) ──
     virtual void BuildPipelineObjects() {}
+    // Blocks until the next frame may be recorded, before the platform framework reads input so the
+    // CPU wait for the GPU is not added to input latency. Empty by default; D3D12, Vulkan and Metal
+    // implement it. Does nothing when a frame is already started or its slot was already waited for;
+    // BeginFrame uses the same wait when the platform did not call it earlier.
+    virtual void WaitForFrameSlot() {}
     virtual void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) { (void)target; }
     virtual void EndFrame() {}
     virtual void CompleteFrame(FrameCompletionMode mode = FrameCompletionMode::Present) { (void)mode; SwapBuffers(); }
@@ -640,8 +645,14 @@ namespace t850 {
     // Stable id of the active pipeline target (0 = default/non-Metal). Qualifies
     // ShaderProgramKey so target-specific shader programs never alias each other.
     virtual uint32_t GetShaderProgramTargetId() const { return 0; }
+    // Records WaitForFrameSlot's wait under its own telemetry scope. The early call before input
+    // runs between telemetry frames, so its duration is buffered and published by BeginFrame.
+    void RecordFrameSlotWaitTelemetry(double elapsedMs);
+    void PublishPendingFrameSlotWaitTelemetry();
 
   private:
+    double m_pendingFrameSlotWaitMs = 0.0;
+    bool m_hasPendingFrameSlotWaitTelemetry = false;
     ShaderProgramCache m_shaderPrograms;
     std::string BuildOffscreenDebugDirectory();
     std::string BuildOffscreenDebugPath(unsigned long long frameNumber);

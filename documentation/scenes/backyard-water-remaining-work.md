@@ -603,10 +603,10 @@ Both default to `-1` / `false` in `BaseDriver`, so a backend without the pair ke
 the caller falls back to the synchronous `ReadComputeBuffer`. D3D12 keeps a READBACK-heap resource
 per frame slot plus the frame's list; Vulkan uses a host-visible VMA staging buffer per frame slot.
 Frame-bound callers wait `FramesInFlight() + 2` frames (120 on WebGPU, whose map does not wait for
-frames) before switching to the blocking read, and log a warning when they do. Vulkan follows the
-strict slot-waited rule like Metal: it accepts a finished copy only once its frame slot has been
-waited for again, never on an earlier fence-status poll and never by waiting, including while that
-slot is the current frame's.
+frames) before switching to the blocking read, and log a warning when they do. Vulkan and D3D12
+follow the strict slot-waited rule like Metal: a finished copy is accepted only once its frame slot
+has been waited for again, never on an earlier fence-status poll and never by waiting, including
+while that slot is the current frame's.
 **The pitfall is frame identity:** offscreen compute frames do not rotate the back buffer, so
 `m_currentBackBuffer` is pinned and `m_frameFencesValues[slot]` is overwritten every frame — the
 slot index can never say "this copy has been submitted". D3D12 therefore tracks `m_frameSerial`
@@ -2376,8 +2376,8 @@ The long run exposed two backend bugs, both fixed in the same change:
   slot was reused and fell back to the blocking read for good; `ConsumeComputeReadback` now accepts
   it and `QueryMaxVelocity` waits `FramesInFlight() + 2` frames before logging the fallback
   warning (2026-12-30). Vulkan delivery is now strictly slot-waited like Metal (no fence-status
-  poll): for a seeded scene 7 schedule the answer arrives `FramesInFlight()` frames later and
-  repeated runs are identical.
+  poll): for a seeded scene 7 schedule the answer arrives `FramesInFlight()` frames later on
+  Metal/Vulkan (D3D12 waits its three back-buffer slots) and repeated runs are identical.
 
 ---
 

@@ -295,6 +295,7 @@
     <ClCompile Include="src\debug\Profiler.cpp" />
     <ClCompile Include="src\debug\ProfilerGpuBackend.cpp" />
     <ClCompile Include="src\debug\RuntimeTelemetry.cpp" />
+    <ClCompile Include="src\debug\LoadingProgress.cpp" />
     <ClCompile Include="src\debug\RenderTrace.cpp" />
     <ClCompile Include="src\scene\EditorSceneFile.cpp">
       <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>

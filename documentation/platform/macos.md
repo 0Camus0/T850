@@ -57,10 +57,22 @@ Key conventions:
 - `CAMetalLayer.displaySyncEnabled = NO` (mirrors the Vulkan backend's
   `IMMEDIATE` present preference). The driver keeps two frames in flight by
   default (each frame slot owns a 16 MiB constant ring and a 4 MiB argument
-  ring; `T850_METAL_FRAMES=1|2|3` overrides the count at startup).
+  ring; `T850_METAL_FRAMES=1|2|3` overrides the count at startup). The MoltenVK
+  fallback (`--api vulkan`) keeps three swapchain images and also limits queued
+  frames to two by default (`T850_VULKAN_FRAMES=1|2|3`; bad values log an error
+  and out-of-range values clamp to 1..3). Both wait for the frame slot before
+  input is read through `BaseDriver::WaitForFrameSlot()` (telemetry scope
+  `gpu.frame_slot_wait`), and `BeginFrame` reuses the same wait. With the Vulkan
+  default of 2 frames in flight, scene 7 differs slightly from the pre-change
+  picture and from `T850_VULKAN_FRAMES=3`: the ball gets its water level one frame
+  earlier (6 % of pixels, 0.09 % >8/255), so compare scene 7 Vulkan pictures with
+  `T850_VULKAN_FRAMES=3` (byte-identical to before) or expect that small diff.
+  Vulkan scenes 0, 1, 2, 5 and 6 are identical with 2 or 3 frames in flight, and
+  all six scenes (0, 1, 2, 5, 6, 7) are identical with 3.
 - Asynchronous compute readback tickets are delivered when their frame slot is
-  reused, never earlier and never by waiting (Vulkan/MoltenVK follows the same
-  strict slot-waited rule and never accepts on a fence-status poll); see
+  reused, never earlier and never by waiting (Vulkan/MoltenVK and D3D12 follow
+  the same strict slot-waited rule and never accept on a fence-status poll;
+  pending readback staging buffers are released in `DestroyDriver()`); see
   [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work).
 
 Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
@@ -439,6 +451,7 @@ macOS-specific environment variables and switches:
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
 | `T850_LOCKED=1` | Set when already inside `/private/tmp/t850-gpu.lock`, or before `run-safe.sh` for a non-GPU self-compiled program: skips the GPU queue and keeps the crash helper. |
 | `T850_METAL_FRAMES=1\|2\|3` | Number of frames in flight (default 2), for measurements. |
+| `T850_VULKAN_FRAMES=1\|2\|3` | Queued frames in flight for `--api vulkan` (default 2; three swapchain images stay). Invalid values log an error and use 2; out-of-range values clamp to 1..3 and log an error. Use `=3` for byte-identical scene 7 Vulkan pictures to pre-two-frame builds; the default 2 puts the ball's water level one frame earlier (6 % pixels, 0.09 % >8/255, like Metal); other scenes 0, 1, 2, 5, 6 are identical with 2 or 3. |
 | `T850_METAL_LOG_RINGS=1` | Log the largest use of the constant and argument rings every 30 frames (level `info`). |
 | `T850_METAL_DUMP_ARGS=1` | Log the translated argument-buffer tables (`ArgMember` lists) per shader. |
 | `--target NAME` | Pipeline target (`macos` default on Mac, `ios` also accepted). See Pipeline targets above. |
@@ -493,7 +506,7 @@ macOS-specific environment variables and switches:
 - `--benchmark`: JSON with 600 frame samples, exit 0. Scene 1 on-screen after
   the private sampled-texture change measures 9.08 ms average, 8.82 ms
   median, 11.57 ms p95 at 1280x720 (earlier ~10.7–12.8 ms); the
-  Vulkan/MoltenVK fallback measures 5.9–8.2 ms (122–168 fps) with 3 frames
+  Vulkan/MoltenVK fallback measures 5.9–8.2 ms (122–168 fps) with 3 frames (measured before the queued-frame default became 2)
   in flight. No-present scene 1 measures 5.66 ms average (median 5.24 ms,
   p95 7.77 ms) with `--benchmarkNoPresent --benchmarkFrames 1200`, down from
   7.06 ms before the change (see Known limitations). Read

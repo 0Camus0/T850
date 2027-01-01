@@ -795,6 +795,11 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     else if (arg == "--profileGpu") {
       cfg.profileGpu = true;
     }
+    else if (arg == "--loadingQuitAt") {
+      int value = -1;
+      if (ReadIntArgument(arg, argc, argv, i, value))
+        cfg.loadingQuitAtProgress = value >= 0 ? value : -1;
+    }
     else if (arg == "--profileGpuFrames") {
       int value = 0;
       if (ReadIntArgument(arg, argc, argv, i, value)) cfg.profileGpuFrames = value;

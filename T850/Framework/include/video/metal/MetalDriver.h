@@ -306,6 +306,7 @@ public:
   void ClearBackbufferWithColor(float r, float g, float b, float a) override;
   void SwapBuffers() override;
   void CompleteFrame(FrameCompletionMode mode = FrameCompletionMode::Present) override;
+  void WaitForFrameSlot() override;
   void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) override;
   void EndFrame() override;
   void WaitForGPU() override;

@@ -27,6 +27,22 @@
 #include <exception>
 
 namespace t850 {
+  namespace {
+    // A primitive is not in PrimitiveManager::primitives until Create() returns. A
+    // LoadingCancelled thrown out of Create()/CreateShader/CreateTexture/CreateRT must still
+    // destroy the half-built object, so hold it here until the list takes ownership.
+    template <typename T>
+    struct PrimitiveDeleter {
+      void operator()(T* primitive) const {
+        if (!primitive) return;
+        primitive->Destroy();
+        delete primitive;
+      }
+    };
+    template <typename T>
+    using PrimitivePtr = std::unique_ptr<T, PrimitiveDeleter<T>>;
+  }
+
   PrimitiveBase*	PrimitiveManager::GetPrimitive(unsigned int index) const {
     if (index >= primitives.size())
       return 0;
@@ -45,21 +61,20 @@ namespace t850 {
   int	 PrimitiveManager::CreateMesh(const char *fname) {
     T8_UPLOAD_SOURCE(RuntimeTelemetry::UploadSource::AssetLoad);
     T8_CPU_WORK("gpu.upload_batch");
-    // Probe: load to check if the model has skin/animation data
-    RenderMesh* probe = new RenderMesh();
+    // Probe: load to check if the model has skin/animation data. Owned by the guard so a
+    // LoadingCancelled thrown out of Load/CreateShader/CreateTexture/CreateRT destroys it.
+    PrimitivePtr<RenderMesh> probe(new RenderMesh());
     probe->SetEngineContext(m_engineContext);
     T8_LOG_INFO("Loading mesh begin: '%s'", fname);
     try {
       probe->Load(fname);
     } catch (const std::exception& ex) {
       T8_LOG_ERROR("Mesh '%s' threw while loading: %s", fname ? fname : "<null>", ex.what());
-      delete probe;
       return -1;
     }
     T8_LOG_INFO("Loading mesh: '%s'", fname);
     if (!probe->xFile) {
       T8_LOG_ERROR("Mesh '%s' failed to load; primitive creation aborted", fname);
-      delete probe;
       return -1;
     }
 
@@ -80,10 +95,10 @@ namespace t850 {
       }
     }
 
-    PrimitiveBase* primitive;
+    PrimitiveBase* primitive = nullptr;
     if (hasSkin) {
       T8_LOG_INFO("Detected skinned/animated mesh, using RenderSkinnedMesh");
-      RenderSkinnedMesh* skinned = new RenderSkinnedMesh();
+      PrimitivePtr<RenderSkinnedMesh> skinned(new RenderSkinnedMesh());
       skinned->SetEngineContext(m_engineContext);
       skinned->xFile = probe->xFile;
       skinned->m_asset = probe->m_asset;
@@ -91,20 +106,22 @@ namespace t850 {
       probe->xFile = nullptr;  // transfer ownership
       probe->m_asset = nullptr;
       probe->m_sourcePath.clear();
-      delete probe;
+      probe.reset();
       skinned->Create();
-      primitive = skinned;
+      primitive = skinned.release();
     } else {
       probe->Create();
       if (probe->Info.empty()) {
         T8_LOG_ERROR("Mesh '%s' has no drawable geometry; primitive creation aborted", fname);
-        delete probe;
         return -1;
       }
-      primitive = probe;
+      primitive = probe.release();
     }
 
+    // Keep ownership until push_back succeeds; if it throws, destroy the primitive.
+    PrimitivePtr<PrimitiveBase> owned(primitive);
     primitives.push_back(primitive);
+    (void)owned.release();
     T8_LOG_INFO("Mesh '%s' ready (primitive %d)", fname, (int)(primitives.size()-1));
     return (int)(primitives.size() - 1);
   }
@@ -119,39 +136,43 @@ namespace t850 {
       if (error) *error = "Placement terrain must have zero rotation and unit scale; set dimensions in the terrain descriptor";
       return -1;
     }
-    auto mesh = std::make_unique<HeightmapMesh>();
+    PrimitivePtr<HeightmapMesh> mesh(new HeightmapMesh());
     mesh->SetEngineContext(m_engineContext);
     if (!mesh->ReplaceTerrain(*object.heightmap, error)) {
       mesh->Destroy();
       return -1;
     }
-    primitives.push_back(mesh.release());
+    primitives.push_back(mesh.get());
+    mesh.release();
     return static_cast<int>(primitives.size() - 1);
   }
 
   int PrimitiveManager::CreateMutableMesh() {
-    MutableMesh* primitive = new MutableMesh();
+    PrimitivePtr<MutableMesh> primitive(new MutableMesh());
     primitive->SetEngineContext(m_engineContext);
     primitive->Create();
-    primitives.push_back(primitive);
+    primitives.push_back(primitive.get());
+    primitive.release();
     return static_cast<int>(primitives.size() - 1);
   }
 
   int PrimitiveManager::CreateQuad() {
-    PrimitiveBase *primitive = new RenderQuad();
+    PrimitivePtr<RenderQuad> primitive(new RenderQuad());
     primitive->SetEngineContext(m_engineContext);
     primitive->Create();
-    primitives.push_back(primitive);
+    primitives.push_back(primitive.get());
+    primitive.release();
     return (int)(primitives.size() - 1);
   }
 
   int PrimitiveManager::CreateSpline(Spline& spline)
   {
-    SplineWireframe *primitive = new SplineWireframe();
+    PrimitivePtr<SplineWireframe> primitive(new SplineWireframe());
     primitive->SetEngineContext(m_engineContext);
     primitive->m_spline = &spline;
     primitive->Create();
-    primitives.push_back(primitive);
+    primitives.push_back(primitive.get());
+    primitive.release();
     return (int)(primitives.size() - 1);
   }
 
@@ -173,9 +194,10 @@ namespace t850 {
   {
     if (!primitives.empty()) return; // already initialised
     primitives.resize(COUNT);
-    primitives[QUAD] = new RenderQuad();
-    primitives[QUAD]->SetEngineContext(m_engineContext);
-    primitives[QUAD]->Create();
+    PrimitivePtr<RenderQuad> quad(new RenderQuad());
+    quad->SetEngineContext(m_engineContext);
+    quad->Create();
+    primitives[QUAD] = quad.release();
   }
 
   void PrimitiveManager::DrawPrimitives() {

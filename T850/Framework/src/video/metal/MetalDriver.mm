@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -573,6 +574,7 @@ struct MetalDriver::Impl {
   };
   std::array<FrameSlot, kMaxFramesInFlight> slots;
   uint32_t currentSlot = 0;
+  bool frameSlotWaited = false;  // WaitForFrameSlot already retired this frame's slot
   // Resources created between CompleteFrame and the next BeginFrame (dynamic updates in
   // OnUpdate); merged into the next slot once its previous command buffer completed.
   std::vector<void*> preFrameTransient;
@@ -3497,6 +3499,7 @@ void MetalDriver::WaitForGPU() {
     im.lastUploadCmd = nil;
   }
   im.WaitAllSlots("WaitForGPU");
+  im.frameSlotWaited = false;
   im.ReleasePreFrameResources();
   im.lastCommandBuffer = nil;
 }
@@ -3611,17 +3614,32 @@ bool MetalDriver::ResumeWindowSurface(void* nativeWindow, int newW, int newH) {
 //  MetalDriver — frame lifecycle
 // ══════════════════════════════════════════════════════
 
-void MetalDriver::BeginFrame(FrameTargetMode target) {
+void MetalDriver::WaitForFrameSlot() {
   Impl& im = *m_impl;
-  if (im.frameStarted) return;
-  if (!im.device) return;
+  if (!im.device || im.frameStarted || im.frameSlotWaited) return;
+  const auto started = std::chrono::steady_clock::now();
   // Textures loaded between frames must be uploaded before this frame's GPU work.
   im.FlushTextureUploads();
   // Reuse only the slot this frame will use (frames in flight): wait for its previous
   // command buffer (frame N - framesInFlight), not for the frame just submitted.
   const uint32_t slotIndex = (uint32_t)(im.frameCounter % im.framesInFlight);
+  im.WaitSlotCompletion(slotIndex, "WaitForFrameSlot");
+  im.frameSlotWaited = true;
+  RecordFrameSlotWaitTelemetry(std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now() - started).count());
+}
+
+void MetalDriver::BeginFrame(FrameTargetMode target) {
+  Impl& im = *m_impl;
+  if (im.frameStarted) return;
+  if (!im.device) return;
+  PublishPendingFrameSlotWaitTelemetry();
+  im.FlushTextureUploads();
+  // Reuse only the slot this frame will use (frames in flight): wait for its previous
+  // command buffer (frame N - framesInFlight), not for the frame just submitted.
+  const uint32_t slotIndex = (uint32_t)(im.frameCounter % im.framesInFlight);
   im.currentSlot = slotIndex;
-  im.WaitSlotCompletion(slotIndex, "BeginFrame");
+  WaitForFrameSlot();
   im.ReleaseSlotPayload(im.slots[slotIndex]);
   for (void* p : im.preFrameTransient) im.slots[slotIndex].transients.push_back(p);
   im.preFrameTransient.clear();
@@ -3728,6 +3746,7 @@ void MetalDriver::CompleteFrame(FrameCompletionMode mode) {
     im.drawable = nil;
   }
   im.frameStarted = false;
+  im.frameSlotWaited = false;
   im.frameCounter++;
   if (im.frameCounter % 30 == 0 && MetalEnvFlag("T850_METAL_LOG_RINGS"))
     T8_LOG_INFO("[Metal][RingPeak] frame=%llu const=%u arg=%u",

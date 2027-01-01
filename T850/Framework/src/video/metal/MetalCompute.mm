@@ -1233,6 +1233,8 @@ bool MetalDriver::ConsumeComputeReadback(int ticket, void* destination, size_t b
 }
 
 void ReleaseMetalComputeState(MetalDriver* driver) {
+  // Called from DestroyDriver after the GPU is idle: erasing the state releases every pending
+  // readback MTLBuffer (__strong) before the device and queue are torn down.
   auto& states = ComputeStates();
   auto it = states.find(driver);
   if (it != states.end()) states.erase(it);

@@ -474,6 +474,7 @@ void App::LoadAssets()
 
 void App::CreateAssets() {
   m_creatingAssets = true;
+  t850::LoadingProgress::SetQuitAtProgress(g_config.loadingQuitAtProgress);
   if (g_config.flags.profile && !t850::g_profiler) {
     t850::g_profiler = new t850::Profiler();
     t850::g_profiler->Init(pFramework->pVideoDriver);
@@ -489,50 +490,59 @@ void App::CreateAssets() {
   if (g_config.flags.benchmarkMatrix) {
     m_actualScene->InitVars();
   }
-  if (!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) {
-    t850::LoadingProgress::Reset(160.0f, "Starting", "Preparing renderer");
-    EnsureRuntimeImGuiLayoutSeed();
-    m_imguiReady = m_imgui.Init(pFramework, kRuntimeImGuiLayoutFile, true);
-    if (!m_imguiReady) {
-      T8_LOG_ERROR("[App] Runtime ImGui init failed");
-      t850::LoadingProgress::Clear();
-    } else {
-      m_imgui.InstallLoadingProgressRenderer();
-      t850::LoadingProgress::RequestFrame(true);
+  bool loadingCancelled = false;
+  try {
+    if (!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) {
+      t850::LoadingProgress::Reset(160.0f, "Starting", "Preparing renderer");
+      EnsureRuntimeImGuiLayoutSeed();
+      m_imguiReady = m_imgui.Init(pFramework, kRuntimeImGuiLayoutFile, true);
+      if (!m_imguiReady) {
+        T8_LOG_ERROR("[App] Runtime ImGui init failed");
+        t850::LoadingProgress::Clear();
+      } else {
+        m_imgui.InstallLoadingProgressRenderer();
+        // This first loading frame pumps ProcessInput too; a quit here can throw LoadingCancelled.
+        t850::LoadingProgress::RequestFrame(true);
+      }
     }
-  }
 
-  t850::LoadingProgress::Advance(5.0f);
-  {
-    t850::LoadingProgress::ScopedStep sceneStep("Loading scene", "Creating scene assets", 35.0f);
-    m_actualScene->CreateAssets();
-  }
-  if (t850::T8Device) {
-    t850::LoadingProgress::ScopedStep fontStep("Loading font", "Fonts/Martius-LV9L4.ttf", 4.0f);
-    m_textRender.LoadFromFile(36,"Fonts/Martius-LV9L4.ttf",512.0f);
-  }
-  if (t850::T8Device) {
-    t850::LoadingProgress::ScopedStep primitiveStep("Preparing primitives", "Runtime draw helpers", 6.0f);
-    PrimitiveMgr.SetEngineContext(&t850::GetEngineContext());
-    PrimitiveMgr.Init();
-    PrimitiveMgr.SetVP(&VP);
-    PrimitiveMgr.SetSceneProps(&SceneProp);
-    Quads[0].CreateInstance(PrimitiveMgr.GetPrimitive(PrimitiveManager::QUAD), &VP);
-  }
+    t850::LoadingProgress::Advance(5.0f);
+    {
+      t850::LoadingProgress::ScopedStep sceneStep("Loading scene", "Creating scene assets", 35.0f);
+      m_actualScene->CreateAssets();
+    }
+    if (t850::T8Device) {
+      t850::LoadingProgress::ScopedStep fontStep("Loading font", "Fonts/Martius-LV9L4.ttf", 4.0f);
+      m_textRender.LoadFromFile(36,"Fonts/Martius-LV9L4.ttf",512.0f);
+    }
+    if (t850::T8Device) {
+      t850::LoadingProgress::ScopedStep primitiveStep("Preparing primitives", "Runtime draw helpers", 6.0f);
+      PrimitiveMgr.SetEngineContext(&t850::GetEngineContext());
+      PrimitiveMgr.Init();
+      PrimitiveMgr.SetVP(&VP);
+      PrimitiveMgr.SetSceneProps(&SceneProp);
+      Quads[0].CreateInstance(PrimitiveMgr.GetPrimitive(PrimitiveManager::QUAD), &VP);
+    }
 #ifdef OS_ANDROID
-  {
-    t850::LoadingProgress::ScopedStep androidGuiStep("Loading UI settings", "Android GUI profile", 2.0f);
-    LoadAndroidGuiSettings();
-  }
+    {
+      t850::LoadingProgress::ScopedStep androidGuiStep("Loading UI settings", "Android GUI profile", 2.0f);
+      LoadAndroidGuiSettings();
+    }
 #endif
 
-  if ((!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) && m_imguiReady) {
-    t850::LoadingProgress::Complete("Ready", "Starting renderer");
-    m_imgui.ClearLoadingProgressRenderer();
+    if ((!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) && m_imguiReady) {
+      t850::LoadingProgress::Complete("Ready", "Starting renderer");
+      m_imgui.ClearLoadingProgressRenderer();
+      t850::LoadingProgress::Clear();
+    }
+  } catch (const t850::LoadingCancelled&) {
+    loadingCancelled = true;
+    T8_LOG_INFO("[App] Loading cancelled by quit request");
+    if (m_imguiReady) m_imgui.ClearLoadingProgressRenderer();
     t850::LoadingProgress::Clear();
   }
 
-  if (!g_config.flags.dumpShaderPermutations && !g_config.flags.benchmark) {
+  if (!loadingCancelled && !g_config.flags.dumpShaderPermutations && !g_config.flags.benchmark) {
     FadeFX(0.5, false);
   }
 

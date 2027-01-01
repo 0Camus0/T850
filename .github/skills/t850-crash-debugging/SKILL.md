@@ -177,6 +177,43 @@ $Exceptions = @(Select-String $CdbLog -Pattern '===== APPLICATION EXCEPTION ====
 if ($Exceptions.Count) { throw "CDB captured $($Exceptions.Count) application exception(s)" }
 ```
 
+## 7b. Loading-cancel and VMA-leak checks
+
+A quit that arrives while `CreateAssets()` is running can throw `LoadingCancelled` from a
+`LoadingProgress` pump inside `CreateShader`/`CreateTexture`/`CreateRT` or a `ScopedStep`.
+The hidden DayScene option `--loadingQuitAt N` (not in `--help`) reproduces that
+deterministically: progress event N pushes the normal `SDL_EVENT_QUIT` (exactly like a
+window close) through `LoadingProgress.cpp`, so `ProcessInput()` sets `m_alive=false` and
+`RequestCancel()`; on Android (no SDL video queue) it calls `RequestCancel()` directly. N=0, or an
+N larger than the scene's progress-event total, logs the total in `LoadingProgress::Clear()`
+and then quits cleanly after loading (Clear raises the normal quit once if event N was not
+reached). Drive it with the validation script, which runs every command through
+`scripts/macos/run-safe.sh` from the executable output directory with `T850_LOCKED` unset:
+
+```bash
+python3 T850/scripts/validation/test_loading_quit.py \
+  --scenes "0 1 2 3 4 5 6 7 8" --samples 5 --seconds 180
+# targeted: --scenes "7" --samples 3 --log-dir ../loading-quit-logs
+# exact steps / scene-file: --extra-quits "0:193,228 1:289" \
+#   --scene-arg "2=--sceneFile Scenes/Q3/q3dm6_mod_3.t8scene"
+```
+
+The script first counts each scene's progress events (`--loadingQuitAt 0`), then samples
+indices and requires exit 0, `[App] Loading cancelled by quit request`,
+`ImGuiSystem] Shutdown complete`, `[Vulkan] Driver destroyed`, no VMA leak line, no assert and
+no `VUID-`. A Debug Vulkan run aborts (crash helper exit 134) if a half-built object's
+`Destroy()` leaks: VMA names allocations with `vmaSetAllocationName()`, and
+`VMA_LEAK_LOG_FORMAT` (defined before `vk_mem_alloc.h` in `VulkanDriver.cpp`) logs
+`[Vulkan][VMA] ...` via `T8_LOG_ERROR` in every build, so a leftover allocation appears in the
+log and fails the script even in Release; Debug also keeps VMA's assert. D3D12/Metal do not
+have the VMA report — use their validation/debug layers.
+
+A Debug-only `Assertion failed: ... "Vulkan frame fence already signaled before submit"` (or
+`[ERROR] [Vulkan] Frame fence already signaled before <path> submit: slot=...`) means
+`WaitForFrameSlot`/`WaitForGPU`/`CompleteFrame` fence bookkeeping skipped a slot reset; it is a
+real fencing bug, not noise. With the fix, `WaitForGPU()` clears `m_frameSlotWaited` only when
+`!m_frameStarted` and it actually submitted empty fences.
+
 ## 8. Reporting
 
 Report:

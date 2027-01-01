@@ -138,6 +138,23 @@ The wrapper:
 
 Asset download worker count uses `T850_CLOUD_DOWNLOAD_THREADS` (default 7).
 
+## Frame pacing and readback
+
+Vulkan keeps three swapchain images and limits queued frames to **2** by
+default. `T850_VULKAN_FRAMES=1|2|3` overrides the queued-frame count at driver
+start; invalid values log an error and use 2, and out-of-range values clamp to
+1..3 and log an error. With the default 2, scene 7 differs slightly from
+`T850_VULKAN_FRAMES=3` and pre-two-frame builds (the ball gets its water level one
+frame earlier: 6 % of pixels, 0.09 % >8/255), so a scene 7 Vulkan picture cannot be
+compared byte-for-byte with one from before; `T850_VULKAN_FRAMES=3` is
+byte-identical to before, and scenes 0, 1, 2, 5 and 6 are identical with 2 or 3
+(all six scenes including 7 are identical with 3). `BaseDriver::WaitForFrameSlot()` waits for the frame slot
+before the framework reads input (and `BeginFrame` reuses that wait, so a frame
+waits at most once); its own telemetry scope is `gpu.frame_slot_wait`.
+Asynchronous compute readbacks follow the strict slot-waited rule and pending
+readback staging buffers are released in `VulkanDriver::DestroyDriver()` before
+the VMA allocator is destroyed.
+
 ## Scene-profile fallback on Linux / Steam Deck
 
 Scene sandbox profiles saved on Windows also apply on Linux and Steam

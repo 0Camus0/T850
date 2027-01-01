@@ -7021,20 +7021,18 @@ void EditorApp::DestroyAssets() {
   // their destructors touch a dead driver.
   if (pFramework && pFramework->pVideoDriver) {
     g_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
-    if (m_meshEditorRenderGraphLoaded) {
-      m_meshEditorRenderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
-      m_meshEditorRenderGraphLoaded = false;
-    }
+    // Destroy unconditionally: the graph may have allocated some targets before a failed
+    // CreateRenderTargets() or before m_meshEditorRenderGraphLoaded was set.
+    m_meshEditorRenderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
+    m_meshEditorRenderGraphLoaded = false;
   }
   DestroyEditorFrozenFrameTarget();
   DestroyMeshEditorViewportTarget();
   DestroyMeshEditorSceneResources();
   DestroyRagdollEditorViewportTarget();
-  if (m_imguiReady) {
-    ImGuiLogCaptureStop();
-    ImGuiShutdown();
-    m_imguiReady = false;
-  }
+  ImGuiLogCaptureStop();
+  ImGuiShutdown();
+  m_imguiReady = false;
   // Release textures created via CreateTextureFromMemory (not tracked by driver)
   if (g_dummyWhiteTex) { g_dummyWhiteTex->release(); g_dummyWhiteTex = nullptr; }
   // g_dummyEnvMapIdx is tracked in the driver's Textures vector and destroyed by DestroyTextures()
@@ -7082,11 +7080,11 @@ void EditorApp::DestroyAssets() {
   g_gameGroups.clear();
   g_gameLogicSettings.reset();
   g_undoStack.Clear();
-  if (g_skyboxReady) {
-    g_skyboxMgr.DestroyPrimitives();
-    g_skyboxPrimId = -1;
-    g_skyboxReady = false;
-  }
+  // The skybox PrimitiveManager may hold its QUAD even when skybox mesh creation threw
+  // LoadingCancelled before g_skyboxReady was set; DestroyPrimitives is idempotent.
+  g_skyboxMgr.DestroyPrimitives();
+  g_skyboxPrimId = -1;
+  g_skyboxReady = false;
   t850::MeshAssetCache::Get().Clear();
   m_gizmo.Destroy();
   m_grid.Destroy();

@@ -88,6 +88,9 @@ namespace t850 {
         T8_LOG_ERROR("[Vulkan] RT color image[%d] creation failed res=%d", i, res);
         return false;
       }
+      char rtColorName[48];
+      std::snprintf(rtColorName, sizeof(rtColorName), "T850 RT color image %d", i);
+      vmaSetAllocationName(allocator, vColorAllocations[i], rtColorName);
 
       VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
       ivCI.image = vColorImages[i];
@@ -150,6 +153,7 @@ namespace t850 {
         T8_LOG_ERROR("[Vulkan] RT depth image creation failed res=%d", res);
         return false;
       }
+      vmaSetAllocationName(allocator, m_depthAllocation, "T850 RT depth image");
 
       VkImageViewCreateInfo divCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
       divCI.image = m_depthImage;

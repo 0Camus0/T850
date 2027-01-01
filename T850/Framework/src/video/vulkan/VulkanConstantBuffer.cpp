@@ -57,6 +57,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] CB create failed res=%d size=%u", res, m_alignedSize);
       return;
     }
+    vmaSetAllocationName(allocator, m_allocation, "T850 constant buffer");
     m_mappedData = allocInfo.pMappedData;
 
     if (initialData) {

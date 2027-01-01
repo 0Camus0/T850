@@ -212,6 +212,7 @@ ${T850_SOURCE_DIR}/Framework/src/simulation/FluidDebugRenderer.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/Profiler.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/ProfilerGpuBackend.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/RuntimeTelemetry.cpp
+  ${T850_SOURCE_DIR}/Framework/src/debug/LoadingProgress.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/FrameDumper.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/FrameDumperIO.cpp
   ${T850_SOURCE_DIR}/FrameworkImGui/src/ImGuiSystem.cpp

@@ -63,6 +63,7 @@ set(FRAMEWORK_SOURCES
   src/debug/Profiler.cpp
   src/debug/ProfilerGpuBackend.cpp
   src/debug/RuntimeTelemetry.cpp
+  src/debug/LoadingProgress.cpp
   src/debug/RenderTrace.cpp
   src/scene/EditorSceneFile.cpp
   src/scene/SceneConversions.cpp

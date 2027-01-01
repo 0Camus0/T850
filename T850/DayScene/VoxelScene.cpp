@@ -127,7 +127,8 @@ void VoxelScene::CreateAssets() {
 }
 
 void VoxelScene::DestroyAssets() {
-  if (!m_assetsCreated) return;
+  // No m_assetsCreated gate: CreateAssets can throw LoadingCancelled after the render
+  // container or atlas exists but before the flag is set. Every destroy below is idempotent.
   m_streaming.Reset();
   if (t850::g_config.regressionFixedDt <= 0.0f && !m_deltaPath.empty() && m_deltas.Count() > 0) {
     std::string error;

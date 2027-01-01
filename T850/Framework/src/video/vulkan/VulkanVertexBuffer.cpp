@@ -53,6 +53,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] VB create failed res=%d", res);
       return;
     }
+    vmaSetAllocationName(allocator, m_allocation, "T850 vertex buffer");
     m_mappedData = allocInfo.pMappedData;
 
     if (initialData) {

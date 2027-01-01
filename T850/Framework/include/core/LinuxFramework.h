@@ -60,6 +60,7 @@ private:
   void CloseGamepad(int instanceId);
   void RefreshGamepadState();
 
+  bool m_assetsCreated = false;  // App::CreateAssets ran; DestroyAssets must run even if quit arrives during it
   bool m_relativeMouseMode = false;
 #if defined(OS_IOS)
   // Set between WILL_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND: skip rendering while the

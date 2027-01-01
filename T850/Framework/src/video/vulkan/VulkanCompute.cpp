@@ -266,6 +266,8 @@ bool VulkanComputeBuffer::Create(VulkanDriver* driver, const ComputeBufferDesc& 
   VmaAllocationCreateInfo allocationInfo{};
   allocationInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
   if (vmaCreateBuffer(driver->GetAllocator(), &info, &allocationInfo, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
+  vmaSetAllocationName(driver->GetAllocator(), allocation,
+                       desc.debugName.empty() ? "T850 compute buffer" : desc.debugName.c_str());
   if (initialData) driver->UploadBufferData(buffer, initialData, desc.byteWidth);
   return true;
 }
@@ -307,6 +309,8 @@ bool VulkanComputeTexture3D::Create(VulkanDriver* driver, const ComputeTexture3D
   allocationInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
   if (vmaCreateImage(driver->GetAllocator(), &imageInfo, &allocationInfo, &image, &allocation, nullptr) != VK_SUCCESS)
     return false;
+  vmaSetAllocationName(driver->GetAllocator(), allocation,
+                       desc.debugName.empty() ? "T850 compute volume" : desc.debugName.c_str());
 
   VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   viewInfo.image = image;
@@ -596,7 +600,8 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
   PendingReadback& slot = *slotPtr;
   if (!slot.buffer || slot.byteCount != byteCount) {
     if (slot.buffer) {
-      vmaUnmapMemory(m_allocator, slot.allocation);
+      // The staging allocation is persistently mapped (VMA_ALLOCATION_CREATE_MAPPED_BIT);
+      // vmaDestroyBuffer unmaps it, and vmaUnmapMemory would assert on a persistent map.
       vmaDestroyBuffer(m_allocator, slot.buffer, slot.allocation);
       slot = PendingReadback{};
     }
@@ -612,6 +617,7 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
     if (vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &slot.buffer, &slot.allocation,
                         &info) != VK_SUCCESS)
       return -1;
+    vmaSetAllocationName(m_allocator, slot.allocation, "T850 compute readback");
     slot.mapped = info.pMappedData;
     slot.byteCount = byteCount;
   }
@@ -633,7 +639,7 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
 
 bool VulkanDriver::ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) {
   if (ticket <= 0 || !destination) return false;
-  for (uint32_t frame = 0; frame < kBackBufferCount; ++frame)
+  for (uint32_t frame = 0; frame < m_framesInFlight; ++frame)
   for (uint32_t index = 0; index < kReadbackSlotsPerFrame; ++index) {
     PendingReadback& slot = m_pendingReadbacks[frame][index];
     if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount || !slot.mapped) continue;
@@ -662,6 +668,7 @@ bool VulkanDriver::ReadComputeBuffer(ComputeBuffer& bufferBase, void* destinatio
   allocationInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
   VkBuffer staging = VK_NULL_HANDLE; VmaAllocation allocation = VK_NULL_HANDLE; VmaAllocationInfo mapped{};
   if (vmaCreateBuffer(GetAllocator(), &info, &allocationInfo, &staging, &allocation, &mapped) != VK_SUCCESS) return false;
+  vmaSetAllocationName(GetAllocator(), allocation, "T850 ReadComputeBuffer staging");
   const bool frameOpen = m_frameStarted;
   const bool passOpen = m_renderPassActive;
   const int target = CurrentRT;

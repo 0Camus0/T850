@@ -35,6 +35,7 @@
 #include <utils/DeviceInfo.h>
 #include <debug/Profiler.h>
 #include <debug/RuntimeTelemetry.h>
+#include <debug/LoadingProgress.h>
 #include <navigation/NavigationSystem.h>
 
 #include <algorithm>
@@ -436,6 +437,7 @@ namespace t850 {
   void Win32Framework::UpdateApplication() {
     while (m_alive) {
       try {
+        if (pVideoDriver) pVideoDriver->WaitForFrameSlot();
         ProcessInput();
         pBaseApp->OnUpdate();
         if (m_deviceRecoveryPending) {
@@ -486,6 +488,7 @@ namespace t850 {
       T8_LOG_INFO("[Win32Framework] Interrupted by %s; closing", m_interruptReason);
       ReleaseMouseMode();
       m_alive = false;
+      LoadingProgress::RequestCancel();
       return;
     }
     pBaseApp->IManager.scrollDelta = 0.0f;
@@ -500,6 +503,7 @@ namespace t850 {
             m_interrupted = true;
             m_interruptReason = "Escape";
             m_alive = false;
+            LoadingProgress::RequestCancel();
           }
         }
         if (t800key >= 0 && t800key < MAXKEYS)
@@ -518,6 +522,7 @@ namespace t850 {
       m_interruptReason = "window close";
       ReleaseMouseMode();
 		  m_alive = false;
+      LoadingProgress::RequestCancel();
 	  }break;
 
       case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -614,6 +619,7 @@ namespace t850 {
       m_interruptReason = "gamepad back";
       ReleaseMouseMode();
       m_alive = false;
+      LoadingProgress::RequestCancel();
       return;
     }
     UpdateMouseMode();

@@ -85,6 +85,9 @@ public:
   int profileFrames = 300;
   bool profileCpuOnly = false;
   bool profileGpu = false;
+  // Hidden loading test hook (--loadingQuitAt N; see LoadingProgress): >0 quit at the Nth
+  // loading progress call, 0 count progress calls only, -1 disabled.
+  int loadingQuitAtProgress = -1;
   int profileGpuFrames = 600;
   std::string profileGpuOutputPath = "logs/gpu_profile.json";
   GpuProfileGranularity profileGpuGranularity = GpuProfileGranularity::WholeFrame;

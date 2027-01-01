@@ -50,11 +50,12 @@ namespace t850 {
   // ══════════════════════════════════════════════════════
   class VulkanDriver : public BaseDriver {
   public:
-    static constexpr uint32_t kBackBufferCount = 3;  // triple-buffer for full CPU-GPU overlap
+    static constexpr uint32_t kBackBufferCount = 3;  // swapchain images / max frame slots
+    static constexpr uint32_t kFramesInFlight = 2;
 
     VulkanDriver() { m_currentAPI = GraphicsApi::VULKAN; }
     const char* ApiTag() const override { return "vulkan"; }
-    uint32_t FramesInFlight() const override { return kBackBufferCount; }
+    uint32_t FramesInFlight() const override { return m_framesInFlight; }
     bool SupportsComputeShaders() const override { return m_supportsComputeShaders; }
     // Physical device's maxPerStageDescriptorStorageBuffers (spec minimum
     // 4); queried lazily, BaseDriver floor until a device is selected.
@@ -112,6 +113,7 @@ namespace t850 {
 #endif
 
     // ── Vulkan-specific overrides ──
+    void WaitForFrameSlot() override;
     void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) override;
     void EndFrame() override;
     void WaitForGPU() override;
@@ -368,9 +370,11 @@ namespace t850 {
     static constexpr uint32_t kReadbackSlotsPerFrame = 4;
     PendingReadback m_pendingReadbacks[kBackBufferCount][kReadbackSlotsPerFrame];
     int m_readbackTicketCounter = 0;
-    // Monotonic per-slot count of frame-slot fence waits (BeginFrame and the swapchain
-    // recreation wait there). The only readback delivery gate; see ConsumeComputeReadback.
+    // Monotonic per-slot count of frame-slot fence waits (WaitForFrameSlot/BeginFrame and the
+    // swapchain recreation wait there). The only readback delivery gate; see ConsumeComputeReadback.
     uint64_t        m_frameSlotWaits[kBackBufferCount] = {};
+    uint32_t        m_framesInFlight = kFramesInFlight;  // 1..kBackBufferCount (T850_VULKAN_FRAMES)
+    bool            m_frameSlotWaited = false;
     uint32_t        m_currentFrame = 0;
     uint64_t        m_gpuSubmissionSerial = 0;
     uint64_t        m_gpuCompletedSubmissionSerial = 0;

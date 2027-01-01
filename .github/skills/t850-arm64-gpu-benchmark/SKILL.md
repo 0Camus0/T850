@@ -177,7 +177,8 @@ for Edge. Analyze the two machine roots with
 Use compute post-processing, fixed `1/60` simulation, 1,800 profiled frames,
 frames 300-1799 for analysis, and three independent repetitions per backend.
 The non-wait CPU metric is `cpuFrameMs - gpu.gpu_wait -
-webgpu.surface_acquire - gpu.present`. Require identical frame-by-frame work
+gpu.frame_slot_wait - webgpu.surface_acquire - gpu.present` (`gpu.frame_slot_wait`
+is the early D3D12/Vulkan/Metal slot wait and is zero on WebGPU). Require identical frame-by-frame work
 hashes before comparing backends. Normalize each machine to its own native
 D3D12 result; do not attribute absolute x64-versus-ARM64 differences to ISA.
 

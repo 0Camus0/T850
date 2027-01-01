@@ -155,6 +155,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] CreateFloatTexture: vmaCreateImage failed");
       delete tex; return nullptr;
     }
+    vmaSetAllocationName(allocator, tex->m_allocation, "T850 float texture image");
 
     // Create image view
     VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -192,6 +193,7 @@ namespace t850 {
         tex->release();
         return nullptr;
       }
+      vmaSetAllocationName(allocator, stagingAlloc, "T850 float texture staging");
       memcpy(stagingAllocInfo.pMappedData, data, static_cast<size_t>(totalSize));
       RuntimeTelemetry::RecordStaging(RuntimeTelemetry::UploadResource::Texture, totalSize, 1);
       VkResult flushRes = vmaFlushAllocation(allocator, stagingAlloc, 0, totalSize);
@@ -276,6 +278,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] CreateFloatCubeMap: vmaCreateImage failed");
       delete tex; return nullptr;
     }
+    vmaSetAllocationName(allocator, tex->m_allocation, "T850 float cubemap image");
 
     size_t floatCount = 0;
     int mipSizeForCount = size;
@@ -314,6 +317,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] CreateFloatCubeMap: staging buffer failed");
       delete tex; return nullptr;
     }
+    vmaSetAllocationName(allocator, stagingAlloc, "T850 float cubemap staging");
     memcpy(stagingAllocInfo.pMappedData, sourceBytes, static_cast<size_t>(totalSize));
     RuntimeTelemetry::RecordStaging(RuntimeTelemetry::UploadResource::Texture, totalSize, 1);
 

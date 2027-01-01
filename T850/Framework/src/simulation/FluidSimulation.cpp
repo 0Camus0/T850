@@ -1331,8 +1331,8 @@ void FluidSimulation::QueryBodyWaterLevel(BaseDriver* driver) {
   if (!surface) return;
 
   // Consume the answer in flight first; on a frame-bound backend its copy is delivered only when
-  // its frame slot is waited for again (FramesInFlight() frames later). Each body keeps its last
-  // answer until the next one arrives.
+  // its frame slot is waited for again (FramesInFlight() frames later on Metal/Vulkan; D3D12 waits
+  // its three back-buffer slots). Each body keeps its last answer until the next one arrives.
   if (m_bodyLevelTicket > 0) {
     std::vector<float> results(static_cast<size_t>(m_bodyLevelCount) * 4u, 0.0f);
     if (!driver->ConsumeComputeReadback(m_bodyLevelTicket, results.data(),
@@ -1431,10 +1431,10 @@ void FluidSimulation::QueryMaxVelocity(BaseDriver* driver) {
       ++m_maxVelocityWaitFrames;
       // A headless or fixed-step run never completes a frame, so the per-frame async slot can never
       // deliver. Switch to the synchronous read once instead of erroring every frame. A frame-bound
-      // backend delivers only when its frame slot is waited for again, FramesInFlight() frames
-      // later, never on an earlier fence poll; allow two more frames of margin. A backend that
-      // completes without frames just takes longer (Firefox maps ~100 ms late), so it gets more
-      // time.
+      // backend delivers only when its frame slot is waited for again, never on an earlier fence
+      // poll; FramesInFlight() + 2 also covers D3D12's three back-buffer slots when FramesInFlight()
+      // is 1. A backend that completes without frames just takes longer (Firefox maps ~100 ms late),
+      // so it gets more time.
       const uint32_t patience = driver->ComputeReadbackWaitsForFrames()
           ? driver->FramesInFlight() + 2u : 120u;
       if (m_maxVelocityWaitFrames >= patience && !m_maxVelocityAsyncDisabled) {
@@ -1644,8 +1644,9 @@ void FluidSimulation::AdvanceOneSphere(FluidSphere& s, float dt) {
 
   // W-06: buoyancy follows the simulated surface under the body, not the authored plane, so
   // the body rides waves and rises in the trough they leave. The level arrives from the
-  // asynchronous query FramesInFlight() frames later (when its frame slot is waited for again);
-  // until the first result the authored plane stands in.
+  // asynchronous query when its frame slot is waited for again (FramesInFlight() frames later on
+  // Metal/Vulkan; D3D12 waits its three back-buffer slots); until the first result the authored
+  // plane stands in.
   const float waterLevel = s.hasSimulatedLevel ? s.simulatedLevel : m_settings.waterPlaneY;
 
   // Spherical-cap volume fraction: f = h^2(3r-h)/(4r^3)

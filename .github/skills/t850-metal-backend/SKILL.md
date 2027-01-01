@@ -183,11 +183,18 @@ device; record both separately. See `documentation/platform/ios.md`.
 
 - Default **2** frames in flight; `T850_METAL_FRAMES=1|2|3` overrides at driver
   start (values outside 1..3 are ignored). Startup logs
-  `Frames in flight=N, per-slot rings const=... arg=...`.
+  `Frames in flight=N, per-slot rings const=... arg=...`. D3D12 and Vulkan follow
+  the same default and style with `T850_D3D12_FRAMES=1|2|3` and
+  `T850_VULKAN_FRAMES=1|2|3` (bad values log an error; out-of-range values clamp
+  to 1..3); their three swapchain images stay. Vulkan default 2 puts scene 7's ball
+  water level one frame earlier than `=3`/pre-change (like Metal; 6 % pixels,
+  0.09 % >8/255): use `T850_VULKAN_FRAMES=3` for byte-identical scene 7 pictures.
 - Each `FrameSlot` owns a **16 MiB constant ring** and a **4 MiB argument ring**,
-  plus its transient and retired buffers. `BeginFrame` waits only the slot it
-  reuses (`WaitSlotCompletion`); a ring write outside a frame targets the next
-  slot's ring (`EnsureRingSlotWritable`).
+  plus its transient and retired buffers. `WaitForFrameSlot()` (called by the
+  framework before input and by `BeginFrame`, once per frame) waits only the slot
+  it reuses (`WaitSlotCompletion`); a ring write outside a frame targets the next
+  slot's ring (`EnsureRingSlotWritable`). Its wait is telemetry scope
+  `gpu.frame_slot_wait`.
 - `T850_METAL_LOG_RINGS=1` logs the largest ring use (`[Metal][RingPeak]`) every
   30 frames at `info`; a `Ring overflow` means the dummy slice is bound instead
   of stale data. Measure peaks before shrinking either ring.
@@ -195,6 +202,11 @@ device; record both separately. See `documentation/platform/ios.md`.
   command buffer (including mid-frame flushes); `CompletedCommandBufferSerial()`
   only records that a command buffer was waited (including mid-frame flushes)
   and is **not** the readback delivery gate.
+- `DestroyDriver()` (`FlushGPUResources`, `ReleaseMetalComputeState`,
+  `DestroyShaders`) releases pending readback `MTLBuffer`s after the GPU is idle;
+  a clean quit logs `ImGuiSystem Shutdown complete` before `Driver destroyed`.
+  A quit during loading cancels promptly, runs `DestroyAssets()` and shuts ImGui
+  down before the driver.
 
 ### Asynchronous compute readback (strict rule)
 

@@ -449,6 +449,14 @@ The ordering is load-bearing:
 - Alpha is advected **after projection**, so the flux field is the one the fluid actually
   moves with.
 
+GUI and quick-action restarts are queued rather than run while a frame is being recorded:
+`BackyardScene::RequestFluidRebuild()` (scene 7) and `Backyard8Scene::RequestPbfRestart()`
+(scene 8, including the start-mode change) set a pending flag that the next `OnUpdate()`
+executes at its start (`RebuildFluid()` / `ReinitializePbf()`), after `FlushGPUResources()` and
+before anything of that frame is recorded; the same deferred path is driven every N frames by
+`--backyard-restart-test N` (scene 8 alternates Restart still and Restart + falling ball; scene 7
+logs `[Backyard][restart-test] ... (deferred)`).
+
 ### 6.3 Kernel by kernel
 
 **`CS_FluidAdvect3D`** — semi-Lagrangian velocity self-advection.

@@ -8,6 +8,24 @@ ZIP with the seven-scene launcher, prepared shaders and lightweight tracked
 metadata. Tagged releases publish it standalone and embed the same `web/` tree
 in each Windows ZIP so `T850Launcher.exe` can open Browser WebGPU directly.
 
+Apple platform update (2026-12-29 to 2026-12-31): T850 has a native Metal
+backend, built by CMake for arm64 macOS (DayScene and T8ditor) and iOS
+(translator-free DayScene app for device and Simulator). On macOS, `--api metal`
+is the default and `--api vulkan` runs the same SDL3/Vulkan loop through
+MoltenVK. The pipeline target tables add `macos` and `ios` rows with a named
+`gbuffer` colour layout (36 bytes/pixel on macOS, 32 bytes/pixel with packed
+emissive on iOS), per-target `.metal` shaders, 16 sampler registers per stage
+and startup limit checks. CI gains `macos` and `ios` jobs and tagged releases
+publish `T850-macOS-arm64-Release.zip`, `T850-iOS-Simulator-Release.zip` and
+`T850-iOS-Device-Release-unsigned.zip`. Backyard 8 (DayScene scene index 8,
+`Backyard8Scene`) is the PBF particle-fluid pool: its sorted-by-cell solver path
+falls back to the fixed-capacity grid path by device limits, and its Steam Deck
+quality levels live in `Backyard8Fluid.json`. Details and dated evidence:
+[macOS build and run](platform/macos.md), [iOS build and run](platform/ios.md),
+[native Metal backend plan](rendering/metal-backend-plan.md), [native Metal
+shaders](rendering/metal-shaders.md), [CI and release packaging](development/ci.md)
+and [screen-space fluid rendering in Backyard scene 8](scenes/backyard8-screen-space-fluid.md).
+
 This is the single source of truth for implementation maturity, verified gates, known limits, and remaining engineering work. Subsystem documents own behavior and commands; Git history preserves completed plans and superseded reviews.
 
 ## Engine Status
@@ -37,8 +55,11 @@ not replaceable Play, full document transactions, or a completed SceneWorld refa
 
 | Area | State |
 |---|---|
-| D3D11, D3D12, OpenGL, Vulkan, WebGPU | Implemented peer DayScene runtime backends on supported Windows targets; T8ditor intentionally remains on the first four APIs |
-| Graphics backend dispatch | Implemented: shared callers use `BaseDriver` capabilities; ImGui and GPU profiling use per-API strategies |
+| D3D11, D3D12, OpenGL, Vulkan, WebGPU | Implemented peer DayScene runtime backends on supported Windows targets; T8ditor uses D3D11/D3D12/Vulkan/OpenGL there and stays off WebGPU |
+| Native Metal (macOS default, iOS) | Implemented: `MetalDriver`, `MetalCompute`, `MetalShaderTranslator`, `ImGuiMetalBackend`, native `.metal` shaders (90 shared + 4 target files), `macos`/`ios` targets; `--api vulkan` is the MoltenVK fallback on macOS |
+| macOS and iOS builds | Implemented through CMake: arm64 macOS DayScene + T8ditor; iOS arm64 translator-free DayScene.app (device and Simulator); CI jobs `macos` and `ios` |
+| Backyard 8 (scene 8, PBF particle fluid) | Implemented: `Backyard8Scene`, `PbfFluid` sorted-by-cell solver with fixed-capacity grid fallback, screen-space/splat/spheres renderers, whitewater, Deck quality levels and Android override; regression script `backyard8_regression.py` |
+| Graphics backend dispatch | Implemented: shared callers use `BaseDriver` capabilities; ImGui and GPU profiling use per-API strategies (including Metal) |
 | JSON render graph/deferred/PBR/post processing | Implemented |
 | Texture atlas framework | Implemented: managed memory textures, stable IDs, immutable rectangular atlas metadata, validated half-texel UVs, explicit pixelation |
 | Minecraft production atlas | Implemented: classic `terrain.png`, named scene mapping, nearest sampling, blue translucent water tile |
@@ -129,7 +150,7 @@ Successful full CI run for the backend refactor and ARM64 fix: [GitHub Actions r
 
 Shared application, scene, editor, and diagnostic code does not downcast `BaseDriver` to perform backend work.
 
-- `ImGuiRendererBackend` has D3D11, D3D12, OpenGL, Vulkan, and WebGPU implementations for platform/renderer initialization, frame hooks, draw submission, preview texture IDs, descriptor ownership, Android native-window rebinding where applicable, and shutdown. WebGPU platform viewports remain disabled and T8ditor does not select that backend.
+- `ImGuiRendererBackend` has D3D11, D3D12, OpenGL, Vulkan, WebGPU and Metal implementations for platform/renderer initialization, frame hooks, draw submission, preview texture IDs, descriptor ownership, Android native-window rebinding where applicable, and shutdown. WebGPU platform viewports remain disabled and T8ditor does not select that backend; on macOS T8ditor runs on Metal (default) or the MoltenVK fallback.
 - `ProfilerGpuBackend` has per-API timestamp-query strategies. `Profiler` retains API-neutral CPU timing, scope accounting, and reporting.
 - `BaseDriver` virtual capabilities own API tags, shader dialect, UV origin, deferred-rendering support, render-target mip support, pre-present overlays, late-present sources, and native-surface suspend/resume.
 - API switches remain at composition boundaries only: driver/backend factories, configuration parsing, API selection UI, and benchmark scheduling.
@@ -185,20 +206,24 @@ The generic `VoxelScene` remains a generated finite streamed terrain reference. 
 ## Build and Release State
 
 - Windows primary toolchain: Visual Studio 2022/MSBuild/v143.
-- Android and Steam Deck: CMake through platform wrappers.
-- GitHub Actions: registration gate; Windows Win32/x64/ARM64 Debug+Release; Android arm64-v8a/x86_64; SteamRT; cloud-backed Emscripten/WebGPU; native x64/ARM64 Edge tests; tagged-release packaging.
-- `v*` tags package Windows ZIPs, signed Android APKs, Steam Deck tarball, standalone browser ZIP, launcher and checksums into a GitHub Release. Windows ZIPs embed the validated browser runtime.
+- Android, Steam Deck, macOS and iOS: CMake through platform wrappers
+  (`BuildAndroid.bat`/Gradle, Steam Deck scripts, `T850/scripts/macos/*.sh`,
+  `T850/scripts/ios/*.sh`).
+- GitHub Actions: registration gate; Windows Win32/x64/ARM64 Debug+Release; Android arm64-v8a/x86_64; SteamRT; cloud-backed Emscripten/WebGPU; native x64/ARM64 Edge tests; `macos` (Release DayScene + T8ditor, 78 self-tests, shader audits, package verify); `ios` (Simulator + device Release bundles and smoke test); tagged-release packaging.
+- `v*` tags package Windows ZIPs, signed Android APKs, Steam Deck tarball, standalone browser ZIP, macOS arm64 zip, iOS Simulator zip, unsigned iOS device zip, launcher and checksums into a GitHub Release. Windows ZIPs embed the validated browser runtime.
 
 Use:
 
 - [Windows build and run](development/windows-build-and-run.md)
 - [Android build and deployment](platform/android.md)
 - [Steam Deck build and deployment](platform/steam-deck.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
 - [Verification gates](testing/verification.md)
 
 ## Remaining Engineering Work
 
-1. Add Markdown-link and command-snippet validation to CI.
+1. Add Markdown-link and command-snippet validation to CI (the local `T850/scripts/validation/check_doc_links.py` validates relative links in `documentation/`; command snippets are not checked).
 2. Add GPU-equipped retained visual reports as CI artifacts.
 3. Create reviewed 100/1,000-entity Release benchmark scenes and measure budgets.
 4. Expand headless success-path physics/navigation/editor save-reload tests.
@@ -208,6 +233,7 @@ Use:
 8. Add voxel sunlight/emissive propagation, ambient occlusion, fluid simulation, and transparent sorting when required.
 9. Add asynchronous chunk collision cooking, hierarchical voxel path regions for large crowds, LOD, indirect drawing, and floating origin based on measured project needs.
 10. Add hot reload, cross-scene persistence, or granular editor commands only when a project requires them.
+11. Add precompiled MSL / `MTLBinaryArchive` persistence for the native Metal backend (MSL is compiled at pipeline creation today); exercise T8ditor interactive editing and hosted viewports on Metal unattended; record a physical iPhone/iPad run.
 
 ## Known Limits
 
@@ -219,6 +245,9 @@ Use:
 - T850-owned config, scene, render-graph and compute-manifest readers reject unknown keys; glTF extensions and opaque component payloads remain permissive.
 - Minecraft water currently uses a static authored atlas frame; animated fluids and simulation are not implemented.
 - Generic `VoxelScene` still uses a generated atlas; Minecraft demonstrates the production file-backed atlas path.
+- Native Metal is arm64 Apple Silicon only; x86_64 macOS is not configured. Static sampled textures upload through private storage with a batched staging blit; MSL is compiled by the Metal runtime compiler at pipeline creation (no precompiled MSL / `MTLBinaryArchive` yet). `--benchmarkMatrix` maps D3D11/D3D12 requests to the Vulkan fallback on macOS, not Metal. A normal macOS window is clamped to the visible screen; `--offscreen` creates a hidden window at the exact requested size. GPU timestamp profiling on Metal is opt-in (`T850_ENABLE_GPU_PROFILING=1`) and has not been run on iOS.
+- iOS builds `DayScene` only (no T8ditor), minimum iOS 17.0, translator-free native Metal; `--shaderFlow spirv` is rejected there. The app bundle copies every asset directory (about 1.7 GB on the current tree) and has no cloud downloader. The Simulator has run scenes 0–8 without errors on the iPhone 17 Simulator; no physical iPhone or iPad has been tested, and the device zip is ad-hoc signed and needs re-signing before install.
+- Backyard 8's Steam Deck quality levels (`quality`, `balanced`, `fast`; default `quality`; `full` = desktop base) apply only when a Steam Deck is detected unless `T850_BACKYARD8_FORCE_DECK=1` forces them. The sorted-by-cell PBF solver path requires the device's compute limits to cover all fourteen sorted kernels; devices below them (for example a GL device with 8 storage-buffer binding points) run the fixed-capacity grid path. Scene 8's reference gate is `scripts/validation/backyard8_regression.py`, not the Vulkan cross-backend captures used by scenes 0–7.
 
 ## Related Documents
 
@@ -230,3 +259,7 @@ Use:
 - [Diagnostics](debug/diagnostics.md)
 - [Mutable voxel terrain](terrain/voxel-terrain.md)
 - [Visual regression](debug/visual-regression.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
+- [CI and release packaging](development/ci.md)
+- [Backyard 8 fluid rendering](scenes/backyard8-screen-space-fluid.md)

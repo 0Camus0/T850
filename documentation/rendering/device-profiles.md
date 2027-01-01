@@ -40,6 +40,15 @@ startup, the texture-format policy (BC, float cubes, border colour) and which
 Metal flows are allowed. That is pipeline/backend selection, not quality
 tuning: the `macos`/`ios` rows carry no shadow, light-volume or water values.
 
+The target definitions live in `Framework/include/utils/RuntimeProfile.h`:
+`ProfileTargetDesc` carries `layouts`, `textureFormatPolicy` (`ProfileTextureFormatPolicy`,
+`ProfileCompressedTexturePolicy`, `ProfileFloatCubePolicy`, `ProfileBorderColorPolicy`),
+`targetShaders`, `backend`, `shaderFlows` and `requiredLimits` (`ProfileGpuLimits`);
+`ProfileRenderTargetLayoutDesc` names a colour layout. Selection/validation uses
+`FindProfileTargetIndexByName`, `GetActiveProfileTarget`, `GetDefaultRenderTargetLayouts`,
+`ResolveProfileRenderTargetLayout`, `ValidateProfileTargetForBackend`, `CheckProfileGpuLimits` and
+`ScoreSceneProfileMatchForRuntime` (whose scene-profile matching has the Windows fallback).
+
 The device profiles planned in this document are a separate, later layer:
 per-platform quality overrides (screen scale, shadow cascades, light
 volume steps, water iterations) selected by `DeviceProfiles.json` rules.

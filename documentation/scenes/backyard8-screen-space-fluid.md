@@ -81,6 +81,35 @@ layer (per-particle disc axis, 13-tap normal gather into the new `FluidNormal` t
 instead of the smoothed depth. See
 [backyard8-particle-surfels.md](backyard8-particle-surfels.md).
 
+### PBF solver paths (sorted vs grid)
+
+`PbfFluid` runs one of two forms of the same PBF solver. The sorted-by-cell path is the default
+wherever the device's compute limits allow it: after `CS_PbfIntegrate`, `CS_PbfSortClear`,
+`CS_PbfSortCount`, `CS_PbfSortSums`, `CS_PbfSortBlocks`, `CS_PbfSortCells` and `CS_PbfSortScatter`
+counting-sort the predicted positions, velocities and original ids by grid cell into
+`SortedPositions`/`SortedVelocities`/`SortedIds` with a `CellStart` prefix table; each iteration
+runs `CS_PbfSortedDensity` then `CS_PbfSortedSolve` (ping-pong positions, no unsort between
+iterations); `CS_PbfUnsort` copies positions and lambdas back to `Predicted`/`Lambda` and
+`CS_PbfSortedVelocity` performs the XSPH update straight into live `Positions`/`Velocities`.
+After `CS_PbfCull`, `CS_PbfSortedSync` refreshes the sorted positions so the per-frame
+`CS_PbfSortedAnisotropy`, `CS_PbfSortedWhitewater` and `CS_PbfSortedDiffuse` post passes read the
+sorted arrays and skip the fixed-capacity grid clear/build. The grid path (`CS_PbfClearGrid`,
+`CS_PbfBuildGrid`, `CS_PbfDensity`, `CS_PbfSolve`, `CS_PbfUpdateVelocity`, and the grid
+anisotropy/whitewater/diffuse kernels) runs when the device limits do not cover all fourteen
+sorted kernels (missing pipeline, UAV/storage-buffer/dynamic-storage-buffer limit, storage-binding
+count or 64/256 threadgroup shape), or when a sorted dispatch/scratch allocation fails before the
+unsort. The startup log says `[PBF] Sorted-by-cell path enabled (...)` or
+`[PBF] Sorted-by-cell path unavailable; using the fixed-capacity grid path`; a runtime failure of
+a sorted post pass logs once and the grid post kernels take over until pipelines are rebuilt.
+There is no runtime CLI or environment switch for the path. To compare both, run scene 8 on a
+device that takes each path, check the log line and the `--profileGpu` kernel rows (`CS_PbfSort*` /
+`CS_PbfSorted*` / `CS_PbfUnsort` versus `CS_PbfClearGrid`/`CS_PbfBuildGrid`/`CS_PbfDensity`), then
+run the same fixed-step capture (`--backyard-no-hud --backyard-start water --width 960 --height 540
+--regressionFixedDt 0.0166667 --dump-frame 90`) or `scripts/validation/backyard8_regression.py` and
+compare the water-level checks and regression tolerances (both paths use the same arithmetic with
+a different neighbour traversal order). Full kernel bindings, buffers and order:
+[sorted PBF neighbour path](../rendering/compute-shader-implementation.md#sorted-pbf-neighbour-path-scene-8).
+
 Key properties:
 
 | Concern | Implementation |

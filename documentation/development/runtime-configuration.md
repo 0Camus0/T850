@@ -1,6 +1,6 @@
 # Runtime Configuration and CLI
 
-Status: verified against `Config.h`, `ConfigRuntime.h/.cpp`, `DayScene/App.cpp`, and `Launcher.ps1` on 2026-09-14.
+Status: verified against `Config.h`, `ConfigRuntime.h/.cpp`, `DayScene/App.cpp`, and `Launcher.ps1` on 2026-09-14; Apple platform defaults, `--target`, `--shaderFlow`, scene 8 options and hidden test hooks checked against the source on 2026-12-31.
 
 2026-09-22: `--shaderFlow auto` uses DXC/DXIL for native D3D12;
 `--shaderFlow legacyHLSL` explicitly selects the previous D3DCompile/FXC/DXBC
@@ -22,7 +22,7 @@ DayScene starts from a fresh `Config` object every process. The effective order 
 4. command-line arguments override JSON;
 5. `ValidateConfig()` normalizes aliases, clamps invalid values, and disables inconsistent combinations.
 
-`config.json` is not loaded automatically. The launcher reads/writes it as launcher state but launches DayScene with explicit CLI arguments. To use the file manually:
+On desktop platforms `config.json` is not loaded automatically. The launcher reads/writes it as launcher state but launches DayScene with explicit CLI arguments. To use the file manually:
 
 ```powershell
 .\DayScene.exe --config config.json --api d3d12 --width 1920 --height 1080
@@ -34,7 +34,7 @@ Unknown JSON keys are rejected with a source-position diagnostic. Use documented
 
 | Field | Default |
 |---|---|
-| API | `d3d11` |
+| API | `d3d11` on Windows; `metal` on Apple hosts (macOS and iOS); `webgpu` on Emscripten. Android and Linux/Steam Deck force Vulkan in their framework entry points. `--compute-selftest` defaults to `d3d12` on Windows, `vulkan` on Linux/macOS, `metal` on iOS/native-only builds unless `--api` is explicit. |
 | Shader flow | `auto` (DXC for native D3D12; WGSL first with HLSL/SPIR-V fallback for WebGPU; native `.metal` first with HLSL/SPIR-V translator fallback for Metal) |
 | Window | 1280x720, windowed |
 | Scene | 0 (Sandbox) |
@@ -174,7 +174,10 @@ from the `config.json` bundled in `DayScene.app` (from `T850/cmake/ios/config.js
 overridden by CLI arguments. T8ditor's minimal CLI accepts `--shaderFlow` as well.
 See [native Metal shaders](../rendering/metal-shaders.md) for the file
 conventions and validation gates, and
-[iOS build and run](../platform/ios.md) for the iOS bundle.
+[iOS build and run](../platform/ios.md) for the iOS bundle. The runtime
+telemetry JSON `shaderFlow` field reports `metalShaderFlow` when the active
+driver's API tag is `metal`, otherwise `webgpuShaderFlow`; benchmark reports
+use the Metal flow name when the driver is Metal.
 
 ## WebGPU Device Recovery
 
@@ -203,6 +206,13 @@ resource defects, including VoxelScene's missing environment binding. Those
 defects are fixed; residual image differences are not silently treated as passes.
 See the [runtime handoff](../rendering/webgpu-runtime-summary.md) for current
 measurements, accepted exceptions, native checkpoint caveats and remaining work.
+
+## Diagnostic test hooks
+
+| Variable | Effect |
+|---|---|
+| `T850_CAMERA_INPUT_TEST` | When set, `LinuxFramework::ProcessInput()` (macOS, iOS, Linux, Steam Deck) injects a synthetic left-button drag into the SDL event queue: press at frame 10, motion (+2, +1) for frames 10–29 and release at frame 30. Run with `--unattended` so relative mouse mode is off; `--logLevel verbose` logs `[CameraMouse]`. |
+| `T850_WEBGPU_FORCE_DEVICE_LOSS_FRAME` | Native Windows WebGPU only (ignored in the Emscripten/browser build): decimal frame number at which `WebGPUContext::BeginFrame()` logs `Injected device loss for recovery validation`, fails the context and destroys the device once per process; recovery then follows the `webgpuDeviceRecoveryAttempts` budget. Zero or an invalid value disables it. |
 
 ## Native D3D12 Shader Compiler Flow
 
@@ -323,7 +333,7 @@ Preferred nested sections are also accepted:
 }
 ```
 
-Launcher-only fields such as `targetPlatform`, `configuration`, `architecture`, and `androidDeviceSerial` are ignored by DayScene but retained in launcher state.
+Launcher-only fields `targetPlatform`, `architecture`, `configuration`, `androidDeviceSerial` and `webBrowser` are accepted and ignored by DayScene but retained in launcher state.
 
 If both `model` and `sceneFile` are supplied, a non-empty scene file wins and clears the model path. CLI `--model` clears the scene file; CLI `--sceneFile` clears the model.
 
@@ -377,12 +387,18 @@ profile and never changes the pipeline target.
 
 Graphics API:
 
-| Accepted | Normalized |
-|---|---|
-| `d3d11`, `dx11` | `d3d11` |
-| `d3d12`, `dx12` | `d3d12` |
-| `vulkan`, `vk` | `vulkan` |
-| `gl`, `opengl` | `gl` |
+| Accepted | Normalized | Availability |
+|---|---|---|
+| `d3d11`, `dx11` | `d3d11` | Windows |
+| `d3d12`, `dx12` | `d3d12` | Windows |
+| `vulkan`, `vk` | `vulkan` | Windows, Linux/Steam Deck, macOS (MoltenVK fallback) |
+| `gl`, `opengl` | `gl` | Windows (desktop GL) |
+| `metal` | `metal` | Apple hosts only (macOS default, iOS); unknown elsewhere |
+| `webgpu` | `webgpu` | Windows x64/ARM64 and Emscripten |
+
+`IsKnownGraphicsApi` accepts `metal` only on Apple hosts and `webgpu` only on Windows x64/ARM64
+and Emscripten; any other `api` value is adjusted back to the platform default by `ValidateConfig`
+with a `[config] Adjusted api ...` warning on stderr.
 
 Log levels: `error|0`, `info|1`, `debug|2`, `verbose|3`, `trace|4`.
 
@@ -406,7 +422,8 @@ Always prefer the binary's own help for the current list:
 
 ```text
 --config PATH
---api d3d11|d3d12|vulkan|gl
+--api d3d11|d3d12|vulkan|gl|metal [|webgpu on Windows x64/ARM64 and Emscripten]
+--shaderFlow auto|metal|spirv|wgsl|legacyHLSL
 --width N --height N
 --fullscreen
 --scene N
@@ -419,9 +436,14 @@ Always prefer the binary's own help for the current list:
 --gui
 ```
 
-Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTemplate, and 5 VoxelScene.
+Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTemplate, 5 VoxelScene,
+6 MinecraftScene, 7 BackyardScene and 8 Backyard8Scene. See
+[Runtime hosts and scene selection](../runtime/runtime-hosts.md) for each host's inputs and scene 8
+options (`--backyard8-quality`, `--backyard-start`, `--fluid-render`, `--pbf-*`).
 
 `postProcessMode=compute` selects every `compute_if_supported` graph pass. `raster` selects the authored graphics draw or clear fallback, including Minecraft's transparent torch-particle target. `auto` is rejected. Desktop OpenGL enables compute only with an OpenGL 4.3 or newer context; older desktop GL and OpenGL ES use the retained fallbacks.
+
+Scene 0 (Sandbox) and scene 3 (RagdollEditor) accept `--ragdollSyncOnce` (checked by the scene, not by `ConfigRuntime`): once the mesh and animation reference pose are ready, the scene enters skeleton edit mode if needed and runs `SyncRagdollCapsuleSymmetry()` once; it logs `[RagdollEdit] --ragdollSyncOnce waiting...` and gives up after 1200 frames.
 
 ### Dumps, Replay, and Diagnostics
 
@@ -436,6 +458,7 @@ Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTempla
 --unattended
 --dumpMatrices N
 --culling full|lazy|disabled
+--cullingMode full|lazy|disabled   (alias of --culling)
 --cullDisabled
 --offscreen
 --offscreenDebug
@@ -445,9 +468,14 @@ Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTempla
 --compileShaders
 --shaderPermutationInput PATH
 --shaderPermutationOutput PATH
+--shaderCompileCancelFile PATH
+--loadingQuitAt N            (hidden test hook, not listed in --help; see Diagnostics)
 ```
 
 `--debugFrames` enables manual dump requests. A normal dump exits unless `--keepRunning` is present.
+`--shaderCompileCancelFile PATH` is the `--compileShaders` (Windows only) cancel file: when the file exists, precompilation stops between permutations, prints `[ShaderPrecompile] cancelled after N permutations` and exits 1; the Windows launchers use it for their Cancel button. `--shaderPermutationInput PATH` selects the manifest (see [shader management](../rendering/shader-management.md)).
+`--loadingQuitAt N` (hidden, documented in [Diagnostics](../debug/diagnostics.md#loadingprogress))
+quits at the Nth loading progress event; `N=0` only counts progress events and quits after loading.
 
 `--regressionFixedDt SECONDS` uses a fixed update delta with real-time pacing and suppresses live input/random startup variation for unattended deterministic captures. Use it for regression tooling, not ordinary gameplay.
 
@@ -455,7 +483,7 @@ Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTempla
 
 D3D11 and D3D12 take their swap-chain window from the SDL window they are given, not from `GetActiveWindow()`, which is null for a window that never received focus.
 
-On macOS (non-iOS), `--offscreen` also creates the SDL window hidden (`SDL_WINDOW_HIDDEN`) so the requested `--width`/`--height` is the exact drawable pixel size: a normal macOS window is clamped to the visible screen (for example a requested 1920x1080 window becomes 1710x985), while the hidden offscreen window keeps 1920x1080 or 3840x2160. Linux and Steam Deck keep their normal window type with `--offscreen`; iOS always uses the fullscreen native drawable. T8ditor and `scripts/validation/check_scene2_aspect.py` accept `--offscreen` and pass it through.
+On macOS (non-iOS), `--offscreen` also creates the SDL window hidden (`SDL_WINDOW_HIDDEN`) so the requested `--width`/`--height` is the exact drawable pixel size: a normal macOS window is clamped to the visible screen (for example a requested 1920x1080 window becomes 1710x985), while the hidden offscreen window keeps 1920x1080 or 3840x2160. Linux and Steam Deck keep their normal window type with `--offscreen`; iOS always uses the fullscreen native drawable. T8ditor and `scripts/validation/check_scene2_aspect.py` accept `--offscreen` and pass it through. `check_scene2_aspect.py` starts scene 2 without `--sceneFile`, dumps a frame and requires `snapshot.json` `cam.aspect_ratio == width/height`; options `--day-scene PATH`, `--api VALUE`, `--shader-flow VALUE`, `--offscreen`, `--width 1280`, `--height 720`, `--frame 2`, `--timeout 120`. On macOS it runs DayScene through `scripts/macos/run-safe.sh`.
 
 At window creation every LinuxFramework platform (macOS, iOS, Linux, Steam Deck) compares the requested size with `SDL_GetWindowSizeInPixels` and logs once `[LinuxFramework] WARNING: requested window WxH, got AxB` when they differ (no warning when they match), then uses the actual size. Fullscreen and iOS runs therefore log the warning whenever the drawable differs from the requested descriptor. The actual size is logged for every run in `[LinuxFramework] <Metal|Vulkan> runtime ready (WxH)` before assets are created.
 
@@ -505,6 +533,18 @@ in front (see `documentation/platform/macos.md`).
 --benchmarkNoPresent
 ```
 
+Aliases (accepted by the same parser branches, and they enable benchmark mode like their primary spellings):
+
+| Alias | Equivalent |
+|---|---|
+| `--benchmarkCaptureFinalFrame` | `--benchmarkFinalFrameDump` |
+| `--benchmarkDumpFinalFrame` | `--benchmarkFinalFrameDump` |
+| `--benchmarkFinalFramePath PATH` | `--benchmarkFinalFrameDir PATH` (also enables the final-frame dump) |
+| `--benchmarkDuration N` | `--benchmarkSeconds N` |
+| `--benchmarkDurationSeconds N` | `--benchmarkSeconds N` |
+| `--benchmarkFrameLimit N` | `--benchmarkFrames N` |
+| `--benchmarkFixedDelta SECONDS` | `--benchmarkFixedDt SECONDS` |
+
 Benchmark matrix mode forces DayScene, D3D11 startup, 1920x1080, and onscreen start settings before the internal matrix runs.
 `--benchmark` and `--benchmarkMatrix` are batch modes on Apple hosts: once the JSON (and matrix report) has been written, DayScene logs `[Benchmark] Complete; requesting normal quit` (or `Matrix complete; requesting normal quit`) and leaves through the normal quit path (so `OnDestroyApplication` still runs, flushing runtime telemetry and logs) with code 0 instead of staying on the final frame. On Windows, Linux, Android and Web it logs `... staying in the app` and stays on the final frame (on Windows the Benchmark Matrix results screen remains).
 `--benchmarkHoldFrame N` freezes simulation and physics at runtime frame `N` by
@@ -517,12 +557,12 @@ ordinary gameplay pause.
 presentation entirely. The completion marker is emitted only after `WaitForGPU`,
 so its throughput includes the final queue drain and excludes DWM/swapchain pacing.
 
-### Backyard Water (scene 7) and the Fluid Solver
+### Backyard Water (scenes 7 and 8) and the Fluid Solver
 
 These are parsed by DayScene, not by `ConfigRuntime`. The two in-process input tests select
 scene 7 automatically (a conflicting `--sceneFile` is an error); the other Backyard flags are
-normally used with `--scene 7` (the self-tests run their own solver, then exit). Every automated
-run also passes `--unattended`.
+normally used with `--scene 7` or `--scene 8` (the self-tests run their own solver, then exit).
+Every automated run also passes `--unattended`.
 
 ```text
 --backyard-selftest                run the thirteen water gates, then exit
@@ -545,12 +585,31 @@ run also passes `--unattended`.
                                    (selects scene 7; defaults --backyard-spawn to 2 when unset or < 2)
 --backyard-ball-probe N            log body 0 every N frames (see below)
 --backyard-mass-audit N            log the W-03 mass audit every N frames
+--backyard-restart-test N          request a GUI-phase restart every N frames: scene 8 alternates
+                                   Restart still / falling ball, scene 7 rebuilds the VOF solver;
+                                   applied at the start of the next OnUpdate after waiting for the GPU
+--backyard8-quality full|quality|balanced|fast
+                                   scene 8 Steam Deck quality level (CLI > T850_BACKYARD8_QUALITY
+                                   > deck.defaultQuality; default quality; unknown names exit 1)
+--backyard8-quality-selftest       check scene 8 level parsing/loader, then exit
+--fluid-render splat|screen-space  scene 8 particle renderer (aliases splatting/screenspace/ss)
+--fluid-config PATH                alternate scene 8 fluid JSON (default Scenes/Backyard8Fluid.json)
+--pbf-iterations N  --pbf-substeps N  --pbf-radius M  --pbf-overflow M
+--pbf-k N  --pbf-visc N  --pbf-gravity M  --pbf-maxvel M  --pbf-diagnostics N
+--pbf-wind SPEED [HEADING]         scene 8 PBF solver overrides (heading in degrees, default 0)
 --fluid-selftest                   run the solver self-test, then exit
 --fluid-selftest-frames N          frames for the solver self-test
 --fluid-iterations N               override pressure iterations for one run
 --fluid-fixed-dt SECONDS           fixed solver step for a deterministic run
 --fluid-dump-volume FRAME          dump the alpha/velocity volume at a frame
 ```
+
+`--backyard8-quality-selftest` runs without a video driver and checks parsing/precedence, the
+default level, the four shipped level names, `restDensityScale` validation and particle/depth-bias
+scaling. `--backyard-restart-test N` requests the restart from the GUI phase every N frames; the
+rebuild runs at the start of the next `OnUpdate` after `FlushGPUResources()`, never while the
+current frame is being recorded. Scene 8's Steam Deck levels and Android profile are described in
+[Backyard 8 screen-space fluid](../scenes/backyard8-screen-space-fluid.md#steam-deck-quality-levels).
 
 `--backyard-pick-test` selects scene 7 and defaults `--backyard-spawn` to 6 and
 `--backyard-spawn-seed` to 1 so a bare `--backyard-pick-test` is deterministic and passes; an
@@ -674,19 +733,28 @@ Adjusted values produce `[config] Adjusted ...` on stderr.
 T8ditor has a separate minimal parser and defaults to D3D12:
 
 ```text
---api d3d11|d3d12|vulkan|gl
+--api d3d11|d3d12|vulkan|gl[|metal on Apple hosts]
+--shaderFlow auto|metal|wgsl|spirv|legacyHLSL
 --width N --height N
 --mesh PATH
 --sceneFile PATH | --t8scene PATH
 --dump-frame N | --dumpFrame N
 --offscreen
+--unattended
 --logFile PATH
 --logLevel error|info|debug|verbose|trace|0..4
 --d3d12debug
 --postProcessMode compute|raster
 ```
 
+T8ditor defaults to D3D12 on Windows and Metal on Apple hosts. `--api metal` is accepted on Apple
+hosts only; elsewhere it is ignored and the default API is used. `--shaderFlow` maps like DayScene
+(`auto`/`spirv` set both flows, `metal` only `metalShaderFlow`, `wgsl`/`legacyHLSL` only
+`webgpuShaderFlow`); an invalid value prints `Invalid shader flow ...` and exits 2.
 `--offscreen` on macOS uses a hidden window at the exact requested size (see `--offscreen` above); Linux/Deck keep the normal window type.
+T8ditor also accepts `--terrain-editor-selftest`, `--editor-extension-selftest` and
+`--tutorial-step <step>` (which run unattended); `--dump-frame`, self-tests and tutorial steps set
+`--unattended` automatically so they stay off the Dock and out of the foreground on macOS.
 
 The developer launcher maps D3D11/D3D12 editor launches to D3D12 on x64 and ARM64, but to D3D11 on Win32 because that ImGui triplet omits the D3D12 backend. GL/Vulkan selections map to Vulkan. Direct T8ditor invocation accepts all four Windows APIs when the selected backend is available in that build. T8ditor accepts the same `--logLevel` words as DayScene and also prints `[config] Unknown logLevel '...'` on stderr for an unknown value, keeping its previous level.
 

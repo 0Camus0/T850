@@ -823,18 +823,20 @@ Set-Location .\bin\x64\Release
 Supported editor arguments:
 
 ```text
---api d3d11|d3d12|vulkan|gl
+--api d3d11|d3d12|vulkan|gl[|metal on Apple hosts]
+--shaderFlow auto|metal|wgsl|spirv|legacyHLSL
 --width N --height N
 --mesh PATH
 --sceneFile PATH | --t8scene PATH
 --dump-frame N | --dumpFrame N
 --offscreen
+--unattended
 --logLevel error|info|debug|verbose|trace|0..4
 --logFile PATH
 --d3d12debug
 ```
 
-`--offscreen` is accepted on every platform; on macOS it creates a hidden window at the exact requested size (normal macOS windows clamp to the visible screen), while Windows/Linux keep their normal window type.
+`--offscreen` is accepted on every platform; on macOS it creates a hidden window at the exact requested size (normal macOS windows clamp to the visible screen), while Windows/Linux keep their normal window type. `--api metal` is accepted on Apple hosts only (ignored elsewhere); `--shaderFlow` maps like DayScene and an invalid value prints `Invalid shader flow ...` and exits 2. `--unattended` (also implied by `--dump-frame`, the editor self-tests and `--tutorial-step`) keeps automatic editor runs off the Dock and out of the foreground on macOS.
 
 The accepted `--logLevel` words are `error`, `info`, `debug`, `verbose`, `trace` and `0..4`;
 `warn` is not a level. An unknown value prints `[config] Unknown logLevel ...` on stderr and keeps

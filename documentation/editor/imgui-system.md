@@ -1,6 +1,6 @@
 # FrameworkImGui Runtime UI Layer
 
-Status: verified against source and four-backend runtime tests on 2026-08-30.
+Status: verified against source and four-backend runtime tests on 2026-08-30; Metal backend added 2026-12-29 (macOS/iOS, see [macOS build and run](../platform/macos.md)).
 
 2026-09-14: Windows x64 also has `ImGuiWebGPUBackend`, using the pinned upstream
 `imgui_impl_wgpu` renderer and SDL3 platform backend. It supports the main runtime
@@ -30,7 +30,7 @@ It is responsible for:
 
 1. Creating and destroying the Dear ImGui context.
 2. Initializing the correct platform backend: SDL3 on desktop/Linux, Android backend on Android.
-3. Initializing the correct renderer backend: D3D11, D3D12, OpenGL, Vulkan, or WebGPU for supported runtime hosts.
+3. Initializing the correct renderer backend: D3D11, D3D12, OpenGL, Vulkan, WebGPU, or Metal for supported runtime hosts.
 4. Driving `NewFrame()`, draw-data build, draw-data render, and optional platform windows.
 5. Routing manual gamepad navigation into ImGui.
 6. Rendering loading-progress frames while long asset loads run.
@@ -41,7 +41,7 @@ flowchart LR
   App["DayScene App / T8ditor wrapper"] --> ImGuiSystem["ImGuiSystem"]
   ImGuiSystem --> Factory["CreateImGuiRendererBackend"]
   Factory --> Renderer["ImGuiRendererBackend"]
-  Renderer --> APIs["D3D11 / D3D12 / OpenGL / Vulkan / WebGPU"]
+  Renderer --> APIs["D3D11 / D3D12 / OpenGL / Vulkan / WebGPU / Metal"]
   ImGuiSystem --> DevGui["DevGuiContext"]
   DevGui --> SceneGui["SceneBase::DrawDevGui"]
   ImGuiSystem --> Loading["LoadingProgress frame callback"]
@@ -56,7 +56,7 @@ flowchart LR
 | `FrameworkImGui/include/imgui/ImGuiSystem.h` | Public UI-system wrapper: init/shutdown, frame lifecycle, draw data, loading frame renderer, capture queries, wheel/gamepad input, Android event/native-window APIs. |
 | `FrameworkImGui/include/imgui/ImGuiRendererBackend.h` | Polymorphic backend contract for initialization, frame hooks, draw submission, texture IDs, descriptor cleanup, platform windows, and native input/window integration. |
 | `FrameworkImGui/src/ImGuiRendererBackend.cpp` | The single graphics-API factory boundary. |
-| `FrameworkImGui/src/ImGuiD3D11Backend.cpp`, `ImGuiD3D12Backend.cpp`, `ImGuiOpenGLBackend.cpp`, `ImGuiVulkanBackend.cpp`, `ImGuiWebGPUBackend.cpp` | Per-API ImGui platform/renderer integration and API-specific preview texture ownership. |
+| `FrameworkImGui/src/ImGuiD3D11Backend.cpp`, `ImGuiD3D12Backend.cpp`, `ImGuiOpenGLBackend.cpp`, `ImGuiVulkanBackend.cpp`, `ImGuiWebGPUBackend.cpp`, `ImGuiMetalBackend.mm` | Per-API ImGui platform/renderer integration and API-specific preview texture ownership. `ImGuiMetalBackend` uses `imgui_impl_sdl3` + `imgui_impl_metal` with raw `MTLTexture` pointers as `ImTextureID`; it renders into the Metal driver's current command buffer/render encoder and its secondary windows use a colour-only render pass prepared in `PreparePlatformWindows()`. `CreateImGuiVulkanBackend` is excluded under `T850_METAL_NATIVE_ONLY`. |
 | `FrameworkImGui/src/ImGuiSystem.cpp` | API-neutral context coordinator, dockspace/platform windows, SDL event watcher, loading screen, and gamepad navigation. |
 | `FrameworkImGui/include/imgui/DevGuiContext.h` | Shared scene/dev GUI facade around ImGui panels, sections, descriptor widgets, hosted viewport docking IDs, embedded panels, and navigation focus. |
 | `FrameworkImGui/src/DevGuiContext.cpp` | `DevGuiContext` implementation: scoped labels, panel begin/end, slider/checkbox/combo/button helpers, frame stats overlay, navigation focus. |
@@ -70,7 +70,7 @@ flowchart LR
 `ImGuiSystem` is owned by the executable/application layer:
 
 - runtime `DayScene::App` owns `m_imgui`;
-- T8ditor owns a static `s_imguiSystem` through `EditorImGui.cpp`;
+- T8ditor owns a heap-allocated `ImGuiSystem` (`EditorImGuiSystem()` in `EditorImGui.cpp`); it is never destroyed, so `exit(0)` automation does not run its destructor after the log mutex is gone;
 - scenes do not own ImGui directly, they receive a `DevGuiContext&` in `DrawDevGui()`.
 
 The normal runtime order is:
@@ -124,6 +124,7 @@ The selected backend owns both the Dear ImGui platform adapter and renderer adap
 | Windows + Vulkan | `ImGui_ImplSDL3_InitForVulkan(m_sdlWindow)` |
 | Windows + D3D11/D3D12 | `ImGui_ImplSDL3_InitForD3D(m_sdlWindow)` |
 | Linux | `ImGui_ImplSDL3_InitForVulkan(m_sdlWindow)` |
+| macOS / iOS + Metal | `ImGui_ImplSDL3_InitForMetal(m_sdlWindow)` + `ImGui_ImplMetal_Init(mtlDevice)` |
 | Other desktop fallback | `ImGui_ImplSDL3_InitForOpenGL(m_sdlWindow, nullptr)` |
 
 Desktop builds set SDL gamepad mode to manual:
@@ -149,6 +150,7 @@ Renderer behavior:
 | OpenGL | Desktop only. Calls `ImGui_ImplOpenGL3_Init("#version 300 es")`. |
 | Vulkan | Uses `VulkanDriver` instance/device/queue family/queue, descriptor pool size 64, backbuffer count, and the backbuffer render pass. |
 | WebGPU | Uses upstream `imgui_impl_wgpu` with the driver's device, surface color format and `Depth32Float`. Platform viewports remain disabled. |
+| Metal | Uses upstream `imgui_impl_metal` + `imgui_impl_sdl3`; `NewFrame()` validates the active target layout and hands the driver's backbuffer render-pass descriptor to `ImGui_ImplMetal_NewFrame`, `RenderDrawData()` submits on the driver's current command buffer/render encoder (ended in `MetalDriver::CompleteFrame()`). Secondary windows have no depth attachment and use a colour-only render pass; the backend prepares that state in `PreparePlatformWindows()`. |
 
 D3D12 uses custom descriptor allocation callbacks from `D3D12Heap::CBV_SRV_UAV_VISIBLE`. It also owns opaque preview descriptors for depth/single-channel render targets.
 
@@ -200,7 +202,12 @@ Desktop gamepad behavior:
 
 1. `BuildDrawData()` -> `ImGui::Render()`.
 2. `RenderDrawData()` -> API backend draw-data submission.
-3. Desktop platform-window updates when viewports are enabled.
+3. Desktop platform-window updates when viewports are enabled: `ImGui::UpdatePlatformWindows()` /
+   `RenderPlatformWindowsDefault()`. Before those calls `ImGuiSystem` invokes
+   `ImGuiRendererBackend::PreparePlatformWindows()` (a default-empty virtual hook); the Metal
+   backend overrides it to switch its renderer state to the colour-only secondary-window pass
+   (debug layer clean when a secondary window has no depth attachment). The hook is called on
+   every platform; the other backends keep the default empty implementation.
 
 OpenGL preserves/restores the current SDL GL window/context around platform-window rendering. Vulkan defers platform-window resize handling during a left-mouse drag if any platform viewport has `PlatformRequestResize`; this avoids resize churn during drag operations.
 
@@ -215,6 +222,7 @@ OpenGL preserves/restores the current SDL GL window/context around platform-wind
 - OpenGL -> `ImGui_ImplOpenGL3_RenderDrawData`.
 - Vulkan -> clears pending texture slots, ensures the backbuffer render pass, gets the current command buffer, then calls `ImGui_ImplVulkan_RenderDrawData`.
 - WebGPU -> uses `ImGui_ImplWGPU_RenderDrawData` inside the active runtime render pass; platform viewports remain disabled.
+- Metal -> `ImGui_ImplMetal_RenderDrawData` on the Metal driver's current command buffer and render encoder.
 
 On Android, runtime code normally calls `BuildDrawData()` in `DrawRuntimeGui()`, then installs a `BaseDriver::SetPrePresentOverlayCallback()` callback that calls `RenderDrawData()` at the correct point. Vulkan implements that virtual hook; shared UI code does not downcast the driver.
 

@@ -57,7 +57,11 @@ out of normal builds.
 | Shared profiler | Bounded completion-driven batch ring, explicit drops/failures, dedicated JSON, deterministic transition/reset/stale-callback tests, and stable named pass regions. | Pending-callback teardown stress. |
 
 Timestamp capture arms at the deterministic benchmark hold rather than asset
-load. The log records `[GpuTimestamp] armed workloadFrame=<N>` so evidence must
+load. The log records `[GpuTimestamp] armed workloadFrame=<N>` (the DayScene profiler also logs
+`[GpuTimestamp] armed api=<api> backend=<name> [timestampSource=<source>] frames=<N>
+granularity=<whole-frame|render-graph>` and `[GpuTimestamp] finished api=<api> backend=<name>
+timestampSource=<source> framesValid=<n> framesFailed=<n> dropped=<n> samples=<n>` when the report
+is written; `timestampSource` is `query` when the backend has no source name) so evidence must
 prove that the first sample belongs to the requested held scene state.
 
 The pinned Dawn headers expose the required native APIs:
@@ -209,8 +213,20 @@ compute-selected passes, graphics fallbacks, empty nodes, and generated shadow
 nodes. Region names are graph-node names and remain in execution order.
 
 Register immutable IDs when `RenderGraph::BuildGraph()` creates nodes. Bracket
-`RenderGraph::ExecutePass()` through driver-neutral hooks. Regions are flat and
-non-overlapping in execution order. CPU-only scopes remain separate.
+`RenderGraph::ExecutePass()` through driver-neutral hooks. Pass regions are flat and
+non-overlapping in execution order; compute kernel regions can nest inside a pass region
+(`GpuTimestampProfiler::BeginKernelRegion`). CPU-only scopes remain separate.
+
+The query layout is shared by every backend (`GpuTimestampRegionRange` and
+`GpuTimestampQueryLayout` in `debug/GpuTimestampProfiler.h`; the Metal backend factory is
+`CreateMetalGpuTimestampBackend`, declared when `T850_ENABLE_GPU_PROFILING` is enabled on Apple):
+query 0 is the frame start, query 1 is the frame end, and each region takes a begin/end pair
+allocated in the order regions open (nested regions close in LIFO order). This numbering applies to
+D3D12, Vulkan and WebGPU as well as Metal; the JSON fields are unchanged and Metal adds
+`"timestampSource"` (`counter-sample-buffer` or `command-buffer`; the log lines use `query` when a
+backend reports no source). On Metal `BeginKernelRegion` names a compute dispatch `kernel:<name>`
+and is captured even in whole-frame granularity; a compute kernel region inside a render-graph pass
+is nested.
 
 WebGPU may close an active physical render pass before an end timestamp can be
 written. This is allowed only in the profiling build. Record whether one logical
@@ -334,6 +350,7 @@ Write a separate JSON artifact; do not overload CPU telemetry version 2.
   "backend": "D3D12",
   "adapterId": "...",
   "granularity": "whole-frame",
+  "timestampSource": "counter-sample-buffer",
   "timestampUnit": "nanoseconds",
   "framesRequested": 600,
   "framesValid": 598,
@@ -350,6 +367,9 @@ Write a separate JSON artifact; do not overload CPU telemetry version 2.
   ]
 }
 ```
+
+`timestampSource` is present only on backends that define `GpuTimestampBackend::TimestampSource()`
+(Metal); the other fields stay as shown.
 
 Also record:
 

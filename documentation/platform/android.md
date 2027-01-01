@@ -53,6 +53,109 @@ cmake/3.22.1/bin/cmake.exe
 
 Set or persist `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, and `VULKAN_SDK` when the setup output instructs you to do so.
 
+## Building the APK on a Mac
+
+The Gradle project in `T850/android/` also builds on macOS (Gradle wrapper 8.9, Android Gradle
+Plugin 8.7.3). Run the commands from the repository root. They install Java 17 and the user-level
+macOS tools (CMake, Ninja, pkgconf, MoltenVK, pinned vcpkg) under `$HOME/.local`, the Android SDK
+command-line tools and SDK packages under `$HOME/Library/Android/sdk`, and set the environment
+variables in the current shell.
+
+Java 17 (Temurin) and the Android SDK command-line tools:
+
+```bash
+curl -fL -o /tmp/temurin17.tar.gz "https://api.adoptium.net/v3/binary/latest/17/ga/mac/aarch64/jdk/hotspot/normal/eclipse"
+mkdir -p "$HOME/.local/opt" "$HOME/Library/Android/sdk/cmdline-tools"
+tar xzf /tmp/temurin17.tar.gz -C "$HOME/.local/opt"
+export JAVA_HOME="$(ls -d "$HOME"/.local/opt/jdk-17*/Contents/Home | head -n 1)"
+export PATH="$JAVA_HOME/bin:$PATH"
+curl -fL -o /tmp/android-cmdline-tools.zip "https://dl.google.com/android/repository/commandlinetools-mac-14742923_latest.zip"
+unzip -q /tmp/android-cmdline-tools.zip -d "$HOME/Library/Android/sdk/cmdline-tools"
+mv "$HOME/Library/Android/sdk/cmdline-tools/cmdline-tools" "$HOME/Library/Android/sdk/cmdline-tools/latest"
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
+yes | sdkmanager --licenses
+sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+```
+
+`T850/android/app/build.gradle` sets `compileSdk 35`, `ndkVersion '27.2.12479018'` and
+`minSdk 28`; the build needs build-tools 35.0.0 and 34.0.0 (Android Gradle Plugin 8.7.3 requests
+34.0.0, and Gradle installs a missing build-tools version itself when the licenses are accepted)
+and the SDK CMake package 3.22.1. `platform-tools` provides `adb`. `JAVA_HOME`, `ANDROID_HOME` and
+`VULKAN_SDK` must be set again in every new shell.
+
+vcpkg packages and the shader compiler (`glslangValidator` is not installed by the macOS setup
+script; the vcpkg glslang `tools` feature builds it):
+
+```bash
+bash T850/scripts/macos/SetupMacToolchain.sh
+export PATH="$HOME/.local/bin:$PATH"
+cd T850/Librerias/vcpkg
+ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018" ./vcpkg install \
+  'glslang[tools]:arm64-osx' vulkan-memory-allocator:arm64-osx \
+  draco:arm64-android glslang:arm64-android joltphysics:arm64-android \
+  recastnavigation:arm64-android \
+  'imgui[android-binding,docking-experimental,vulkan-binding]:arm64-android'
+mkdir -p "$HOME/.local/opt/glslang/bin" ../VulkanMemoryAllocator/include
+ln -sf "$PWD/installed/arm64-osx/tools/glslang/glslangValidator" \
+  "$HOME/.local/opt/glslang/bin/glslangValidator"
+export VULKAN_SDK="$HOME/.local/opt/glslang"
+cp installed/arm64-osx/include/vk_mem_alloc.h ../VulkanMemoryAllocator/include/
+cd ../../..
+```
+
+`SetupMacToolchain.sh` initialises and bootstraps the pinned `vcpkg` submodule and installs
+`pkg-config`, which vcpkg's `draco` port needs (`pkgconf` is linked in `~/.local/bin`). The
+`glslang[tools]:arm64-osx` package provides
+`installed/arm64-osx/tools/glslang/glslangValidator`; the symlink gives the
+`$VULKAN_SDK/bin/glslangValidator` path the Gradle shader task resolves first (on Windows
+`$VULKAN_SDK/Bin/glslangValidator.exe`; then `PATH`). A missing compiler fails the build with
+`glslangValidator is required for T850 Android offline shader compilation`. The
+`vulkan-memory-allocator:arm64-osx` header is copied to the ignored
+`T850/Librerias/VulkanMemoryAllocator/include/vk_mem_alloc.h` on the Android CMake include path
+(`SetupAndroidToolchain.bat` installs the vcpkg dependencies and VMA on Windows).
+
+From `T850/android/`, build the `development` Debug APK for `arm64-v8a` with the `backyard` asset
+profile (scenes 7 and 8 only):
+
+```bash
+cd T850/android
+sh ./gradlew --no-daemon -Pt850AndroidAbis=arm64-v8a \
+  -Pt850AndroidAssetProfile=backyard -Pt850VulkanValidation=false \
+  assembleDevelopmentDebug
+```
+
+The Gradle properties map to the same settings as `BuildAndroid.bat`: `t850AndroidAbis`
+(`arm64-v8a` by default; comma-separated for several ABIs), `t850AndroidAssetProfile`
+(`physics-demo` default; `physics-demo|backyard|doom-porsche|q3-sandbox|models-full|full`),
+`t850VulkanValidation` (`false` default), `t850VulkanValidationLayerDir` and
+`t850AllowUnsignedRelease` (`false` default). The task `assembleDevelopmentDebug` is the
+`development` flavor's Debug variant; the output is
+`app/build/outputs/apk/development/debug/app-development-debug.apk`.
+
+A Release Gradle task requires release signing properties (see [Release Signing](#release-signing))
+or the Gradle property `-Pt850AllowUnsignedRelease=true`; without either Gradle fails with
+`Release signing is not configured`:
+
+```bash
+sh ./gradlew --no-daemon -Pt850AndroidAbis=arm64-v8a \
+  -Pt850AndroidAssetProfile=backyard -Pt850VulkanValidation=false \
+  -Pt850AllowUnsignedRelease=true assembleDevelopmentRelease
+```
+
+The unsigned Release output is `app/build/outputs/apk/development/release/app-development-release-unsigned.apk`
+(or `app-development-release.apk` when signing is configured). `T850_BUILD_WORKERS` overrides the
+number of parallel shader-compile workers (default `availableProcessors - 1`; the `.bat` wrapper
+sets the same variable for Windows). The Windows `BuildAndroid.bat` wrapper remains the full local
+build tool on Windows; on a Mac run the Gradle wrapper directly.
+
+To install the Debug APK on a USB-connected phone with USB debugging enabled, from
+`T850/android/`:
+
+```bash
+adb install -r app/build/outputs/apk/development/debug/app-development-debug.apk
+```
+
 ## Full APK Build
 
 The authoritative local build wrapper is:
@@ -186,7 +289,10 @@ uncaught exception (`SIGABRT` / `std::terminate` from
 other exception from config/desc setup, scene init, window/asset
 creation, `OnUpdate` and teardown, then logs one summary `[ERROR]` line
 naming the scene, the file it tried to load (the launched `sceneFile`,
-or the scene's default descriptor when no file was set) and the cause —
+or the scene's default descriptor when no file was set; `AndroidSceneIdentity.h`'s
+`ResolveAndroidSceneIdentity()` maps scene indices 0–8 to their names and default
+descriptors for this line; `T850/scripts/validation/android_scene_identity_test.cpp` is a host
+test for that resolver) and the cause —
 for scenes 1, 3, 7 and 8 an explicit `sceneFile` is reported even though
 the scene throws on its fixed descriptor, whose path the detail usually
 names. Expect two `[ERROR]` lines for a missing file, not one total: the

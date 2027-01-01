@@ -393,10 +393,17 @@ Validation scripts:
   `#include "include/..."` includes, resolves target files, and checks
   samplers/textures/buffers per stage for graphics and compute plus GBuffer
   bytes/attachments. Without `--batch` it uses the tracked
-  `Assets/Shaders/shader_permutations.json` so a clean checkout works.
+  `Assets/Shaders/shader_permutations.json` so a clean checkout works. Options:
+  `--root DIR` (T850 source root; default derived from the script path),
+  `--runtime-profile PATH` (alternative `RuntimeProfile.cpp` to read limits,
+  layouts and target shader stems from), `--batch PATH` (reference-msl
+  `batch.tsv` instead of the tracked manifest), `--target macos|ios|all`
+  (default `all`), `--verbose` (print an `OK` line for every checked `.metal`
+  file). Run from `T850/` or pass `--root T850` from the repository root.
 - `python3 scripts/validation/check_sampler_registers.py` audits native `smpN`
   against the HLSL `register(sN)` assignment over shared and target files,
-  include-expanded.
+  include-expanded. Options: `--root DIR` (T850 source root) and `--stem NAME`
+  (check only one shader stem, for example `--stem FS_Mesh`).
 - `scripts/validation/emissive_pack_test.mm` tests the `RGBA8`/shared-exponent
   encode/decode helpers with the engine's MSL options, as described under
   [Emissive packing](#emissive-packing-rgba8--shared-exponent). Build and run

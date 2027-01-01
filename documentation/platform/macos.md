@@ -7,6 +7,30 @@ scene gates PASS) after the translator-free (`T850_METAL_NATIVE_ONLY`) and iOS
 build wiring landed (see [iOS build and run](ios.md)); on 2026-12-31 MoltenVK
 scene 8 (PBF water) and the unattended background/focus behavior were verified.
 
+## Quick start
+
+Prerequisites: arm64 macOS 14+ and full Xcode 27.3 or newer from the App Store or developer.apple.com (the Command Line Tools alone are not enough; GitHub Actions pins 27.3 exactly). From the repository root:
+
+```bash
+sudo xcodebuild -license accept
+bash T850/scripts/macos/SetupMacToolchain.sh
+export PATH="$HOME/.local/bin:$PATH"
+python3 T850/steamdeck/DownloadCloudAssets.py
+bash T850/scripts/macos/BuildMacRelease.sh --configuration Release
+```
+
+`SetupMacToolchain.sh` installs CMake, Ninja, pkgconf and MoltenVK under `~/.local` and initialises the pinned vcpkg checkout; add the `PATH` line to your shell profile. The cloud download is optional: without it the self-tests and scene 5 work, while scenes that need cloud models or textures log missing files. The build writes `T850/bin/macOS/Release/DayScene` and `T8ditor`.
+
+Start DayScene or the editor from the output directory:
+
+```bash
+cd T850/bin/macOS/Release
+./DayScene --scene 8
+./T8ditor --sceneFile Scenes/DayScene.t8scene
+```
+
+Full guide: [Roots and prerequisites](#roots-and-prerequisites), [Exact commands](#exact-commands).
+
 macOS has two graphics backends:
 
 - **Native Metal** (`--api metal`, the macOS default since 2026-12-29):
@@ -76,6 +100,10 @@ Key conventions:
   the same strict slot-waited rule and never accept on a fence-status poll;
   pending readback staging buffers are released in `DestroyDriver()`); see
   [Frame overlap and per-draw work](../rendering/metal-backend-plan.md#frame-overlap-and-per-draw-work).
+- Resize and minimise reset the tracked viewport and scissor to the new attachment size and the
+  scissor is clamped to the live attachment (shrinking the window no longer aborts with Metal API
+  validation on). A pipeline that fails to build is logged once and its draws are skipped; the
+  first GPU command-buffer error is kept and reported by `MetalDriver::GetDeviceFailure()`.
 
 Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 
@@ -260,9 +288,13 @@ are 0/1, `--logLevel warn` prints the unknown warning, and
 ## Roots and prerequisites
 
 - Host: arm64 macOS (Apple Silicon). The CMake platform branch accepts `arm64` only.
-- Xcode Command Line Tools (provides AppleClang, SDK, `/usr/bin/git` and `python3`):
-  `xcode-select --install`, then agree to the license once:
-  `sudo xcodebuild -license accept`.
+- Full Xcode 27.3 or newer from the App Store or developer.apple.com (provides
+  AppleClang, SDK, `/usr/bin/git` and `python3`; the Command Line Tools alone are
+  not enough because `t850_select_xcode` in `T850/scripts/macos/ci_env.sh` stops
+  when no Xcode is installed). Agree to the license once:
+  `sudo xcodebuild -license accept`. GitHub Actions requires exactly Xcode 27.3;
+  a developer Mac accepts 27.3 or newer (newer logs one warning and continues,
+  older stops with `Xcode 27.3 or newer is required`).
 - User-level toolchain (`~/.local/opt`, symlinks in `~/.local/bin`):
   CMake, Ninja, pkgconf and MoltenVK (dylib + `MoltenVK_icd.json`). No Homebrew
   and no sudo are needed:
@@ -273,7 +305,13 @@ are 0/1, `--logLevel warn` prints the unknown warning, and
   ```
 
   The script also initialises the pinned `Librerias/vcpkg` submodule and
-  bootstraps vcpkg. `~/.local/bin` must be on `PATH`.
+  bootstraps vcpkg. `~/.local/bin` must be on `PATH`. Environment overrides:
+  `T850_MAC_TOOLCHAIN_PREFIX` (install root, default `$HOME/.local/opt`),
+  `T850_MAC_TOOLCHAIN_BIN` (symlink directory, default `$HOME/.local/bin`) and
+  `T850_MAC_TOOLCHAIN_DOWNLOAD` (download cache; default a `mktemp -d` directory
+  removed on exit). It downloads CMake 4.5.2, Ninja 1.13.2, pkgconf 3.0.12 and
+  MoltenVK 1.4.2; a cached download file is reused when non-empty, and an
+  already-installed CMake.app/Ninja/pkgconf/MoltenVK ICD is not re-downloaded.
 - vcpkg packages (installed automatically by CMake configure through the
   `arm64-osx` triplet when `T850_AUTO_INSTALL_VCPKG_DEPS=ON`): `draco`,
   `glslang`, `joltphysics`, `recastnavigation`, `spirv-cross` (native Metal
@@ -542,9 +580,10 @@ macOS-specific environment variables and switches:
 ## CI, packaged releases and local build scripts
 
 The GitHub Actions job `macos` (`.github/workflows/build.yml`, runner
-`xcode-27`, Xcode 27.3 pinned via
+`xcode-27`, Xcode 27.3 pinned exactly via
 `/Applications/Xcode_27.3.app/Contents/Developer` to match the verified iOS
-27.3 SDK and avoid runner default drift) builds DayScene and T8ditor in Release
+27.3 SDK and avoid runner default drift; local builds accept 27.3 or newer)
+builds DayScene and T8ditor in Release
 from the pinned vcpkg checkout with `T850/scripts/macos/BuildMacRelease.sh`,
 runs the gate `T850/scripts/macos/TestMacRelease.sh` (exit 0, exactly 78 `PASS`
 and 0 `FAIL`, plus `check_shader_limits.py` and `check_sampler_registers.py`;
@@ -569,12 +608,48 @@ bash T850/scripts/macos/VerifyMacRelease.sh \
   --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
 ```
 
+### Script options and environment variables
+
+All scripts source `T850/scripts/macos/ci_env.sh` (run from the repository root as
+`bash T850/scripts/macos/<script>.sh`; each resolves the repo roots itself):
+
+| Script | Options and environment |
+|---|---|
+| `SetupMacToolchain.sh` | No options. `T850_MAC_TOOLCHAIN_PREFIX`, `T850_MAC_TOOLCHAIN_BIN`, `T850_MAC_TOOLCHAIN_DOWNLOAD` as above. |
+| `PrepareVcpkg.sh` | `--no-bootstrap` (verify/clone the pinned vcpkg revision without bootstrapping the binary). Used by both macOS and iOS (`T850/scripts/ios/PrepareVcpkg.sh` delegates here). |
+| `BuildMacRelease.sh` | `--configuration NAME` (or `--config`, default `Release`), `--build-dir DIR` (default `T850/build/macos-release`; relative paths resolve against `T850/`), `--jobs N`, `--deployment-target VER`, `--clean`. `--jobs` defaults to `T850_BUILD_JOBS` (default 3; must be a positive integer), is capped to 3 when `GITHUB_ACTIONS` is set, and is passed as `CMAKE_BUILD_PARALLEL_LEVEL`/`VCPKG_MAX_CONCURRENCY`. `--deployment-target` defaults to `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0). Builds DayScene + T8ditor with `T850_PLATFORM_MACOS=ON`, `T850_BUILD_EDITOR=ON`. |
+| `TestMacRelease.sh` | `--configuration NAME` (default `Release`), `--expected-pass 78`, `--day-scene PATH` (default `T850/bin/macOS/<Config>/DayScene`). Runs `--game-selftest --unattended` through `run-safe.sh` when the crash helper is available (builds it with `BuildCrashStack.sh` if missing, else warns and runs directly), requires exactly `--expected-pass` PASS lines and 0 FAIL, then runs `check_shader_limits.py` and `check_sampler_registers.py`. |
+| `PackageMacRelease.sh` | `--configuration NAME` (default `Release`), `--output PATH` (default `T850/artifacts/macos/T850-macOS-arm64-Release.zip`; relative paths resolve against the repository root), `--skip-moltenvk` (do not bundle `libMoltenVK.dylib`, `MoltenVK_icd.json` or `licenses/moltenvk.txt`; the package then has only the Vulkan loader and no MoltenVK fallback, so `VerifyMacRelease.sh`, which requires those three entries, will not accept it). |
+| `VerifyMacRelease.sh` | `--package PATH` (required; relative paths resolve against the repository root). Reads `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0) as the expected `minos`; executables and bundled `libvulkan.*.dylib` must equal it, other Mach-O files must be no newer. |
+| `BuildCrashStack.sh` | No options except `-h`/`--help`. Always builds `T850/build/metal-port/crashstack-macos.dylib` (minimum `T850_MACOS_DEPLOYMENT_TARGET`, default 14.0) and `crashstack-iossim.dylib` (minimum `T850_IOS_DEPLOYMENT_TARGET`, default 17.0). |
+| `T850.sh` (packaged launcher) | `--editor`, `--data-dir DIR` (default `$HOME/Library/Application Support/T850/DayScene` or `T850_MACOS_DATA_DIR`), `--no-download`/`--skip-assets`/`--offline`, `--reset-config`, `-h`/`--help`, `--` then App arguments. |
+
+Shared helpers in `ci_env.sh`: `T850_XCODE_DEVELOPER_DIR` selects an Xcode
+`Contents/Developer` directory (otherwise `/Applications/Xcode_27.3.app/Contents/Developer`,
+then `/Applications/Xcode.app/Contents/Developer`). On GitHub Actions
+(`GITHUB_ACTIONS` set) `xcodebuild -version` must report `Xcode 27.3` exactly;
+locally `Xcode 27.3` or any newer version is accepted (versions compare as
+numbers, so `27.10` is newer than `27.3`), a newer Xcode logs one warning with both
+versions and continues, and an older one exits with `Xcode 27.3 or newer is
+required`. `ci_env.sh` also sets `T850_XCODE_VERSION="27.3"` (the CI-pinned
+version; the selection code uses the literal `27.3`, so setting this variable
+does not select another Xcode). `T850_XCODE_APP_DIR` overrides the `/Applications`
+Xcode search root for the script tests (default `/Applications`). `T850_IOS_DEPLOYMENT_TARGET` (default 17.0)
+pins the iOS Simulator crash helper and is used by the iOS scripts and iOS doc.
+`~/.local/bin` is prepended to `PATH` when present.
+
 The package targets **macOS 14.0** (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`,
 overlay triplet `VCPKG_OSX_DEPLOYMENT_TARGET=14.0`, verified with `vtool`:
 DayScene/T8ditor and bundled `libvulkan.1.4.341.dylib` have `minos 14.0`;
 bundled MoltenVK 1.4.2 has `minos 12.0`; MoltenVK always comes from the pinned
 release archive and both the archive and `libMoltenVK.dylib` are verified by
-SHA-256, so local and CI packages ship the same dylib).
+SHA-256, so local and CI packages ship the same dylib). `T850_MACOS_DEPLOYMENT_TARGET`
+and `--deployment-target` change the executables' target, but the overlay triplet
+`T850/scripts/macos/vcpkg-triplets/arm64-osx.cmake` still pins
+`VCPKG_OSX_DEPLOYMENT_TARGET=14.0`, and `VerifyMacRelease.sh` requires the
+executables and bundled `libvulkan` to have `minos` equal to
+`T850_MACOS_DEPLOYMENT_TARGET`; raise the triplet too if you package for a newer
+minimum than 14.0.
 `T850-macOS-arm64-Release.zip` extracts to `T850-macOS-arm64-Release/`
 containing `DayScene`, `T8ditor`, `lib/libvulkan.1.4.341.dylib`,
 `lib/libMoltenVK.dylib`, `lib/MoltenVK_icd.json`, `T850.sh`, `T850.command`,
@@ -592,9 +667,12 @@ Heavy models/textures are not in the zip. `T850.sh` copies tracked assets and
 starts DayScene/T8ditor with that directory as cwd, so logs, dumps,
 `config.json`, shader/mesh caches and the cloud stamp never touch the package
 folder (the package was verified from a read-only extraction). Launcher
-options: `--editor`, `--data-dir DIR`, `--no-download` (offline),
-`--reset-config`; other arguments pass through (`--game-selftest`, `--scene`,
-`--sceneFile`, ...).
+options: `--editor`, `--data-dir DIR`, `--no-download` (offline; aliases
+`--skip-assets` and `--offline`), `--reset-config`; other arguments pass through
+(`--game-selftest`, `--scene`, `--sceneFile`, ...). The launcher passes
+`T850_CLOUD_DOWNLOAD_THREADS` (default 4) and `T850_CLOUD_FRESH_SECONDS`
+(default 300) to `DownloadCloudAssets.py` and sets `VK_DRIVER_FILES` to the
+bundled MoltenVK ICD.
 
 The package is ad-hoc signed and not notarized, so macOS blocks its first
 start after a download from the internet. Allow it in **System Settings →
@@ -613,7 +691,7 @@ measurements, skip semantics and release validation.
 | `vkCreateInstance failed` / no Vulkan device (fallback) | ICD not found: check `VK_DRIVER_FILES` points at `MoltenVK_icd.json` beside `libMoltenVK.dylib`. |
 | `SDL_Vulkan_CreateSurface failed` (fallback) | MoltenVK library not loadable by SDL3; verify `libMoltenVK.dylib` sits next to the ICD json. |
 | `cmake: command not found` | `~/.local/bin` missing from `PATH`; run `SetupMacToolchain.sh`. |
-| `xcrun: error: invalid active developer path` or Xcode license message | License not agreed / no Command Line Tools: `sudo xcodebuild -license accept`. |
+| `xcrun: error: invalid active developer path` or Xcode license message | License not agreed or full Xcode missing: install full Xcode (App Store or developer.apple.com) and run `sudo xcodebuild -license accept`. |
 | Scene 8 PBF solver fails / black water on `--api vulkan` | Former MoltenVK argument-buffer MSL struct/member naming collision, fixed 2026-12-31 by the shared SPIR-V type-name rename when `VK_KHR_portability_subset` is enabled; check the startup `VK_KHR_portability_subset enabled` log line. |
 | `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with `run-safe.sh <seconds>` or combine with `--profileGpu`. |
 | `[LinuxFramework] WARNING: requested window WxH, got AxB` | The actual drawable differs from the requested size (normal macOS window clamped to the visible screen, or fullscreen/iOS native drawable). On macOS use `--offscreen` for an exact-size hidden window; read `[LinuxFramework] Metal runtime ready (WxH)` for the size actually rendered. |

@@ -252,7 +252,9 @@ redrawing conservatively. Disabled shadow passes are recorded in the small part;
 that actually disables or enables a pass invalidates both parts, as do `Load()`,
 `Configure()`, `DestroyRenderTargets()` (and therefore `CreateRenderTargets()` and resize),
 `InvalidateShadowCache()`, and `ToogleShadow == 0`. `InvalidateShadowCache()` also clears
-the stored bone poses. `RenderContainer::Resize()` destroys and recreates targets, so the
+the stored bone poses. `RenderGraph::DisablePass()`/`EnablePass()` invalidate both key parts when
+the pass set changes (`IsShadowPass()` classifies `shadow_depth` passes and legacy all-mesh
+`SHADOW_MAP_PASS` graphs). `RenderContainer::Resize()` destroys and recreates targets, so the
 first frame after a resize redraws. `Configure()` expands or rebuilds shadow passes; the
 first frame after loading or reconfiguration also redraws.
 

@@ -1,6 +1,6 @@
 # Dependency Map
 
-Status: verified against source on 2026-08-30.
+Status: verified against source on 2026-08-30; Apple targets, scene 8, sorted PBF, self-test event pump and local validation scripts refreshed 2026-12-31.
 
 This document cross-links the subsystem documentation and shows the major class/data dependencies between architecture, assets, rendering, animation, physics, navigation, editor authoring, and scene runtime.
 
@@ -56,7 +56,8 @@ This document cross-links the subsystem documentation and shows the major class/
 | Heightmap placement cells, blockouts, and buildability | [Placement grid](terrain/placement-grid.md) | [Heightmap terrain](terrain/heightmap-terrain.md), [Navigation](navigation/navmesh-detour.md), [Editor tutorials](tutorials/README.md) |
 | `.t8scene` schema or runtime loading | [Scene format and runtime](scenes/scene-format-and-runtime.md) | [SceneSetup descriptors](scenes/scene-setup-descriptors.md), [Editor overview](editor/editor-overview.md), [Render graph](rendering/render-graph.md), [Jolt physics](physics/jolt-physics.md), [NavMesh and Detour](navigation/navmesh-detour.md) |
 | Runtime control descriptors, `SceneProps` mappings, or profiles | [SceneSetup descriptors](scenes/scene-setup-descriptors.md) | [Scene format and runtime](scenes/scene-format-and-runtime.md), [FrameworkImGui runtime UI](editor/imgui-system.md), [Textures, samplers, and IBL](rendering/textures-and-ibl.md) |
-| Runtime diagnostics, frame dumps, telemetry, or profiling | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
+| Runtime diagnostics, frame dumps, telemetry, profiling, `SelfTestEvents`, or loading quit | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
+| Documentation links or local documentation checks | [Verification gates](testing/verification.md) | `T850/scripts/validation/check_doc_links.py`, [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md) |
 | Backyard 8 fluid config, Android/Deck device overrides, Deck quality levels (`full`/`quality`/`balanced`/`fast`) or `restDensityScale` / water-level checks | [Screen-Space Fluid Rendering in Backyard Scene 8](scenes/backyard8-screen-space-fluid.md) | [Steam Deck Build and Deployment](platform/steam-deck.md), [t850-scene-runtime-controls](../.github/skills/t850-scene-runtime-controls/SKILL.md), [t850-deck-performance](../.github/skills/t850-deck-performance/SKILL.md), [t850-profiling](../.github/skills/t850-profiling/SKILL.md), [t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md) |
 | Backyard water simulation, VOF fluid kernels, or pressure solve | [Backyard water simulation](scenes/backyard-water-simulation.md) | [Compute shader implementation](rendering/compute-shader-implementation.md), [Shader management](rendering/shader-management.md), [Backyard water remaining work](scenes/backyard-water-remaining-work.md) |
 | Compute kernel HLSL, SPIR-V validity, or WebGPU compute pipeline fallback | [Compute shader implementation](rendering/compute-shader-implementation.md) | [t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md), [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md), [t850-error-triage](../.github/skills/t850-error-triage/SKILL.md) |

@@ -321,6 +321,15 @@ The Python engine compares common `.ppm` targets and reports:
 
 HTML report mode adds PPM heatmaps.
 
+For dumps from the `ios` target, the packed-emissive attachment is written as a raw
+`RT_Dump_GBuffer_Emissive.rgba` sidecar (no header) instead of a PPM; pass
+`--decode-ios-emissive` (accepted by `scripts/compare_dumps.py` and by the
+`t850_snapshot_mcp.py` `compare-frame`, `compare-snapshots`, `analyze-artifacts` and
+`generate-report` subcommands) to decode it with the CPU equivalent of
+`T850DecodeEmissive` before comparing it with a `macos` dump. A missing or invalid sidecar when
+decoding is requested is an error (`status` `missing_emissive_sidecar` / `invalid_emissive_sidecar`),
+even when no pixel differs. Final frame and deferred targets compare directly.
+
 Cross-API comparison can diagnose backend differences, but acceptance compares each API only to the same API.
 
 For fragment-depth changes (`SV_Depth`/`gl_FragDepth`/`frag_depth` removed or moved), also

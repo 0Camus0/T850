@@ -986,8 +986,8 @@ or with JSON config fields:
 `DayScene/App.cpp` starts recording before app/framework creation and flushes after creation instead of running the normal update loop. The version-2 output JSON keeps the established graphics convention homogeneous under `permutations`: every object key is a hexadecimal `ShaderKey`, with matching `key`, `bits`, pass, VS, FS, and defines. Compute entries live separately under `compute_permutations`, use `<file>:<entry-point>:<permutation>` identities, repeat that identity in `key`, and record `kind`, `computeShader`, `entryPoint`, `permutation`, and sorted unique `defines`. One identity has one canonical define set: the recorder rejects conflicting duplicates, and a define-distinct variant requires a different registered permutation name. Compute entries deliberately omit a backend profile: D3D `cs_5_0` and Vulkan SPIR-V are artifacts of the same source permutation and are identified in backend cache manifests/logs. Existing entries of either section are merged by identity; legacy mixed `compute:` entries are migrated when a dump is rewritten.
 
 Permutation dumps also record the pipeline target: an optional `"target"`
-field on manifest entries (set from the active target when recording),
-omitted for the default. There is **no manifest version bump** and the
+field on manifest entries (set from the active target via `ShaderPermutationDump::SetTarget()`,
+which Metal calls with the active target name), omitted for the default. There is **no manifest version bump** and the
 checked-in `Assets/Shaders/shader_permutations.json` is not regenerated; the
 hex dictionary key format is preserved so `ShaderPrecompiler` (which ignores
 the unknown `"target"` field) and the in-repo validation scripts keep reading

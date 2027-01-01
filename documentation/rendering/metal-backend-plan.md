@@ -30,7 +30,8 @@ Landed files:
   struct/member name collision, plus `StageResult::args` decoding.
 - `Framework/include/video/metal/MetalCompute.h`,
   `Framework/src/video/metal/MetalCompute.mm` — compute pipelines, buffers,
-  2D/3D storage textures, dispatch, sync/async readback.
+  2D/3D storage textures, dispatch, sync/async readback (`MetalComputePipeline`,
+  `MetalComputeBuffer`, `MetalComputeTexture3D`, `MetalArgBinding`).
 - `FrameworkImGui/src/ImGuiMetalBackend.mm` — ImGui on Metal (`imgui_impl_metal`
   + `imgui_impl_sdl3`, `MTLTexture` as `ImTextureID`, multi-viewport descriptor
   handling).
@@ -87,7 +88,8 @@ outside the telemetry frame, the driver buffers its duration and publishes it at
 the next `BeginFrame` (otherwise `gpu.gpu_wait`, which stays around `BeginFrame`,
 would read about zero). Each slot owns a constant ring (16 MiB), an argument ring
 (4 MiB), its transient buffers and its retired buffers, so the CPU never writes
-memory that a running frame reads. `T850_METAL_FRAMES=1|2|3` overrides the count
+memory that a running frame reads (ring slices are returned as `MetalRingAlloc`
+from `MetalDriver::AllocateConstantRing`/`AllocateArgRing`). `T850_METAL_FRAMES=1|2|3` overrides the count
 at driver start. Vulkan and D3D12 use the same default and style with
 `T850_VULKAN_FRAMES=1|2|3` and `T850_D3D12_FRAMES=1|2|3`; their three swapchain
 images stay and only the queued-frame count changes. On Vulkan the default 2

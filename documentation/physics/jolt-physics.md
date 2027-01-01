@@ -269,7 +269,7 @@ and element in the original order; `SweepBoxLinear()` is the unfiltered referenc
 collision equality test. Brushes without bounds widen their whole group so they are never
 skipped. `DayScene --q3-collision-selftest` loads `Scenes/Q3/q3dm6.t8q3clip`, compares 20,000
 deterministic random sweeps and 360 frames of `UpdateQuake3()` movement between the grouped and
-linear paths, and exits 0 on equality.
+linear paths, and exits 0 on equality (`RunQ3CollisionSelfTest()` in `Q3BspCollision.cpp`).
 
 ## Ragdoll descriptors
 

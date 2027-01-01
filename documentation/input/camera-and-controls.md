@@ -59,6 +59,7 @@ flowchart LR
 | `Framework/src/core/windows/Win32Framework.cpp` | SDL3 keyboard/mouse/text/wheel/gamepad/touch events, Windows handheld detection, relative mouse mode. |
 | `Framework/src/core/LinuxFramework.cpp` | SDL3 keyboard/mouse/text/wheel/gamepad events, Steam Deck detection, Vulkan-only Linux loop. |
 | `Framework/src/core/android/AndroidFramework.cpp` | NativeActivity motion/key input, app-first Android event routing, touch-to-mouse fallback, pinch-to-scroll, back-key behavior. |
+| `Framework/include/utils/Camera.h` / `Framework/src/utils/Camera.cpp` | `Camera` projection/viewport helpers: `ProjectionFov()`, `SetViewportSize()`, `SetPortraitHorizontalFov()` and `PortraitHorizontalFov`. |
 | `Framework/include/utils/CameraProfiles.h` | `CameraProfileType`, `CameraInputState`, profile classes, and `CameraController`. |
 | `Framework/src/utils/CameraProfiles.cpp` | Runtime profile behavior, gamepad-to-camera mapping, collision fly, FPS controller updates. |
 | `Framework/include/physics/CharacterController.h` / `Framework/src/physics/CharacterController.cpp` | Kinematic FPS and Quake 3-style movement implementation used by camera profiles. |
@@ -215,6 +216,27 @@ Android runtime behavior:
 | `DrawHandheldGuiFooter(gamepad)` | Draws footer hints while runtime GUI is visible. |
 
 Both submit helpers set `ImGuiConfigFlags_NavEnableGamepad`. They set or clear `ImGuiBackendFlags_HasGamepad` based on whether the gamepad is connected and enabled. They only submit active input when `guiVisible` is true.
+
+## Camera projection and viewport
+
+`Camera::ProjectionFov()` returns the authored vertical `Fov`. The portrait horizontal-FOV rule
+is opt-in (`PortraitHorizontalFov`, default false; `SetPortraitHorizontalFov(bool)` toggles it and
+rebuilds the projection/VP when it changes): when enabled and `AspectRatio` is in (0, 1), the
+authored `Fov` is treated as horizontal and `ProjectionFov()` returns
+`2 * atan(tan(Fov / 2) / AspectRatio)`; `Fov` itself is never rewritten. Projection matrices,
+shader camera constants, shadow fitting, frustum culling and editor picking
+(`EditorCamera::FrameBounds`/ray, `T8ditor::EditorApp`, `DevLayer`, `RenderQuad`, `RenderMesh`)
+all call `ProjectionFov()`.
+
+`SetViewportSize(width, height)` rejects non-positive sizes, updates `AspectRatio`, derives an
+orthographic camera's height from its width when that is width-driven, rebuilds `Projection`/`VP`
+only when the aspect changed, and returns whether anything changed. `Reset()` clears
+`PortraitHorizontalFov`. `ApplyViewportToSceneCameras(SceneProps&, width, height)`
+(`SceneProp.cpp`) enables the portrait rule and calls `SetViewportSize` for every scene camera
+and the culling camera (deduplicated). Only the iOS path turns the rule on: `App::UpdateViewportCameras()`
+(called from `OnUpdate()` and the offscreen benchmark fast path, `OS_IOS`) applies it to the
+drawable size at startup and on rotation/resize; desktop and editor cameras keep vertical FOV at
+every aspect ratio.
 
 ## Camera input state
 

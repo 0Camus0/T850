@@ -245,7 +245,11 @@ authenticated R2 API and hashes that — the only route for a cloud-only file su
 `scripts/validation/check_cloud_manifests.py` is the guard: it fails when a *consumed* entry
 (`runtime_assets.json`, or any union texture) lacks `size` or a 64-hex `sha256`, when the two buckets
 publish different union copies, or when an entry's `url` points at the other bucket. The union's model
-entries are inventory only — nothing reads them — so a missing hash there is a note.
+entries are inventory only — nothing reads them — so a missing hash there is a note. Run it from the
+repository root; with `--offline` it reads saved copies from `--models <runtime_assets.json>` and
+`--textures <union manifest.json>` (a file not given is fetched over HTTPS with a 45 s timeout);
+without `--offline` both manifests are fetched and the two buckets' union copies are compared. The
+`--models`/`--textures` paths are only used with `--offline`.
 
 **One identity per asset.** An asset is *ready* when the file exists, matches the manifest's `size`,
 and matches the manifest's `sha256` when the manifest publishes one. Entries published before

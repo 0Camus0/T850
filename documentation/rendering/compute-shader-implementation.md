@@ -701,6 +701,11 @@ GLSLANG=/path/glslangValidator SPIRV_VAL=/path/spirv-val \
   python3 T850/scripts/validation/check_compute_spirv.py --shaders T850/Assets/Shaders
 ```
 
+Options: `--shaders DIR` (default `T850/Assets/Shaders`), `--manifest PATH` (default
+`<shaders>/compute_kernels.json`), `--glslang PATH` / `--spirv-val PATH` (defaults `$GLSLANG` /
+`$SPIRV_VAL` or `PATH`), `--verbose` (print one `ok` line per validated variant) and
+`--conditional-only` (run only the conditional-index source rule; no tools or manifest needed).
+
 The script translates each shader with `glslangValidator -D -V -S comp -e <entry>
 --auto-map-bindings --auto-map-locations -Od --target-env vulkan1.0` and the engine's
 `T850_SPIRV=1` / `T850_VULKAN=1` plus manifest defines, then runs
@@ -717,6 +722,15 @@ The compute SPIR-V check passes all 76 shader files / 78 manifest variants with 
 makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`. The original
 `CS_PbfSortCells.hlsl` conditional loads are caught by the source rule (both line 63
 `Counts[i]` and line 67 `a[... - 1u]`); the fixed file passes.
+
+`check_gl_twins.py` and both generators (`generate_gl_compute_twins.ps1` and
+`generate_gl_compute_twins.py`) hash the HLSL without CR, so a Windows checkout with
+`core.autocrlf=true` (CRLF on disk) matches the committed `hlsl-sha256` banners. Run from
+`T850/` (or pass `--shaders T850/Assets/Shaders` from the repository root):
+
+```bash
+python3 T850/scripts/validation/check_gl_twins.py --shaders T850/Assets/Shaders
+```
 
 ### Sorted PBF neighbour path (scene 8)
 
@@ -771,6 +785,78 @@ single-group dispatch over at most 2048 block sums), and a parallel rewrite
 must still cover every block and preserve the exclusive prefix — the earlier
 256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
 `CellStart` above 65,536 bins — so do not replace it with a first-256 scan.
+
+**Dispatch order and buffers (`PbfFluid::Step` → `StepSorted`, `ComputeAnisotropy`,
+`ComputeWhitewater`).** After `CS_PbfIntegrate` writes `Predicted`, a sorted substep runs:
+
+1. `CS_PbfSortClear` — zero `SortCounts[0..cells+1]` (bins = grid cells + 2 sentinel bins).
+2. `CS_PbfSortCount` — each particle gets `(cell, in-cell slot)` in `SortSlots` via atomic
+   increments of `SortCounts[cell]`; retired particles go to the sentinel bins.
+3. `CS_PbfSortSums` — per-256-bin block sums of `SortCounts` into `SortBlockSums` (256-thread
+   groups, one group per block).
+4. `CS_PbfSortBlocks` — exclusive prefix scan of the block sums (single 256-thread group; lane 0
+   scans all block sums serially).
+5. `CS_PbfSortCells` — exclusive prefix scan inside each 256-bin block, offset by the scanned
+   block sums, writing `CellStart[i]` = first sorted slot of bin `i`.
+6. `CS_PbfSortScatter` — write `Predicted`, `Velocities` and original ids into `SortedPositions[0]`,
+   `SortedVelocities` and `SortedIds` at `CellStart[cell] + slot`.
+7. For each solver iteration (ping-pong `SortedPositions[iter & 1]` → `[iter+1 & 1]`):
+   `CS_PbfSortedDensity` (reads `CellStart`, positions, `SortedIds`, solid boxes; writes
+   `SortedLambda`) then `CS_PbfSortedSolve` (reads the same plus `SortedLambda`; writes the partner
+   positions). No unsort happens between iterations.
+8. `CS_PbfUnsort` — copies the final sorted positions and lambdas back to `Predicted` and `Lambda`
+   by original particle id.
+9. `CS_PbfSortedVelocity` — XSPH velocity update on the final sorted positions; writes the live
+   `Positions` and `Velocities` by original id (no separate copy-back dispatch). The final sorted
+   index is kept for the post passes.
+10. After `CS_PbfCull`, `CS_PbfSortedSync` mirrors `Positions[SortedIds[k]]` into
+    `SortedPositions[k]` so retired particles carry their parked position and `w = 0` for the post
+    passes.
+11. Per frame, `CS_PbfSortedAnisotropy` / `CS_PbfSortedWhitewater` / `CS_PbfSortedDiffuse` scan
+    `CellStart` + sorted positions + `SortedIds` and read final `Velocities` by original id; they
+    write renderer buffers (and whitewater's secondary ring/wetness) by original id and bind no
+    `GridBuffer`, so no grid clear/build runs on this path.
+
+Scratch buffers (`PbfFluid::EnsureSortedBuffers`, sized for the particle count on the first sorted
+substep and rebuilt after a seed/append): `SortCounts` (`uint[bins]`), `SortStart`/`CellStart`
+(`uint[bins]`), `SortBlockSums` (`uint[max(blocks, 256)]`), `SortSlots` (`uint2[particles]`),
+ping-pong `SortedPositions A/B` (`float4[particles]`), `SortedVelocities` (`float4`),
+`SortedIds` (`uint`), `SortedLambda` (`float4`). The ten solver kernels and `CS_PbfSortedSync`
+share the 36-DWORD `PbfConstants`; sorted anisotropy uses `PbfAnisotropyConstants` and sorted
+whitewater/diffuse use `PbfWhitewaterConstants`. A sorted substep dispatches the ten solver kernels
+and the post-cull sync in the order above; `SortSums`, `SortCells` and the particle kernels have
+the 256-thread / 64-thread group shapes checked at pipeline creation.
+
+**When the grid path runs instead.** `PbfFluid::CreatePipelines` enables the sorted set only when
+all fourteen sorted pipelines exist and the driver's `MaxComputeUAVs()`,
+`MaxComputeStorageBuffersPerStage()`, `MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
+`SupportsComputeStorageBindings()`, `MaxComputeStorageBufferBindings()` (highest SSBO binding
+index, 8 in sorted whitewater) and `SupportsComputeThreadGroup(64,1,1)` /
+`SupportsComputeThreadGroup(256,1,1)` cover every sorted kernel, checked against the manifest
+before any sorted pipeline is created and re-checked on the reflected pipeline layout/threadgroup
+after creation. Otherwise, or when a sorted dispatch or scratch allocation fails before the unsort,
+the grid path runs that substep from the untouched `Predicted` buffer (`CS_PbfClearGrid`,
+`CS_PbfBuildGrid`, `CS_PbfDensity`, `CS_PbfSolve`, `CS_PbfUpdateVelocity`, and the grid
+`CS_PbfAnisotropy` / `CS_PbfWhitewater` / `CS_PbfDiffuse`); a post-pass failure switches the post
+passes to the grid kernels until pipelines are rebuilt. There is no runtime CLI or environment
+switch for the path; the startup log and the device limits select it.
+
+**Comparing the two paths.** Run scene 8 on a device whose compute limits take the sorted path and
+confirm the log line `[PBF] Sorted-by-cell path enabled (UAV limit ..., storage-buffer limit ...,
+dynamic-storage-buffer limit ...)`; on a device that fails the gate (for example an OpenGL device
+with 8 `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS` points or a WebGPU device with fewer than five
+dynamic storage buffers) confirm `[PBF] Sorted-by-cell path unavailable; using the fixed-capacity
+grid path` (a disabled kernel logs its own `[PBF] Sorted path disabled: ...` reason). Run the same
+fixed-step capture on both (`--scene 8 --backyard-no-hud --backyard-start water --width 960
+--height 540 --regressionFixedDt 0.0166667 --dump-frame 90 --logLevel info`, or
+`scripts/validation/backyard8_regression.py --api <api>` for the nine captures plus water-level
+checks), and with `T850_ENABLE_GPU_PROFILING=1` add `--profileGpu` to see which dispatch rows ran:
+the sorted path reports the `CS_PbfSort*` / `CS_PbfSorted*` / `CS_PbfUnsort` rows and no
+`CS_PbfClearGrid`/`CS_PbfBuildGrid` per-frame rebuild, the grid path reports
+`CS_PbfClearGrid`, `CS_PbfBuildGrid`, `CS_PbfDensity`, `CS_PbfSolve`, `CS_PbfUpdateVelocity` and
+the grid post kernels. Both paths run the same arithmetic with a different neighbour traversal
+order, so compare the water-level check and the regression tolerances rather than expecting
+byte-identical dumps.
 The sorted path is enabled (and is the default) in
 `PbfFluid::CreatePipelines` only when all fourteen pipelines exist and the
 driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /

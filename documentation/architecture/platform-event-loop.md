@@ -2,7 +2,7 @@
 
 Status: verified against source and PR CI on 2026-08-30.
 
-This document describes how T850 runs on Windows, Linux/Steam Deck, and Android: event loops, window/surface ownership, graphics API creation, resize handling, and frame lifecycle.
+This document describes how T850 runs on Windows, Linux/Steam Deck, macOS, iOS, and Android: event loops, window/surface ownership, graphics API creation, resize handling, and frame lifecycle.
 
 For the high-level application/scene architecture, see [main-architecture.md](main-architecture.md). For input and camera routing details, see [Input, camera, and controls](../input/camera-and-controls.md). For runtime/editor ImGui backend details, see [FrameworkImGui runtime UI](../editor/imgui-system.md). For cross-subsystem ownership, see [dependency-map.md](../dependency-map.md).
 
@@ -24,6 +24,8 @@ The Framework hides platform differences behind `RootFramework`. Each platform i
 |---|---|---|---|
 | Windows | `T850/Framework/src/core/windows/Win32Framework.cpp` | `t850::Win32Framework` | `SDL_Window*`, optional `SDL_GLContext`, HWND for icon/mouse confinement |
 | Linux / Steam Deck | `T850/Framework/src/core/LinuxFramework.cpp` | `t850::LinuxFramework` | `SDL_Window*` with `SDL_WINDOW_VULKAN` |
+| macOS | `T850/Framework/src/core/LinuxFramework.cpp` (ObjC++) | `t850::LinuxFramework` | `SDL_Window*` with `SDL_WINDOW_METAL` (native Metal) or `SDL_WINDOW_VULKAN` (MoltenVK fallback) |
+| iOS | `T850/Framework/src/core/LinuxFramework.cpp` (ObjC++) | `t850::LinuxFramework` | `SDL_Window*` with `SDL_WINDOW_METAL \| SDL_WINDOW_FULLSCREEN \| SDL_WINDOW_HIGH_PIXEL_DENSITY \| SDL_WINDOW_RESIZABLE` |
 | Android | `T850/Framework/src/core/android/AndroidFramework.cpp` | `t850::AndroidFramework` | `ANativeWindow*` from native activity glue |
 
 ## Window and API ownership
@@ -167,21 +169,31 @@ flowchart LR
   Budget -->|no| Stop["Clean shutdown + exhausted telemetry"]
 ```
 
-## Linux / Steam Deck lifecycle
+## Linux / Steam Deck, macOS and iOS lifecycle
 
-`LinuxFramework` is Vulkan-only.
+`LinuxFramework` is the shared SDL3 loop. It is Vulkan-only on Linux/Steam Deck, chooses
+native Metal or the MoltenVK Vulkan fallback on macOS (`--api metal` is the default,
+`--api vulkan` selects MoltenVK; a `T850_METAL_NATIVE_ONLY` build forces Metal), and forces
+Metal and fullscreen on iOS (the iOS build is translator-free). On Apple hosts it is compiled
+as Objective-C++ and each frame runs inside an `@autoreleasepool`; iOS takes its asset base path
+from the bundle and its writable cache path from Application Support, and pauses rendering while
+backgrounded. See [macOS build and run](../platform/macos.md) and
+[iOS build and run](../platform/ios.md).
 
 Important behavior:
 
-- forces `ApplicationDesc.api = GraphicsApi::VULKAN`;
+- forces `ApplicationDesc.api = GraphicsApi::VULKAN` on Linux/Steam Deck (Metal on macOS
+  default / Metal forced on iOS as above);
 - initializes SDL video/gamepad;
 - detects Steam Deck-like hardware through DMI strings;
-- creates an SDL Vulkan window;
-- creates `VulkanDriver`;
+- creates an SDL Vulkan or Metal window;
+- creates `VulkanDriver` or `MetalDriver`;
 - refreshes `EngineContext`;
 - calls `AppBase::CreateAssets()`;
 - returns to `main()`, which runs `UpdateApplication()` (or a self-test such as
-  `--backyard-selftest`) and then `OnDestroyApplication()`, as on Windows.
+  `--backyard-selftest`) and then `OnDestroyApplication()`, as on Windows;
+- logs why it closes (`[LinuxFramework] Escape pressed; closing` or
+  `[LinuxFramework] SDL_EVENT_QUIT received; closing`).
 
 Until 2026-11-02 `OnCreateApplication` ran the whole loop and tore the app down before returning,
 so every `main()` self-test flag on Linux silently ran the interactive scene instead.
@@ -210,14 +222,17 @@ shuts ImGui down while the driver is alive, before `DestroyDriver()`, even when
 
 Self-tests that bypass `UpdateApplication()` (`--compute-selftest`, `--fluid-selftest`,
 `--backyard-selftest`) create their window hidden (`SDL_WINDOW_HIDDEN`, set from
-`ApplicationDesc::hiddenWindow`) and use `Framework/src/utils/SelfTestEvents.cpp` to drain SDL
-window-close events and SIGTERM/SIGINT every few steps, log progress about every 5 s at info and
-stop cleanly with a `<tag> interrupted (...)` line, exit 130 when no gate failed (1 after a
-failure) and no `PASS` line. `--webgpu-recovery-selftest` stays in the framework loop; on Win32
-its quit events/signals log `[WebGPURecoverySelfTest] interrupted (...)` and exit 130 (stress
-budget exhaustion stays 0). The same hidden flag is applied by
-`Win32Framework::ChangeAPI()` and `WebFramework` (not Android's native window); `ApplicationDesc`
-defaults it to false so normal runs keep a visible window.
+`ApplicationDesc::hiddenWindow`) and use `t850::SelfTestEvents`
+(`Framework/include/utils/SelfTestEvents.h`, `Framework/src/utils/SelfTestEvents.cpp`; see
+[Diagnostics](../debug/diagnostics.md#selftestevents)) to drain SDL window-close events and
+SIGTERM/SIGINT every few steps, log progress about every 5 s at info and stop cleanly with a
+`<tag> interrupted (...)` line, exit 130 when no gate failed (1 after a failure) and no `PASS`
+line. `--webgpu-recovery-selftest` stays in the framework loop; `RootFramework::WasInterrupted()`
+and `InterruptReason()` (overridden by `Win32Framework`) expose the quit reason, and on Win32 its
+quit events/signals log `[WebGPURecoverySelfTest] interrupted (...)` and exit 130 (stress budget
+exhaustion stays 0). The same hidden flag is applied by `Win32Framework::ChangeAPI()` and
+`WebFramework` (not Android's native window); `ApplicationDesc` defaults it to false so normal
+runs keep a visible window.
 
 Resize handling:
 

@@ -15,6 +15,32 @@ on 31 December 2026 (Metal, self-tests included), and scene 0 was also tested
 in landscape and rotated while running. No physical iPhone or iPad has been
 tested (see Verification and Known limitations).
 
+## Quick start
+
+Prerequisites: arm64 macOS 14+ with a full Xcode 27.3 or newer install from the App Store or developer.apple.com (iOS SDK and Simulator runtime; Command Line Tools alone are not enough; GitHub Actions pins 27.3 exactly), plus the user-level tools from the [macOS quick start](macos.md#quick-start). From the repository root, check the SDKs and build both apps:
+
+```bash
+xcrun --sdk iphoneos --show-sdk-path
+xcrun --sdk iphonesimulator --show-sdk-path
+bash T850/scripts/ios/BuildIOS.sh --configuration Release
+```
+
+Outputs: `T850/bin/iOS/Release/DayScene.app` (device) and `T850/bin/iOS-Simulator/Release/DayScene.app` (Simulator). Open the Simulator and boot an iPhone if none is running (`open -a DeviceHub`; in Xcode 27 the Simulator window belongs to DeviceHub), then install and start scene 8 on the booted device:
+
+```bash
+open -a DeviceHub
+xcrun simctl install booted T850/bin/iOS-Simulator/Release/DayScene.app
+xcrun simctl launch booted com.t850.dayscene --scene 8
+```
+
+The smoke test runs the self-tests and a scene 4 dump and removes the app again afterwards, so reinstall before starting a scene by hand:
+
+```bash
+bash T850/scripts/ios/SmokeTestIOS.sh --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+```
+
+Full guide: [Roots and prerequisites](#roots-and-prerequisites), [Exact commands](#exact-commands), [Signing and installing](#signing-and-installing).
+
 DayScene on iOS is **100% native Metal**: the app bundle contains the
 hand-written `Assets/Shaders/*.metal` files (with the target-specific
 `Assets/Shaders/targets/` files) and a Metal-only engine build
@@ -34,7 +60,7 @@ Related documents: [native Metal shaders](../rendering/metal-shaders.md),
 |---|---|
 | CMake platform | `T850/CMakeLists.txt`: `APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS"` branch. Requires `-DCMAKE_OSX_ARCHITECTURES=arm64`; sets `T850_VS_PLATFORM=iOS` (device, `bin/iOS/<Config>`) or `iOS-Simulator` (`bin/iOS-Simulator/<Config>`), `T850_VCPKG_TRIPLET=arm64-ios` or `arm64-ios-simulator`, `T850_PLATFORM_IOS=ON`, `T850_PLATFORM_MACOS=ON` (reuses the SDL/Metal source list and `LinuxFramework`), `T850_METAL_NATIVE_ONLY=ON` (forced), `T850_BUILD_EDITOR=OFF` (default) |
 | Native-only option | `-DT850_METAL_NATIVE_ONLY=ON` (automatic on iOS, optional on macOS) defines `T850_METAL_NATIVE_ONLY=1` for Framework/FrameworkImGui/DayScene, drops `src/video/vulkan/*`, `ImGuiVulkanBackend.cpp`, glslang and SPIRV-Cross from the build, compiles out the translator in `MetalShaderTranslator.mm`/`MetalDriver.mm`/`MetalCompute.mm` and the Vulkan GPU-profiler backends |
-| App bundle | `t850_apply_app`: `MACOSX_BUNDLE`, `MACOSX_BUNDLE_INFO_PLIST` = configured `T850/cmake/ios/Info.plist.in` (`CFBundleIdentifier=com.t850.dayscene`, `CFBundleName=T850 DayScene`, `MinimumOSVersion=@CMAKE_OSX_DEPLOYMENT_TARGET@` or 17.0, `UIDeviceFamily=[1,2]`, `UIRequiredDeviceCapabilities=[arm64, metal]`, `UILaunchScreen={}`, `UIRequiresFullScreen=true`, all four orientations, `UIApplicationSceneManifest` → `SDLUIKitSceneDelegate`) |
+| App bundle | `t850_apply_app`: `MACOSX_BUNDLE`, `MACOSX_BUNDLE_INFO_PLIST` = configured `T850/cmake/ios/Info.plist.in` (`CFBundleIdentifier=com.t850.dayscene`, `CFBundleName=T850 DayScene`, `MinimumOSVersion=@T850_IOS_MIN_VERSION@` — a CMake variable set from `CMAKE_OSX_DEPLOYMENT_TARGET`, default `17.0` — `UIDeviceFamily=[1,2]`, `UIRequiredDeviceCapabilities=[arm64, metal]`, `UILaunchScreen={}`, `UIRequiresFullScreen=true`, all four orientations, `UIApplicationSceneManifest` → `SDLUIKitSceneDelegate`) |
 | Asset staging | `t850_stage_runtime` iOS branch: `copy_directory_if_different` of `Assets/{Shaders,Models,Fonts,Textures,Scenes,Layouts}` into `DayScene.app/<Asset>` (real files, not the macOS/Linux symlinks), the bundle's own default `config.json` copied from `T850/cmake/ios/config.json` (not the desktop `T850/config.json`) to the bundle root, then ad-hoc `codesign --force --sign - DayScene.app` (post-build) |
 | Entry point | `Framework/Config.h` adds `OS_IOS` (`TARGET_OS_IPHONE` via `<TargetConditionals.h>`, on top of `OS_MAC`); `DayScene/App.cpp` includes `<SDL3/SDL_main.h>` under `OS_IOS`, so `main()` becomes `SDL_main` and SDL3's `SDL_RunApp`/`SDLUIKitSceneDelegate` runs it from `UIApplicationMain` when the window scene connects |
 | Window/driver | `Framework/src/core/LinuxFramework.cpp` (compiled as ObjC++ on Apple platforms): iOS forces `GraphicsApi::METAL` and fullscreen, creates the SDL window with `SDL_WINDOW_METAL \| SDL_WINDOW_FULLSCREEN \| SDL_WINDOW_HIGH_PIXEL_DENSITY \| SDL_WINDOW_RESIZABLE`, and constructs `MetalDriver` directly (no `VulkanDriver` code compiled). `UpdateApplication` wraps every frame in `@autoreleasepool` (SDL's classic main runs the loop inside UIKit's outer run-loop pool, which only drains when `main()` returns, so autoreleased Metal/UIKit objects would otherwise accumulate forever; the same pool now covers macOS). iOS background lifecycle: `SDL_EVENT_WILL_ENTER_BACKGROUND` flushes GPU resources and pauses rendering (`SDL_Delay(16)` while still pumping events) until `SDL_EVENT_WILL_ENTER_FOREGROUND` |
@@ -85,16 +111,25 @@ SPIR-V type-name rename; frame 90 logs 0 `[ERROR]`). `--shaderFlow spirv` exits
 
 ## Roots and prerequisites
 
-- Host: arm64 macOS with a full Xcode install that contains the iOS SDKs
-  (`/Applications/Xcode.app`; verify with
+- Host: arm64 macOS with a full Xcode 27.3 or newer install from the App Store
+  or developer.apple.com (`/Applications/Xcode.app` or
+  `/Applications/Xcode_27.3.app`, or set `T850_XCODE_DEVELOPER_DIR`) that
+  contains the iOS SDKs; verify with
   `xcrun --sdk iphoneos --show-sdk-path` and
-  `xcrun --sdk iphonesimulator --show-sdk-path`). Command Line Tools alone do
-  not include the iOS SDKs.
+  `xcrun --sdk iphonesimulator --show-sdk-path`. Command Line Tools alone do
+  not include the iOS SDKs. GitHub Actions pins Xcode 27.3 exactly; local
+  builds accept 27.3 or newer (a newer Xcode warns once and continues).
 - `~/.local/bin` on `PATH` (CMake, Ninja, pkgconf) as for
   [macOS](macos.md); vcpkg submodule initialised/bootstrapped.
 - Deployment target: **iOS 17.0** (the native Metal translator-free path uses
   MSL 3.0 / Metal 3 argument buffers, available since iOS 16; the vcpkg iOS
   triplets are pinned to 17.0 and `Info.plist` `MinimumOSVersion` must match).
+  `T850/scripts/ios/BuildIOS.sh` reads `T850_IOS_DEPLOYMENT_TARGET` (default
+  `17.0`; `ci_env.sh` defaults it too) and passes it as
+  `CMAKE_OSX_DEPLOYMENT_TARGET`; CMake derives `T850_IOS_MIN_VERSION` from that
+  value (default `17.0` when unset) for `Info.plist.in` and for the generated
+  `arm64-ios`/`arm64-ios-simulator` vcpkg triplets. `T850_IOS_MIN_VERSION` is a
+  CMake variable, not an environment variable.
 - vcpkg packages for iOS are installed automatically during CMake configure
   (`T850_AUTO_INSTALL_VCPKG_DEPS=ON`, the default) using a generated imgui
   overlay port and `arm64-ios`/`arm64-ios-simulator` overlay triplets under the
@@ -165,34 +200,95 @@ stage than macOS; incremental builds only copy changed files
 ### Signing and installing
 
 The post-build step ad-hoc signs the bundle (`codesign --force --sign -`), which
-is enough for the simulator; pass `-DT850_IOS_ADHOC_SIGN=OFF` to skip it when you
-sign externally or want faster relinks. For a device, re-sign with a development
-identity and install with Xcode 15+ `devicectl` (or copy the bundle through
-Xcode):
+is enough for the Simulator; pass `-DT850_IOS_ADHOC_SIGN=OFF` to skip it when you
+sign externally or want faster relinks. **No physical iPhone or iPad has been
+tested yet**; the device steps below follow Apple's documentation.
+
+The bundle identifier is `com.t850.dayscene`: CMake sets
+`MACOSX_BUNDLE_GUI_IDENTIFIER "com.t850.dayscene"` in `T850/CMakeLists.txt`, and
+`T850/cmake/ios/Info.plist.in` uses it for `CFBundleIdentifier`. If another
+developer team owns that identifier, change that line to your own unique
+reverse-DNS bundle id before building and use your bundle id wherever
+`com.t850.dayscene` appears in the commands below.
+
+A device also needs a development provisioning profile for the bundle id,
+Developer Mode on the iPhone, and iOS 17.0 or newer on the iPhone (`MinimumOSVersion`
+in the bundle) ([Set up code signing for physical devices](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices),
+[Create a development provisioning profile](https://developer.apple.com/help/account/provisioning-profiles/create-a-development-provisioning-profile/),
+[Turn on Developer Mode on a device](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)):
+
+1. Build the device bundle from the repository root: `bash T850/scripts/ios/BuildIOS.sh --configuration Release`.
+2. In Xcode, open **Xcode > Settings > Apple Accounts** and add your Apple Developer Program or
+   personal Apple Account. Connect and unlock the iPhone, tap **Trust**, and pair it (Device Hub
+   can pair devices).
+3. On the iPhone, open **Settings > Privacy & Security > Developer Mode** (it appears after
+   pairing or connecting to Xcode), turn the switch on, tap **Restart**, then tap **Enable** and
+   enter the passcode; tap **Trust** and enter the passcode if asked.
+4. Create a development provisioning profile for the bundle id. Xcode's automatic signing does
+   this when you choose your team and run on the device: in the project's Signing & Capabilities
+   pane turn on **Automatically manage signing**, choose your Team, enter the unique bundle id,
+   connect the iPhone (click **Register** if it appears), and click **Run**; Xcode registers the
+   device and creates the profile. This CMake build has no Xcode project, so alternatively create
+   the profile in your developer account: **Certificates, Identifiers & Profiles > Profiles >
+   + > iOS App Development**, select the App ID (register it if needed), select your development
+   certificate and the iPhone (register its UDID first), then **Generate** and **Download** the
+   `.mobileprovision` file.
+5. Sign the bundle with your Apple Development identity, embed the profile if you created it
+   manually (copy it to `DayScene.app/embedded.mobileprovision` and sign with matching
+   entitlements), and install and launch with Xcode 15+ `devicectl`. Replace the identity,
+   `TEAMID`, and `<device-udid>` with your values (`security find-identity -v -p codesigning`
+   lists your signing identities; the profile or developer account shows the Team ID). The launch
+   uses your bundle id:
 
 ```bash
-codesign --force --sign "Apple Development: <your team>" bin/iOS/Release/DayScene.app
-xcrun devicectl device install app --device <device-udid> bin/iOS/Release/DayScene.app
+APP=bin/iOS/Release/DayScene.app
+PROFILE=~/Downloads/T850_Development.mobileprovision
+cp "$PROFILE" "$APP/embedded.mobileprovision"
+cat > /tmp/T850.entitlements <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>application-identifier</key>
+  <string>TEAMID.com.t850.dayscene</string>
+  <key>com.apple.developer.team-identifier</key>
+  <string>TEAMID</string>
+  <key>get-task-allow</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "Apple Development: <your name> (<TEAMID>)" \
+  --entitlements /tmp/T850.entitlements "$APP"
+codesign --verify --deep --strict "$APP"
+xcrun devicectl device install app --device <device-udid> "$APP"
 xcrun devicectl device process launch --console --device <device-udid> com.t850.dayscene --scene 3
+```
 
-# simulator: pick an available device (for example iPhone 17e) and derive its UDID.
-# Run from the source root (T850/). Every run is --unattended, explicit --scene,
-# and bounded (e.g. --dump-frame).
-UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
+For the Simulator, use the already booted Simulator (start one in Simulator.app, or boot a chosen
+device first, when none is running). Run from the source root (`T850/`); every run is
+`--unattended`, explicit `--scene`, and bounded (e.g. `--dump-frame`):
+
+```bash
+# simulator: use the already booted Simulator (start one in Simulator.app, or
+# boot a chosen device first, when none is running). Run from the source root
+# (T850/). Every run is --unattended, explicit --scene, and bounded
+# (e.g. --dump-frame).
 APP=bin/iOS-Simulator/Release/DayScene.app
 
-xcrun simctl boot "$UDID" || true
-xcrun simctl bootstatus "$UDID" -b
-xcrun simctl install "$UDID" "$APP"
+# Only if no Simulator is booted (pick a device from `xcrun simctl list devices available`):
+#   xcrun simctl boot "iPhone 17"
+#   xcrun simctl bootstatus booted -b
+xcrun simctl install booted "$APP"
 
-xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+xcrun simctl launch --console --terminate-running-process booted com.t850.dayscene \
   --api metal --unattended --scene 3 --logLevel info --dump-frame 10
 
-xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+xcrun simctl launch --console --terminate-running-process booted com.t850.dayscene \
   --api metal --unattended --scene 4 --sceneFile Scenes/HeightmapExample.t8scene \
   --logLevel info --dump-frame 10
 
-xcrun simctl launch --console --terminate-running-process "$UDID" com.t850.dayscene \
+xcrun simctl launch --console --terminate-running-process booted com.t850.dayscene \
   --api metal --unattended --scene 2 --sceneFile Scenes/Q3/q3dm6_mod_3.t8scene \
   --logLevel info --dump-frame 10
 ```
@@ -204,7 +300,7 @@ options as the Mac build work (`--api`, `--scene`, `--sceneFile`, `--config`,
 and options), then retrieve the container:
 
 ```bash
-DATA=$(xcrun simctl get_app_container "$UDID" com.t850.dayscene data)
+DATA=$(xcrun simctl get_app_container booted com.t850.dayscene data)
 ls "$DATA/Library/Application Support/T850/DayScene"   # logs/T850.log, dumps_metal_f…/
 ```
 
@@ -494,17 +590,14 @@ all nine scenes (0–8) were run without errors on 31 December 2026 (Metal,
 self-tests included); scene 0 was also run in landscape and rotated while
 running. No physical iPhone or iPad has been tested.
 
-Simulator commands use the derived device variable from the available
-devices list (no literal UDID):
-
-```bash
-UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
-```
+Simulator commands above use `booted` (no literal UDID). If several devices are booted, choose one
+by UDID from `xcrun simctl list devices booted`; `SmokeTestIOS.sh --device NAME_OR_UDID` selects a
+specific device for the smoke test.
 
 ## CI builds, packages and Simulator smoke test
 
 The GitHub Actions job `ios` (`.github/workflows/build.yml`, runner
-`xcode-27`, Xcode 27.3 pinned via
+`xcode-27`, Xcode 27.3 pinned exactly via
 `/Applications/Xcode_27.3.app/Contents/Developer`) builds both Release targets
 from the pinned vcpkg checkout with
 `T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3` (default 3
@@ -530,13 +623,54 @@ bash T850/scripts/ios/PrepareVcpkg.sh
 bash T850/scripts/ios/BuildIOS.sh --configuration Release --jobs 3
 bash T850/scripts/ios/SmokeTestIOS.sh \
   --app T850/bin/iOS-Simulator/Release/DayScene.app --timeout 120
+bash T850/scripts/ios/SmokeTestIOS.sh \
+  --app T850/bin/iOS-Simulator/Release/DayScene.app --device "iPhone 17"
 ```
 
-`T850/scripts/ios/SmokeTestIOS.sh` derives a Simulator UDID dynamically from
-`xcrun simctl list devices available` (preferring iPhone 17e), boots it,
-installs the Simulator bundle, runs `xcrun simctl launch --console
---terminate-running-process` checks, then terminates, uninstalls and shuts
-down a device it booted. Every step that acts on the device has a time limit
+### Script options and environment variables
+
+`T850/scripts/ios/BuildIOS.sh` sources `T850/scripts/macos/ci_env.sh` and runs from the repository
+root (`bash T850/scripts/ios/BuildIOS.sh ...`); relative paths resolve against the repository root.
+
+| Script | Options and environment |
+|---|---|
+| `PrepareVcpkg.sh` | Delegates to `T850/scripts/macos/PrepareVcpkg.sh`: `--no-bootstrap` verifies/clones the pinned vcpkg revision without bootstrapping. |
+| `BuildIOS.sh` | `--configuration NAME` (or `--config`, default `Release`), `--jobs N` (default `T850_BUILD_JOBS`, default 3; positive integer; capped to 3 when `GITHUB_ACTIONS` is set), `--device-build-dir DIR` (default `T850/build/ios-release`), `--simulator-build-dir DIR` (default `T850/build/ios-simulator-release`), `--output-dir DIR` (default `T850/artifacts/ios`), `--deployment-target VER` (default `T850_IOS_DEPLOYMENT_TARGET`, default 17.0). Builds both `iphoneos` and `iphonesimulator` arm64 Release bundles, validates them, and zips them into `T850-iOS-Simulator-Release.zip` and `T850-iOS-Device-Release-unsigned.zip`; the zip names are fixed. |
+| `SmokeTestIOS.sh` | `--app PATH` (default `T850/bin/iOS-Simulator/Release/DayScene.app`; a relative path resolves from the repository root), `--device NAME_OR_UDID` (optional, see below), `--timeout SECONDS` (default 120, Metal scene launch), `--launch-timeout SECONDS` (default 90, one self-test launch), `--setup-timeout SECONDS` (default 300 for each of shared-cache preparation, boot, boot wait and install), `--crash-helper PATH`, `--no-crash-helper`, `--configuration NAME` (or `--config`, selects the default app path for that configuration), `-h`/`--help`. Environment: `T850_IOS_SIM_CRASH_HELPER` sets the Simulator crash-helper dylib path (same as `--crash-helper`; when unset, `build/metal-port/crashstack-iossim.dylib` is auto-detected if present; `--no-crash-helper` disables auto-detection). |
+| `TestIOSScripts.sh` | No options; `bash -n` over the iOS and macOS scripts, the relative `--app` check, the bounded-`simctl` check, and fake-`xcrun` cases for booted-device selection and `--device` (no real Simulator is started). |
+
+`ci_env.sh` also sets/uses `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0; see
+[macOS](macos.md#script-options-and-environment-variables)), `T850_IOS_DEPLOYMENT_TARGET` (default
+17.0), `T850_BUILD_JOBS` (default 3), `T850_XCODE_DEVELOPER_DIR` (explicit Xcode `Contents/Developer`;
+Xcode 27.3 exactly is required when `GITHUB_ACTIONS` is set, locally 27.3 or newer is accepted with
+one warning for newer) and `T850_XCODE_VERSION="27.3"` (set for the CI-pinned version; the selection
+code uses the literal `27.3`). `BuildCrashStack.sh` builds the Simulator helper with minimum
+`T850_IOS_DEPLOYMENT_TARGET` (default 17.0).
+
+`T850/scripts/ios/SmokeTestIOS.sh` parses `xcrun simctl list devices available` once (booted
+devices are included in that list) and logs the selected device by name and UDID. Device
+selection and lifecycle:
+
+- **No `--device`:** if a Simulator is already booted, the first booted iPhone in list order is
+  used (the first booted device of any kind if no iPhone is booted) and nothing is booted or shut
+  down. Only when none is booted does it fall back to a fresh-machine choice (iPhone 17e first,
+  then the first iPhone with a number, then the first iPhone/iPad), boot that device, and shut it
+  down at the end. The GitHub job starts with no booted Simulator, so the CI path is the
+  fresh-machine one.
+- **`--device NAME_OR_UDID`:** the name may contain spaces (for example `iPhone 17`); UDID match is
+  case-insensitive and name match is exact then case-insensitive. A booted match is used even if
+  other Simulators are booted. A not-booted match while another Simulator is booted stops with a
+  clear error naming both devices instead of booting a second one; a not-booted match with none
+  booted is booted and shut down at the end. An unknown value errors clearly before any boot.
+  Only a Simulator the script booted is shut down.
+- It terminates and uninstalls the app both before installing it and again in cleanup at the end,
+  so after a smoke run the app is not installed on the Simulator; install it again
+  (`xcrun simctl install booted bin/iOS-Simulator/Release/DayScene.app`) before starting a scene by
+  hand. It shuts down only a device it booted itself.
+
+The script installs the Simulator bundle, runs `xcrun simctl launch --console
+--terminate-running-process` checks, then terminates, uninstalls and shuts down
+a device it booted. Every step that acts on the device has a time limit
 and setup, boot and launch log their duration: 90 s for the self-test
 (`--launch-timeout`), 120 s for the scene (`--timeout`) and 300 s each for
 CI shared-cache preparation, boot, boot wait and install (`--setup-timeout`).
@@ -552,14 +686,15 @@ scene to load, `RT dump complete`, and no unexpected `[ERROR]`; a clean
 tracked-only bundle logs expected missing cloud sky/LUT texture fallbacks —
 4 observed — which are counted and allowed). On a local Mac a Simulator crash
 helper (`build/metal-port/crashstack-iossim.dylib`, built from
-`scripts/macos/crashstack.c` with `scripts/macos/BuildCrashStack.sh`) can be
+`scripts/macos/crashstack.c` with `scripts/macos/BuildCrashStack.sh`) is
 passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present
-(`--crash-helper` / `--no-crash-helper` override). If the runner has no usable
-Metal device (log shows `MTLCreateSystemDefaultDevice returned nil`, `No Metal
-device available` or `Metal device initialization failed`), only the Metal
-scene step is skipped with a `[SKIP] ...` log line and an explicit **SKIPPED**
-GitHub step-summary entry; `--game-selftest` must still pass and the job stays
-green without reporting the skip as PASS. Tagged releases publish
+(`--crash-helper` / `--no-crash-helper` / `T850_IOS_SIM_CRASH_HELPER` override).
+If the runner has no usable Metal device (log shows
+`MTLCreateSystemDefaultDevice returned nil`, `No Metal device available` or
+`Metal device initialization failed`), only the Metal scene step is skipped
+with a `[SKIP] ...` log line and an explicit **SKIPPED** GitHub step-summary
+entry; `--game-selftest` must still pass and the job stays green without
+reporting the skip as PASS. Tagged releases publish
 `T850-iOS-Simulator-Release.zip` and
 `T850-iOS-Device-Release-unsigned.zip`; `ValidateReleasePackages.ps1` requires
 the device zip name to contain `unsigned` and checks all `DayScene.app` entries.

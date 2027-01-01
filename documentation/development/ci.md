@@ -43,13 +43,16 @@ and `release` are 1 job each (`release` only on `v*` tags).
 `PATH`.
 
 `T850/scripts/macos/ci_env.sh` pins **Xcode 27.3** explicitly with
-`DEVELOPER_DIR=/Applications/Xcode_27.3.app/Contents/Developer`. The reason is
-that 27.3 matches the verified iOS 27.3 SDK used for the device/Simulator
-builds, while the runner's default Xcode (currently 27.1) can drift between
-image updates. The helper verifies the directory exists and that
-`xcodebuild -version` reports `Xcode 27.3`, failing clearly otherwise. On a
-developer Mac with only `/Applications/Xcode.app`, that install is accepted
-when it reports Xcode 27.3; override with `T850_XCODE_DEVELOPER_DIR`.
+`DEVELOPER_DIR=/Applications/Xcode_27.3.app/Contents/Developer` on GitHub
+Actions (`GITHUB_ACTIONS` set). The reason is that 27.3 matches the verified
+iOS 27.3 SDK used for the device/Simulator builds, while the runner's default
+Xcode (currently 27.1) can drift between image updates. The helper verifies
+the directory exists and that `xcodebuild -version` reports `Xcode 27.3`
+exactly on Actions, failing clearly otherwise. On a developer Mac it accepts
+Xcode 27.3 or any newer version (compared numerically, so 27.10 is newer than
+27.3): a newer Xcode warns once and continues, an older one fails with
+"Xcode 27.3 or newer is required". It prefers `/Applications/Xcode_27.3.app`
+and then `/Applications/Xcode.app`; override with `T850_XCODE_DEVELOPER_DIR`.
 
 Local toolchains may live in `~/.local/bin` (see
 [`SetupMacToolchain.sh`](../../T850/scripts/macos/SetupMacToolchain.sh)); the scripts
@@ -62,6 +65,26 @@ jobs, and only when `GITHUB_ACTIONS` is set is a larger `--jobs` capped to 3
 (`--jobs 3`, `CMAKE_BUILD_PARALLEL_LEVEL=3`, `VCPKG_MAX_CONCURRENCY=3`). Local
 runs keep a larger `--jobs` value. The 3-job cap keeps both CI jobs inside the
 7 GB RAM / 14 GB disk runner envelope.
+
+### Script environment variables
+
+All macOS/iOS scripts source `T850/scripts/macos/ci_env.sh`; the full per-script
+option lists are in [macOS script options](../platform/macos.md#script-options-and-environment-variables)
+and [iOS script options](../platform/ios.md#script-options-and-environment-variables).
+
+| Variable | Use |
+|---|---|
+| `T850_BUILD_JOBS` | Default parallel job count for `BuildMacRelease.sh` and `BuildIOS.sh` (`--jobs` overrides it; default 3; must be a positive integer; capped to 3 when `GITHUB_ACTIONS` is set). |
+| `T850_MACOS_DEPLOYMENT_TARGET` | macOS minimum version (default `14.0`): `BuildMacRelease.sh` passes it as `CMAKE_OSX_DEPLOYMENT_TARGET`, `BuildCrashStack.sh` uses it as the helper minimum, `VerifyMacRelease.sh` requires the executables and bundled `libvulkan` to have exactly this `minos`. The arm64-osx overlay triplet still pins 14.0 (see macOS doc). |
+| `T850_IOS_DEPLOYMENT_TARGET` | iOS minimum version (default `17.0`): `BuildIOS.sh` passes it as `CMAKE_OSX_DEPLOYMENT_TARGET` and checks each bundle's `minos` against it; `BuildCrashStack.sh` uses it for the Simulator helper minimum. |
+| `T850_XCODE_DEVELOPER_DIR` | Explicit Xcode `Contents/Developer` directory for `t850_select_xcode`; without it the scripts prefer `/Applications/Xcode_27.3.app/Contents/Developer`, then `/Applications/Xcode.app/Contents/Developer`, and require `xcodebuild -version` to report Xcode 27.3 exactly on GitHub Actions (`GITHUB_ACTIONS` set) or Xcode 27.3 or newer locally (a newer version warns once and continues, an older one fails with "27.3 or newer is required"). |
+| `T850_XCODE_VERSION` | Set to `27.3` by `ci_env.sh` (the CI-pinned version); the Xcode selection code uses the literal `27.3`, so setting this variable does not select another Xcode. |
+| `T850_XCODE_APP_DIR` | Test-only override for the `/Applications` Xcode search root used by `t850_select_xcode` (default `/Applications`). |
+| `T850_IOS_SIM_CRASH_HELPER` | Simulator crash-helper dylib path for `SmokeTestIOS.sh` (same as `--crash-helper`); when unset and `--no-crash-helper` is not passed, the script auto-detects `build/metal-port/crashstack-iossim.dylib`. `--no-crash-helper` disables only that auto-detection, not an explicit path. |
+| `T850_MAC_TOOLCHAIN_PREFIX`, `T850_MAC_TOOLCHAIN_BIN`, `T850_MAC_TOOLCHAIN_DOWNLOAD` | `SetupMacToolchain.sh` install root, symlink directory and download cache (local toolchain setup, not used in CI). |
+
+CI's `xcode-27` runner path is described below; local runs use the same
+scripts and variables.
 
 ### Resource envelope
 
@@ -119,9 +142,10 @@ bash T850/scripts/macos/VerifyMacRelease.sh \
 `-ffile-prefix-map`/`-fdebug-prefix-map` flags so packaged Mach-O files carry
 final LC_BUILD_VERSION `macos 14.0` and no `/Users`, build-directory or vcpkg
 paths. The Artifact uploaded by the job is `T850-macOS-arm64-Release` (the zip).
-Local prerequisites are a full Xcode 27.3 install (iOS SDKs are required by the
-iOS job; macOS only needs the macOS SDK) and either `~/.local/bin` tools or
-`PATH` CMake/Ninja (see `SetupMacToolchain.sh` for a home-free setup).
+Local prerequisites are a full Xcode 27.3 or newer install (CI pins Xcode 27.3
+exactly; iOS SDKs are required by the iOS job; macOS only needs the macOS SDK)
+and either `~/.local/bin` tools or `PATH` CMake/Ninja (see
+`SetupMacToolchain.sh` for a home-free setup).
 
 ### macOS package contents
 
@@ -199,7 +223,8 @@ bash T850/scripts/ios/SmokeTestIOS.sh \
 ```
 
 `BuildIOS.sh` configures and builds both targets from their own build
-directories with the pinned Xcode 27.3 and iOS 17.0 minimum:
+directories with the selected Xcode (CI pins 27.3 exactly; local builds accept
+27.3 or newer) and iOS 17.0 minimum:
 `iphoneos`/`arm64` (`bin/iOS/Release/DayScene.app`) and
 `iphonesimulator`/`arm64` (`bin/iOS-Simulator/Release/DayScene.app`). CMake's
 iOS overlay port/triplets install `arm64-ios` and `arm64-ios-simulator`
@@ -222,22 +247,33 @@ tracked assets only on a clean runner.
 
 ### Simulator smoke test and skip semantics
 
-`SmokeTestIOS.sh` derives a Simulator UDID dynamically (prefers `iPhone 17e`,
-falls back to the first available iPhone/iPad):
+`SmokeTestIOS.sh` parses `xcrun simctl list devices available` once and logs the selected device
+by name and UDID. With no `--device`, an already booted Simulator is used (the first booted
+iPhone in list order, or the first booted device if no iPhone is booted) and nothing is booted
+or shut down; only when none is booted does it choose a fresh-machine device (iPhone 17e first,
+then the first iPhone with a number, then the first iPhone/iPad), boot it, and shut it down at
+the end. Since the GitHub job starts with no booted Simulator, its behaviour is unchanged.
+`--device NAME_OR_UDID` (name may contain spaces, e.g. `"iPhone 17"`; UDID match is
+case-insensitive) picks a specific device: a booted match is used even when others are booted; a
+not-booted match while another Simulator is booted stops with a clear error naming both devices
+instead of booting a second; a not-booted match with none booted is booted and shut down at the
+end; an unknown value errors before any boot. Only a Simulator the script booted is shut down.
 
 ```bash
-UDID=$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')
+bash T850/scripts/ios/SmokeTestIOS.sh \
+  --app T850/bin/iOS-Simulator/Release/DayScene.app --device "iPhone 17"
 ```
 
-It boots the device with `bootstatus`, installs `DayScene.app`, runs bounded
+It removes any previous copy of the app and installs `DayScene.app`, runs bounded
 (scene `--timeout`, default 120 s; self-test `--launch-timeout`, default 90 s;
 each setup step `--setup-timeout`, default 300 s)
 `xcrun simctl launch --console --terminate-running-process` checks, then
-terminates, uninstalls and shuts down the device if it booted it. On a local
+terminates and uninstalls the app at the end as well, so the app is not left installed on the
+Simulator. On a local
 Mac the simulator crash helper `build/metal-port/crashstack-iossim.dylib` is
 passed through `SIMCTL_CHILD_DYLD_INSERT_LIBRARIES` when present (ignored on
 the clean runner, which has no `build/metal-port` tree; override with
-`--crash-helper` / `--no-crash-helper`). Build both helpers from
+`--crash-helper` / `--no-crash-helper` or `T850_IOS_SIM_CRASH_HELPER`). Build both helpers from
 `T850/scripts/macos/crashstack.c` with `T850/scripts/macos/BuildCrashStack.sh`
 (from `T850/`: `./scripts/macos/BuildCrashStack.sh`), or compile the Simulator
 variant directly with

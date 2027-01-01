@@ -70,6 +70,10 @@ ready and launch a scene while heavy resources are served through `/assets/*`.
 The aggregate tagged-release gate revalidates this ZIP before generating
 `SHA256SUMS.txt` and publishing any release assets.
 
+`ValidateWebReleasePackage.ps1` and `ValidateReleasePackages.ps1` use `Where-Object` script-block
+filters (and sum entry lengths through `ForEach-Object` before `Measure-Object -Sum`) so a valid
+release is accepted on Windows PowerShell 5.1 as well as PowerShell 7.
+
 The same gate requires every Windows release ZIP to contain the validated
 `web/` runtime. Exercise `Launcher_Release.ps1` through
 `TestLauncherWebGPU.ps1 -Ui` and require Browser WebGPU to produce a Node command
@@ -138,7 +142,25 @@ Expected compute log evidence on each supported API is pipeline creation followe
 
 For a PIX GPU capture, use D3D12 compute mode, hide the runtime controls after selecting the God Rays debug target, then capture a frame. Search Events for `Dispatch`; normal DayScene should contain the God Rays `Dispatch(320,180,1)`, not the standalone arithmetic `Dispatch(2,1,1)`. Select it and require Pipeline/State to reference `Shaders/CS_GodRays.hlsl Compute PSO`, root constants at `b0`, sampled scene/shadow depth at `t0`/`t1`, samplers at `s0`/`s1`, and the `GodRaysCalc` storage UAV at `u0`. A following UAV/resource barrier is expected. Missing standalone `Set*` rows in PIX Events is not a failure because Pipeline/State reconstructs the bound state at the selected dispatch.
 
-For an external capture tool, add `--compute-selftest-wait 10`. The process waits ten seconds before and after the dispatch so a PIX timing capture can start and stop around the GPU work without adding the compute operation to a scene. The wait pumps window-close/SIGTERM events and logs progress every ~5 s at info; a close or SIGTERM ends the self-test cleanly with a `[ComputeSelfTest] interrupted ...` line, no `PASS` line and exit 130 (or 1 if a failure was already recorded). `--compute-selftest` (and the fluid/Backyard self-tests) create their window hidden (`SDL_WINDOW_HIDDEN`).
+For an external capture tool, add `--compute-selftest-wait 10`. The process waits ten seconds before and after the dispatch so a PIX timing capture can start and stop around the GPU work without adding the compute operation to a scene. The wait pumps window-close/SIGTERM events and logs progress every ~5 s at info; a close or SIGTERM ends the self-test cleanly with a `[ComputeSelfTest] interrupted ...` line, no `PASS` line and exit 130 (or 1 if a failure was already recorded). `--compute-selftest` (and the fluid/Backyard self-tests) create their window hidden (`SDL_WINDOW_HIDDEN`). The event pump, progress log and exit codes are provided by `t850::SelfTestEvents` (see [Diagnostics](../debug/diagnostics.md#selftestevents)).
+
+Apple-only and shader gates that also run in CI, from the repository root:
+
+```bash
+python3 T850/scripts/validation/check_compute_spirv.py
+python3 T850/scripts/validation/check_shader_limits.py
+python3 T850/scripts/validation/check_sampler_registers.py
+bash T850/scripts/macos/TestMacScripts.sh
+bash T850/scripts/ios/TestIOSScripts.sh
+```
+
+`check_compute_spirv.py` exits 0 on PASS, 1 on an invalid shader or source-rule hit, and 77
+(SKIP, never PASS) when `glslangValidator` or `spirv-val` is missing; the two Metal audits parse
+the target limits from `RuntimeProfile.cpp` and the shader files under `T850/Assets/Shaders`.
+The two script tests run `bash -n` over the macOS/iOS scripts: `TestMacScripts.sh` exercises
+`T850.sh` against a fake read-only package, and `TestIOSScripts.sh` checks the relative `--app`
+path, the bounded `simctl` calls and fake-`xcrun` device-selection cases (no build or Simulator
+run needed).
 
 The suite currently has 78 checks. In addition to gameplay, scene, terrain, physics,
 navigation, material, and lifecycle contracts, `T-COMPUTE-GRAPH-01` loads every maintained
@@ -314,29 +336,19 @@ This check is also a required GitHub Actions job before Windows, Android, and St
 
 From the repository root:
 
-```powershell
-$broken = @()
-$docs = Get-ChildItem .\documentation -Recurse -Filter *.md
-foreach ($file in $docs) {
-  $text = Get-Content $file.FullName -Raw
-  foreach ($match in [regex]::Matches($text, '(?<!!)\[[^\]]+\]\(([^)]+)\)')) {
-    $target = $match.Groups[1].Value.Trim().Trim('<','>')
-    if ($target -match '^(https?://|mailto:|#)') { continue }
-    $part = ($target -split '#', 2)[0]
-    if (-not $part) { continue }
-    $path = [IO.Path]::GetFullPath((Join-Path $file.DirectoryName ([Uri]::UnescapeDataString($part))))
-    if (-not (Test-Path -LiteralPath $path)) { $broken += "$($file.FullName) -> $target" }
-  }
-}
-if ($broken) { $broken; exit 1 }
-'Documentation links PASS'
-```
-
-Then:
-
-```powershell
+```bash
+python3 T850/scripts/validation/check_doc_links.py
 git diff --check
 ```
+
+`check_doc_links.py` scans every `.md` (fenced code blocks skipped) and `.html` file under
+`documentation/` for relative Markdown links/images and HTML `href`/`src` targets, skips external
+schemes, protocol-relative URLs and `#anchor`-only links, and checks that each target exists
+relative to the file (the `#fragment` is ignored for the file check). It prints `PASS documentation
+links: N relative link(s) in M file(s)` and exits 0, or lists `FAIL path:line -> target` entries
+and exits 1. `--root T850` is accepted for an explicit source root (the default is derived from
+the script location). Both commands are also run before commits; see
+[t850-change-self-check](../../.github/skills/t850-change-self-check/SKILL.md).
 
 ## Android Gate
 
@@ -368,17 +380,24 @@ See [Steam Deck build and deployment](../platform/steam-deck.md).
 
 ## CI Matrix
 
-`.github/workflows/build.yml` currently runs:
+`.github/workflows/build.yml` currently runs eight jobs (see
+[CI and release packaging](../development/ci.md) for the runner pins, package contents and skip
+semantics):
 
-- Windows: Win32, x64, ARM64 crossed with Debug and Release;
-- Android: arm64-v8a and x86_64 Release APK builds;
-- Steam Deck: SteamRT Release build and tarball package;
-- tagged `v*` release: Windows ZIPs, Android APKs, Steam Deck tarball, and compiled launcher.
+- `validate-build-registration`: MSBuild/CMake source registration, launcher routing, Minecraft atlas mappings;
+- `build`: Windows Win32, x64, ARM64 crossed with Debug and Release (WebAssembly bundle on x64 Release);
+- `browser-webgpu`: native Edge WebGPU compute and device-loss recovery tests on x64 and ARM64;
+- `android`: arm64-v8a and x86_64 Release APK builds;
+- `steamdeck`: SteamRT Release build, launcher script test, tarball package and `check_compute_spirv.py`;
+- `macos`: Release DayScene + T8ditor build, 78-PASS self-test, shader audits, package and read-only/clean-env verification;
+- `ios`: Simulator + device Release bundles, `plutil`/`vtool`/codesign checks, zips and bounded Simulator smoke test;
+- `release` (tagged `v*`): Windows ZIPs, Android APKs, Steam Deck tarball, browser ZIP, macOS arm64 zip, iOS Simulator and unsigned device zips, compiled launcher and `SHA256SUMS.txt`.
 
 Before a tagged release is published, `scripts/ValidateReleasePackages.ps1`
-opens every assembled Windows ZIP and Android APK, lists every Steam Deck
-tarball, verifies the required executables, native libraries and asset roots,
-rejects unsigned release APK names, and writes `SHA256SUMS.txt`.
+opens every assembled Windows ZIP, Android APK, macOS zip and iOS app zip,
+lists every Steam Deck tarball, verifies the required executables, native
+libraries, launcher/licence files and asset roots, rejects unsigned release
+APK names and unknown release files, and writes `SHA256SUMS.txt`.
 
 Android and Steam Deck runtime acceptance still requires equipped hardware.
 Retain the device model, OS/driver version, package checksum, launch command,

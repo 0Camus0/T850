@@ -1,15 +1,15 @@
 # Runtime Hosts and Scene Selection
 
-Status: verified against DayScene and T8ditor entry points on 2026-09-26.
+Status: verified against DayScene and T8ditor entry points on 2026-09-26; scene 8 (`Backyard8Scene`), the macOS/iOS hosts and their launchers were added through 2026-12-31 (see [macOS build and run](../platform/macos.md) and [iOS build and run](../platform/ios.md)).
 
-The executable is named `DayScene.exe`, but it hosts eight runtime scene classes. Choose the host before changing code or selecting a regression case.
+The executable is named `DayScene.exe` (or `DayScene` on macOS/iOS/Linux), but it hosts nine runtime scene classes. Choose the host before changing code or selecting a regression case. Scene indices below are the `DayScene/Application.cpp` registration order.
 
 ## Executables
 
 | Executable | Purpose |
 |---|---|
-| `DayScene.exe` | Runtime shell containing Sandbox, DayScene, Quake3Mock, RagdollEditor, SceneTemplate, VoxelScene, MinecraftScene, and BackyardScene |
-| `T8ditor.exe` | Authored scene editor and hosted Play/Mesh/Ragdoll tools |
+| `DayScene.exe` (macOS/Linux: `DayScene`, iOS: `DayScene.app`) | Runtime shell containing Sandbox, DayScene, Quake3Mock, RagdollEditor, SceneTemplate, VoxelScene, MinecraftScene, BackyardScene, and Backyard8Scene |
+| `T8ditor.exe` (macOS: `T8ditor`) | Authored scene editor and hosted Play/Mesh/Ragdoll tools; built for Windows and macOS, not iOS |
 
 Framework libraries are not standalone applications.
 
@@ -24,7 +24,39 @@ Framework libraries are not standalone applications.
 | 4 | `SceneTemplate` | authored `--sceneFile` | long-term `.t8scene` runtime, gameplay, physics, navigation, profiles |
 | 5 | `VoxelScene` | generated chunks + persisted deltas | mutable block terrain, FPS traversal, streaming, place/remove reference |
 | 6 | `MinecraftScene` | authored `Scenes/Minecraft.t8scene` block world | production atlas, streamed chunks, voxel navigation/collision, enemies, HUD and browser demo |
-| 7 | `BackyardScene` | `Scenes/BackyardScene.json`, `Scenes/BackyardWater.json` and the pool layout | GPU free-surface fluid solver, floating balls, wind, quick bar and the browser water demo |
+| 7 | `BackyardScene` | `Scenes/BackyardScene.json`, `Scenes/BackyardWater.json` and the pool layout | GPU VOF free-surface fluid solver, floating balls, wind, quick bar and the browser water demo |
+| 8 | `Backyard8Scene` | `Scenes/Backyard8Scene.json` + `Scenes/Backyard8Scene_RenderGraph.json` + `Scenes/Backyard8Fluid.json` and `Models/Backyard/backyard_layout.json` | PBF particle fluid (sorted-by-cell solver with grid fallback), screen-space/splat/spheres particle rendering, whitewater, wet deck, Deck quality levels and Android override |
+
+`Backyard8Scene` subclasses `BackyardScene` (it reuses the pool layout, camera/input and quick bar) and replaces
+the water simulation with `PbfFluid`. Its tunables are in `Scenes/Backyard8Fluid.json` (strict schema),
+the screen-space pipeline is in `Scenes/Backyard8Scene_RenderGraph.json`, and its reference gate is
+`T850/scripts/validation/backyard8_regression.py` (nine captures plus two water-level checks). Scene 8 options:
+
+```text
+--backyard-start balls|water|lake        start mode (default from Backyard8Fluid.json scene.startMode = 2, lake)
+--backyard8-quality full|quality|balanced|fast
+                                         Deck quality level (CLI > T850_BACKYARD8_QUALITY > deck.defaultQuality,
+                                         default quality; applied only on a Steam Deck unless
+                                         T850_BACKYARD8_FORCE_DECK=1 is set; unknown names exit 1)
+--backyard8-quality-selftest             check level parsing/loader, then exit (no graphics device)
+--fluid-render splat|screen-space        particle renderer (aliases: splatting, screenspace, ss)
+--fluid-config PATH                      alternate Backyard8Fluid.json (default Scenes/Backyard8Fluid.json)
+--pbf-iterations N   --pbf-substeps N    solver iteration/substep overrides
+--pbf-radius METRES  --pbf-overflow M    particle spacing / seed overflow height overrides
+--pbf-k N   --pbf-visc N   --pbf-gravity M   --pbf-maxvel M
+--pbf-wind SPEED [HEADING]               wind override (heading in degrees, default 0)
+--pbf-diagnostics N                      log the PBF mass audit every N frames
+--backyard-no-hud                        hide the runtime HUD
+--backyard-restart-test N                request a GUI-phase restart every N frames (alternates
+                                         restart still / falling ball; applied at the next OnUpdate)
+--backyard-spawn-seed N                  fix the spawn/random-material RNG
+```
+
+`--backyard-selftest` and the input tests (`--backyard-pick-test`, `--backyard-pad-test`) drive scene 7, not
+scene 8; `--backyard-restart-test` works on both scenes. See
+[screen-space fluid rendering in Backyard scene 8](../scenes/backyard8-screen-space-fluid.md),
+[Backyard 8 whitewater](../scenes/backyard8-ssfr-whitewater.md) and
+[sorted PBF neighbour path](../rendering/compute-shader-implementation.md#sorted-pbf-neighbour-path-scene-8).
 
 ## Which Host to Change
 
@@ -37,7 +69,8 @@ Framework libraries are not standalone applications.
 - Authoring UI, undo, validation, overlays, or Play Scene: T8ditor.
 - Mutable/procedural block worlds: Framework terrain module plus `VoxelScene` reference integration.
 - Authored Minecraft behavior: `MinecraftScene`, `Minecraft.t8scene`, voxel systems and shared gameplay services.
-- Pool water, the fluid solver and floating bodies: `BackyardScene` and `Framework/simulation/FluidSimulation`; see [Backyard water simulation](../scenes/backyard-water-simulation.md).
+- Pool water, the VOF fluid solver and floating bodies: `BackyardScene` and `Framework/simulation/FluidSimulation`; see [Backyard water simulation](../scenes/backyard-water-simulation.md).
+- Particle pool water, whitewater, screen-space fluid shading and Steam Deck scene 8 quality levels: `Backyard8Scene`, `Backyard8FluidJson`, `Framework/simulation/PbfFluid`, `Assets/Scenes/Backyard8Fluid.json` and the scene 8 shaders; see [Backyard 8 rendering](../scenes/backyard8-screen-space-fluid.md) and [whitewater](../scenes/backyard8-ssfr-whitewater.md).
 
 Do not add new general runtime behavior to all legacy scene copies when `SceneTemplate` is the owning path. Audit duplicates only when a shared input/camera/rendering change requires parity.
 
@@ -67,6 +100,12 @@ From `bin/x64/Release`:
 
 # Authored Minecraft runtime through native WebGPU
 .\DayScene.exe --api webgpu --scene 6 --width 1280 --height 720
+
+# Backyard 8 PBF particle water (screen-space renderer, no HUD)
+.\DayScene.exe --api d3d11 --scene 8 --backyard-no-hud --backyard-start water --width 1280 --height 720
+
+# Backyard 8 on a Mac (native Metal; run-safe wrapper from T850/bin/macOS/Release)
+../../../scripts/macos/run-safe.sh 120 ./DayScene --unattended --api metal --scene 8 --backyard-no-hud --backyard-start water --width 960 --height 540 --dump-frame 90 --logLevel info
 ```
 
 ## SceneTemplate Ownership
@@ -131,6 +170,10 @@ player. This avoids forcing an overview/RTS camera through FPS gravity.
 | `scene-template-nexus` | SceneTemplate + Nexus, skipped when source models are absent |
 | `voxel-streaming` | VoxelScene + generated streamed chunks; no external assets |
 
+Scene 8 is gated separately by `T850/scripts/validation/backyard8_regression.py` (nine captures of the
+screen-space, splat and spheres renderers plus lake/water level checks; `--deck-lake-levels` checks the
+three tuned Steam Deck levels). On macOS the script starts DayScene through `scripts/macos/run-safe.sh`.
+
 Use the case closest to the changed owner, then run the full matrix for shared rendering or final gates.
 
 ## Lifecycle
@@ -162,3 +205,7 @@ The hook is intentionally spelled `OnDestoryScene` in the existing interface. Ma
 - [Editor overview](../editor/editor-overview.md)
 - [Game entity system](../game/game-entity-system-spec.md)
 - [Visual regression](../debug/visual-regression.md)
+- [Backyard 8 screen-space fluid](../scenes/backyard8-screen-space-fluid.md)
+- [Backyard 8 whitewater](../scenes/backyard8-ssfr-whitewater.md)
+- [macOS build and run](../platform/macos.md)
+- [iOS build and run](../platform/ios.md)

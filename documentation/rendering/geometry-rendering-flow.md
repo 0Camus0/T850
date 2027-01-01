@@ -137,6 +137,13 @@ D3D11 and OpenGL use the default immediate `BaseDriver::RetireBuffer()` behavior
 D3D12 and Vulkan retain replacements until their in-flight frames advance;
 WebGPU retirement is submission-completion-driven inside `WebGPUContext`.
 
+Every successful `ReplaceSnapshot()` (including an empty snapshot) increments
+`MutableMesh::GeometryRevision()`. The unchanged-shadow cache includes that revision in
+its small per-frame key part and the snapshot version, sections and materials in its large
+part, so replacing terrain or chunk geometry redraws the shadow map even when the caller
+leaves `MutableMeshSnapshot::version` at 0 and the new geometry has the same counts and
+bounds.
+
 `RenderContainer` stores instances in reusable slots addressed by `RenderInstanceHandle {index,generation}`. Removal invalidates the old generation, and stale handles cannot access a replacement instance. Before `RenderGraph::Execute()`, the container compacts active slots into a contiguous scratch array because the graph still consumes `PrimitiveInst* + count`.
 
 Voxel chunk construction, streaming, and edit policy are documented in [Mutable voxel terrain](../terrain/voxel-terrain.md).
@@ -154,6 +161,22 @@ Voxel chunk construction, streaming, and edit policy are documented in [Mutable 
 `RenderGraph` also opens a pass-scoped `MeshDrawStateTracker::Begin()` around multi-mesh draw sections and closes it with `End()`. This lets state dedupe survive across multiple `RenderMesh::Draw()` calls inside the same graph pass.
 
 Without an outer pass scope, `RenderMesh::Draw()` and `RenderSkinnedMesh::Draw()` create a private tracker scope, preserving legacy per-draw behavior.
+
+`RenderGraph::Execute()` also keeps unchanged shadow-depth passes (`pass.kind ==
+"shadow_depth"` or legacy all-mesh `SHADOW_MAP_PASS` passes) from redrawing. Its exact
+two-part byte key rebuilds the small part every frame from pass target/state descriptors,
+draw lists/signatures, light and camera/projection state, quality settings, and each
+drawn instance's index/base pointer/visibility/transform/masks, skinned flags and
+`MutableMesh` geometry revision; skinned bone texture data is compared directly with the
+previous stored pose data rather than copied into the key. The large part is built only
+when the small part equals the previous frame's small part and covers mesh/subset/geometry
+identity, full subset `ShaderKey` (including `NO_ALPHA_TEST`), material asset
+parameters/textures, legacy material fields, and mutable mesh snapshot/sections/materials
+(including runtime `alphaMode`). A small-part change redraws immediately and invalidates
+the stored large part (one extra redraw on the first still frame rebuilds/stores it); a
+large-only change while still is caught by the large comparison and redraws; when both
+match, the pass is skipped without touching the depth target and still applies its state
+side effects; see [Unchanged Shadow Map Cache](render-graph.md#unchanged-shadow-map-cache).
 
 ## Static mesh draw path
 

@@ -151,9 +151,16 @@ namespace t850 {
     // Print the graph structure to stdout (for debugging).
     void PrintGraph() const;
 
-    // Runtime pass enable/disable
-    void DisablePass(const std::string& name) { m_disabledPasses.insert(name); }
-    void EnablePass(const std::string& name)  { m_disabledPasses.erase(name); }
+    // Drop the cached shadow-map key so the next Execute redraws every shadow pass.
+    void InvalidateShadowCache();
+
+    // Runtime pass enable/disable (a change invalidates the shadow-map cache)
+    void DisablePass(const std::string& name) {
+      if (m_disabledPasses.insert(name).second) InvalidateShadowCache();
+    }
+    void EnablePass(const std::string& name) {
+      if (m_disabledPasses.erase(name) != 0) InvalidateShadowCache();
+    }
     void SetPassEnabled(const std::string& name, bool enabled) {
       if (enabled) EnablePass(name); else DisablePass(name);
     }
@@ -198,9 +205,41 @@ namespace t850 {
     uint32_t m_frameIndex = 0;   // monotonic, incremented once per Execute; 1-based
     bool m_initializedTargetsPending = true;
 
+    // Unchanged shadow-depth pass cache. The state is split in two parts: a small
+    // key rebuilt from frame-varying state every frame, and a large key (geometry,
+    // material, snapshot data) rebuilt only when the small key equals the previous
+    // frame's small key. When both match, every shadow pass is skipped without
+    // pushing, clearing or drawing its target (target contents are retained).
+    // Skinned bone data is compared directly with the stored pose data instead of
+    // being copied into the small key every frame.
+    std::vector<uint8_t> m_shadowSmallKey;
+    std::vector<uint8_t> m_shadowSmallScratch;
+    std::vector<uint8_t> m_shadowLargeKey;
+    std::vector<uint8_t> m_shadowLargeScratch;
+    std::vector<std::vector<float>> m_shadowBonePoses;
+    bool m_shadowSmallValid = false;
+    bool m_shadowLargeValid = false;
+    bool m_shadowCacheKeptLastFrame = false;
+
     // Build the DAG (nodes + edges) from the descriptor.
     bool ValidateResourceLifetimes(const RenderGraphDesc& desc) const;
     void BuildGraph();
+    static bool IsShadowPass(const RenderPassDesc& pass);
+    bool BuildShadowCacheSmallKey(
+      BaseDriver* driver, const SceneProps& props,
+      PrimitiveInst* meshes, int meshCount,
+      ::Camera* mainCam, ::Camera* lightCam,
+      std::vector<uint8_t>& out, bool& boneChanged);
+    bool BuildShadowCacheLargeKey(
+      BaseDriver* driver, const SceneProps& props,
+      PrimitiveInst* meshes, int meshCount,
+      ::Camera* mainCam, ::Camera* lightCam,
+      std::vector<uint8_t>& out);
+    bool BuildShadowCachePart(
+      BaseDriver* driver, const SceneProps& props,
+      PrimitiveInst* meshes, int meshCount,
+      ::Camera* mainCam, ::Camera* lightCam,
+      bool largePart, std::vector<uint8_t>& out, bool& boneChanged);
     void CreateComputePipelines(BaseDriver* driver);
     // `envMaps` resolves the "@environment_map" built-in (the scene's sky cube) for compute
     // kernels that sample it.

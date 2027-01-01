@@ -299,6 +299,20 @@ setting (`MTL_DEBUG_LAYER=1` alone does not change it).
 `--backyard-start` only acts on scene 8; on scene 7 use only `--backyard-spawn-seed 1` and,
 for dropped balls, `--backyard-spawn 6`.
 
+The render graph caches unchanged shadow-depth passes with a small per-frame key part and
+a large mesh/material part rebuilt only when the small part matches the previous frame.
+Scene 8's static sun shadow pass is skipped after its inputs settle, but its
+shadow-dependent targets must still match the reference dump because skipping preserves the
+target contents without a clear/push/pop; on scenes that dump `ShadowMap_Depth`, that
+target must also match. The first frame after loading or resizing redraws, and after a
+small-part change (a moving caster, light camera, bone pose or geometry revision) the
+first still frame also redraws once to rebuild/store the large part before subsequent
+still frames keep. Scenes whose light, caster, camera, material, resolution or quality
+setting changes must redraw their shadow map; a material change while still is caught by
+the large-part comparison. Confirm cache state with `render.pass.shadow_kept` telemetry or
+the `[RenderGraph] Shadow depth map kept` log when a dump differs only in shadow-dependent
+targets.
+
 ## Cleanup
 
 The harness removes raw dump directories unless `-KeepRawDumps`. It retains curated case directories/manifests.

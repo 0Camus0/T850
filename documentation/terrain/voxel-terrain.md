@@ -126,7 +126,7 @@ Validation rejects non-finite data, invalid bounds, non-triangle counts, bad sec
 
 ## Mutable GPU Geometry
 
-`MutableMesh::ReplaceSnapshot()` is render-thread-only. It validates first, creates replacement buffers, then retires the old buffers. Older versions cannot replace a committed newer snapshot.
+`MutableMesh::ReplaceSnapshot()` is render-thread-only. It validates first, creates replacement buffers, then retires the old buffers. Older versions cannot replace a committed newer snapshot. Each successful replacement increments `MutableMesh::GeometryRevision()`, so render-graph caches such as the unchanged shadow map redraw when chunk geometry is replaced even if `MutableMeshSnapshot::version` stays 0 and counts/bounds are unchanged.
 
 It reuses existing mesh shader permutations for:
 

@@ -234,6 +234,7 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
     m_snapshot = std::move(snapshot);
     m_vertexCount = 0;
     m_indexCount = 0;
+    ++m_geometryRevision;
     return true;
   }
 
@@ -279,6 +280,7 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
   m_vertexCount = snapshot.vertices.size();
   m_indexCount = snapshot.indices.size();
   m_snapshot = std::move(snapshot);
+  ++m_geometryRevision;
   if (!retainCpuGeometry) {
     std::vector<MutableMeshVertex>().swap(m_snapshot.vertices);
     std::vector<uint32_t>().swap(m_snapshot.indices);

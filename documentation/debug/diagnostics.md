@@ -478,7 +478,16 @@ time; `asset.gltf.image_decode` is worker CPU work.
 `camera.controller.update` is the inclusive controller phase. `physics.queries`
 measures actual casts/overlaps, not all pre-physics components. Raw `gpu.draws`
 and `gpu.indices` remain intact. Per-pass and named effect/text counters identify
-where work differs; unclassified work uses `gpu.auxiliary_*`.
+where work differs; unclassified work uses `gpu.auxiliary_*`. Skipped unchanged
+shadow-depth passes increment `render.pass.shadow_kept` once per skipped pass (scene 8
+normally 1; Minecraft's four generated CSM passes once chunk streaming settles) and are
+absent from `render.pass.count`; no `render.pass.shadow_kept` on a frame means no shadow
+pass was kept that frame (for example when a light, caster, camera or quality input
+changed). The two-part shadow cache key also redraws the first still frame after a
+small-part change (for example movement stopping, a bone-pose change, or after an
+invalidation) to rebuild/store the large part; the following still frame can keep again.
+Material/mesh changes while still are caught by the large part comparison and redraw that
+frame.
 
 ### Startup attribution
 

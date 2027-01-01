@@ -3697,7 +3697,162 @@ void TestGraphMeshPreparation() {
     "unready mutable mesh claimed drawable work");
   NullTestPrimitive unknown;
   Require(unknown.MayDrawInPass(PassType::FORWARD), "unknown primitive must conservatively remain drawable");
+
+  // ---- Unchanged shadow-map cache (render-graph pass level) ----
+  {
+    class ShadowCacheTestMesh final : public RenderMesh {
+    public:
+      unsigned draws = 0;
+      void Draw(float*, float*) override { ++draws; }
+    } shadowPrimitive;
+    shadowPrimitive.Info.resize(1);
+    shadowPrimitive.Info[0].SubSets.resize(1);
+    RenderMesh::SubSetInfo& shadowSubset = shadowPrimitive.Info[0].SubSets[0];
+    shadowSubset.AlphaMode = 0;
+    shadowSubset.TransmissionFactor = 0.0f;
+    shadowSubset.key = ShaderKey(ShaderKey::HAS_NORMALS | ShaderKey::HAS_TEXCOORD0);
+    MaterialAsset shadowMaterial;
+    shadowMaterial.params.alphaMode = 0;
+    shadowMaterial.params.transmissionFactor = 0.0f;
+    shadowSubset.matAsset = &shadowMaterial;
+
+    PrimitiveInst shadowMesh;
+    shadowMesh.CreateInstance(&shadowPrimitive, &viewProjection);
+    shadowMesh.Update();
+    Camera shadowMainCam;
+    Camera shadowLightCam;
+    XMatIdentity(shadowLightCam.View);
+    XMatIdentity(shadowLightCam.Projection);
+    XMatIdentity(shadowLightCam.VP);
+
+    const auto shadowPath = files.Add("_shadow_cache.json");
+    {
+      std::ofstream output(shadowPath);
+      output << R"({
+        "render_targets": [
+          {"name":"DepthPass","color_count":0,"color_format":"NONE","depth_format":"F32","size":[64,64]}
+        ],
+        "passes": [{
+          "name":"Shadow Depth","target":"DepthPass","clear":true,
+          "state":{"depth_stencil":"READ_WRITE","cull_face":"BACK_FACES"},
+          "camera":"light",
+          "draws":[{"type":"mesh","mesh_indices":[],"signature":"SHADOW_MAP_PASS"}],
+          "post_state":{"cull_face":"FRONT_FACES"}
+        }]
+      })";
+      output.close();
+    }
+    RenderGraph shadowGraph;
+    Require(shadowGraph.Load(shadowPath.string()), "shadow cache fixture did not load");
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not allocate");
+    const auto clearEvents = [&]() {
+      return static_cast<unsigned>(std::count(driver.events.begin(), driver.events.end(), "clear"));
+    };
+    const auto runShadow = [&]() {
+      driver.events.clear();
+      shadowGraph.Execute(&driver, props, &shadowMesh, 1, quads, &shadowMainCam, &shadowLightCam,
+                          nullptr, environment, -1);
+    };
+
+    runShadow();
+    Require(shadowPrimitive.draws == 1 && clearEvents() == 1,
+      "first shadow pass did not draw and clear its map");
+    runShadow();
+    Require(shadowPrimitive.draws == 2 && clearEvents() == 1,
+      "first still frame did not build/store the large part and redraw");
+    runShadow();
+    Require(shadowPrimitive.draws == 2 && clearEvents() == 0,
+      "unchanged shadow map was redrawn or cleared");
+
+    const auto expectRedraw = [&](const char* message) {
+      const unsigned before = shadowPrimitive.draws;
+      runShadow();
+      Require(shadowPrimitive.draws == before + 1, message);
+    };
+    const auto expectKeep = [&](const char* message) {
+      const unsigned before = shadowPrimitive.draws;
+      runShadow();
+      Require(shadowPrimitive.draws == before && clearEvents() == 0, message);
+    };
+
+    shadowGraph.InvalidateShadowCache();
+    expectRedraw("explicit shadow cache invalidation did not redraw");
+    expectRedraw("explicit shadow cache invalidation did not rebuild the large part");
+    expectKeep("shadow map was not cached again after invalidation");
+
+    // State-machine trace: moving -> still -> still -> still -> material change -> still.
+    shadowMesh.TranslateAbsolute(2.0f, 0.0f, 0.0f);
+    shadowMesh.Update();
+    expectRedraw("moving caster did not redraw the shadow map");
+    expectRedraw("first still frame did not build/store the large part and redraw");
+    expectKeep("second still frame did not keep the shadow map");
+    expectKeep("third still frame did not keep the shadow map");
+    shadowMaterial.params.alphaCutoff = 0.25f;
+    expectRedraw("material parameter change did not invalidate the shadow map");
+    expectKeep("still frame after material change did not keep the shadow map");
+
+    shadowMesh.Visible = false;
+    const unsigned beforeHide = shadowPrimitive.draws;
+    runShadow();
+    Require(shadowPrimitive.draws == beforeHide, "hidden caster was still drawn into the shadow map");
+    shadowMesh.Visible = true;
+    expectRedraw("caster visibility change did not invalidate the shadow map");
+    expectRedraw("first still frame after visibility change did not rebuild the large part");
+    expectKeep("shadow map was not cached after visibility change");
+
+    shadowSubset.key.bits |= ShaderKey::DIFFUSE_MAP;
+    expectRedraw("material shader key change did not invalidate the shadow map");
+    expectKeep("still frame after material shader key change did not keep the shadow map");
+
+    shadowLightCam.VP.m41 += 0.5f;
+    expectRedraw("light camera change did not invalidate the shadow map");
+    Light sun{};
+    sun.Type = LIGHT_DIRECTIONAL;
+    sun.Direction = XVECTOR3(0.0f, -1.0f, 0.0f);
+    sun.Color = XVECTOR3(1.0f, 1.0f, 1.0f);
+    sun.Enabled = 1;
+    sun.Intensity = 1.0f;
+    props.Lights.push_back(sun);
+    expectRedraw("light change did not invalidate the shadow map");
+    props.Lights[0].Color = XVECTOR3(0.5f, 1.0f, 1.0f);
+    expectRedraw("light colour change did not invalidate the shadow map");
+
+    props.PCFScale += 0.5f;
+    expectRedraw("shadow quality change did not invalidate the shadow map");
+    props.ShadowMapResolution = 512.0f;
+    expectRedraw("shadow resolution change did not invalidate the shadow map");
+    props.SSAOKernel.Radius += 0.25f;
+    expectRedraw("non-shadow quality setting change did not invalidate the shadow map");
+
+    shadowGraph.DisablePass("Shadow Depth");
+    const unsigned beforeDisable = shadowPrimitive.draws;
+    runShadow();
+    Require(shadowPrimitive.draws == beforeDisable, "disabled shadow pass still drew");
+    shadowGraph.EnablePass("Shadow Depth");
+    expectRedraw("enabling the shadow pass did not redraw the shadow map");
+    expectRedraw("first still frame after pass re-enable did not rebuild the large part");
+    expectKeep("shadow map was not cached after pass re-enable");
+
+    props.ToogleShadow = 0;
+    runShadow();
+    props.ToogleShadow = 1;
+    expectRedraw("toggling shadows off and on did not redraw the shadow map");
+
+    shadowGraph.DestroyRenderTargets(&driver);
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not recreate");
+    expectRedraw("target resize/recreate did not redraw the shadow map");
+    expectRedraw("first still frame after target recreate did not rebuild the large part");
+    expectKeep("shadow map was not cached after target recreate");
+
+    Require(shadowGraph.Load(shadowPath.string()), "shadow cache fixture did not reload");
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not allocate after reload");
+    expectRedraw("shadow graph reload did not redraw the shadow map");
+    expectRedraw("first still frame after graph reload did not rebuild the large part");
+    expectKeep("shadow map was not cached after graph reload");
+    shadowGraph.DestroyRenderTargets(&driver);
+  }
 }
+
 
 void TestTypedComputeGraphValidation() {
   TempSceneFiles files;

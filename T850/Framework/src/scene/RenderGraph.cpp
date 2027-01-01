@@ -7,6 +7,7 @@
 #include <scene/ShadowSystem.h>
 #include <scene/PrimitiveInstance.h>
 #include <scene/RenderSkinnedMesh.h>
+#include <scene/MutableMesh.h>
 #include <scene/RenderQueue.h>     // MeshDrawStateTracker
 #include <utils/Camera.h>
 #include <video/BaseDriver.h>
@@ -38,6 +39,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <optional>
 #include <set>
 
@@ -269,6 +271,421 @@ RenderPassKind RenderGraph::ResolvePassKind(const std::string& name) {
   return RenderPassKind::Normal;
 }
 
+bool RenderGraph::IsShadowPass(const RenderPassDesc& pass) {
+  if (ResolvePassKind(pass.kind) == RenderPassKind::ShadowDepth) return true;
+  // Legacy graphs without a pass kind: recognize their shadow-depth pass by
+  // its mesh draw signature.
+  if (pass.execution != "graphics" || pass.draws.empty()) return false;
+  for (const DrawCmd& draw : pass.draws) {
+    if (draw.type != "mesh" || draw.signature != "SHADOW_MAP_PASS") return false;
+  }
+  return true;
+}
+
+void RenderGraph::InvalidateShadowCache() {
+  m_shadowSmallValid = false;
+  m_shadowLargeValid = false;
+  m_shadowCacheKeptLastFrame = false;
+  m_shadowSmallKey.clear();
+  m_shadowLargeKey.clear();
+  m_shadowBonePoses.clear();
+}
+
+namespace {
+
+// Exact byte writer shared by the small and large shadow-cache key parts.
+struct ShadowKeyWriter {
+  std::vector<uint8_t>& out;
+  explicit ShadowKeyWriter(std::vector<uint8_t>& target) : out(target) {}
+
+  void put(const void* data, std::size_t bytes) {
+    if (bytes == 0 || data == nullptr) return;
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    out.insert(out.end(), p, p + bytes);
+  }
+  template <typename T>
+  void putVal(const T& value) { put(&value, sizeof(value)); }
+  void putString(const std::string& value) {
+    const uint64_t size = static_cast<uint64_t>(value.size());
+    put(&size, sizeof(size));
+    if (size > 0) put(value.data(), static_cast<std::size_t>(size));
+  }
+  void putVec(const XVECTOR3& value) {
+    put(&value.x, sizeof(float));
+    put(&value.y, sizeof(float));
+    put(&value.z, sizeof(float));
+  }
+  void putMatrix(const XMATRIX44& m) { put(m.m, sizeof(m.m)); }
+  void putCamera(const ::Camera& cam) {
+    putVec(cam.Eye); putVec(cam.Look); putVec(cam.Right); putVec(cam.Up);
+    putMatrix(cam.View); putMatrix(cam.Projection); putMatrix(cam.VP);
+    putVal(cam.NPlane); putVal(cam.FPlane); putVal(cam.Fov); putVal(cam.AspectRatio);
+    putVal(cam.Width); putVal(cam.Height);
+    const uint8_t flags = static_cast<uint8_t>(
+        (cam.LeftHanded ? 1u : 0u) | (cam.Ortho ? 2u : 0u) |
+        (cam.PortraitHorizontalFov ? 4u : 0u));
+    putVal(flags);
+  }
+  void putLight(const Light& light) {
+    putString(light.Id); putString(light.Name);
+    putVec(light.Position); putVec(light.Direction); putVec(light.Color);
+    putVal(light.Type); putVal(light.Enabled); putVal(light.radius); putVal(light.Intensity);
+  }
+  void putState(const StateDesc& st) {
+    putString(st.depth_stencil); putString(st.cull_face); putString(st.blend);
+  }
+  void putPoolAlloc(const PoolAlloc& alloc) {
+    putVal(alloc.poolId); putVal(alloc.offsetElems); putVal(alloc.count);
+  }
+};
+
+} // namespace
+
+bool RenderGraph::BuildShadowCacheSmallKey(
+    BaseDriver* driver, const SceneProps& props,
+    PrimitiveInst* meshes, int meshCount,
+    ::Camera* mainCam, ::Camera* lightCam,
+    std::vector<uint8_t>& out, bool& boneChanged) {
+  boneChanged = false;
+  return BuildShadowCachePart(driver, props, meshes, meshCount, mainCam, lightCam,
+                              false, out, boneChanged);
+}
+
+bool RenderGraph::BuildShadowCacheLargeKey(
+    BaseDriver* driver, const SceneProps& props,
+    PrimitiveInst* meshes, int meshCount,
+    ::Camera* mainCam, ::Camera* lightCam,
+    std::vector<uint8_t>& out) {
+  bool ignoredBoneChanged = false;
+  return BuildShadowCachePart(driver, props, meshes, meshCount, mainCam, lightCam,
+                              true, out, ignoredBoneChanged);
+}
+
+bool RenderGraph::BuildShadowCachePart(
+    BaseDriver* driver, const SceneProps& props,
+    PrimitiveInst* meshes, int meshCount,
+    ::Camera* mainCam, ::Camera* lightCam,
+    bool largePart, std::vector<uint8_t>& out, bool& boneChanged) {
+  if (!driver) return false;
+  out.clear();
+  ShadowKeyWriter writer(out);
+  const auto put = [&writer](const void* data, std::size_t bytes) { writer.put(data, bytes); };
+  const auto putVal = [&writer](const auto& value) { writer.putVal(value); };
+  const auto putString = [&writer](const std::string& value) { writer.putString(value); };
+  const auto putVec = [&writer](const XVECTOR3& value) { writer.putVec(value); };
+  const auto putMatrix = [&writer](const XMATRIX44& m) { writer.putMatrix(m); };
+  const auto putCamera = [&writer](const ::Camera& cam) { writer.putCamera(cam); };
+  const auto putLight = [&writer](const Light& light) { writer.putLight(light); };
+  const auto putState = [&writer](const StateDesc& st) { writer.putState(st); };
+  const auto putPoolAlloc = [&writer](const PoolAlloc& alloc) { writer.putPoolAlloc(alloc); };
+  bool boneChangedLocal = false;
+  std::size_t boneOccurrence = 0;
+
+  if (!largePart) {
+    // Quality / shadow settings that can change the shadow pass or its shaders.
+    putVal(props.ToogleShadow); putVal(props.ToogleSSAO); putVal(props.ToogleDOF);
+    putVal(props.ToogleParallax); putVal(props.ToogleParallaxShadow); putVal(props.ToogleGodRays);
+    putVal(props.FrustumCullingEnabled); putVal(props.PointLightsEnabled);
+    putVal(props.CascadeDebugRegionsEnabled); putVal(props.CascadeDebugOpacity);
+    putVal(props.ShadowBias); putVal(props.ShadowMin); putVal(props.ShadowMapResolution);
+    putVal(props.PCFScale); putVal(props.PCFSamples);
+    putVal(props.ParallaxLowSamples); putVal(props.ParallaxHighSamples); putVal(props.ParallaxHeight);
+    putVal(props.ParallaxShadowMinLayers); putVal(props.ParallaxShadowMaxLayers);
+    putVal(props.ParallaxShadowSoftness); putVal(props.ParallaxShadowStrength);
+    putVal(props.LightRadiusScale); putVal(props.LightIntensityScale); putVal(props.LightVolumeSteps);
+    putVal(props.GoodRaysResolution);
+    putVal(props.SSAOKernel.KernelSize); putVal(props.SSAOKernel.Radius);
+    putVal(props.DOF_Near_Samples_squared); putVal(props.DOF_Far_Samples_squared);
+
+    // Lights and light cameras.
+    putVal(props.Lights.size());
+    for (const Light& light : props.Lights) putLight(light);
+    putVal(props.pLightCameras.size());
+    for (const ::Camera* cam : props.pLightCameras) {
+      const uint8_t has = cam ? 1u : 0u;
+      putVal(has);
+      if (cam) putCamera(*cam);
+    }
+
+    // CSM projections / cascade setup and their resolved cameras.
+    putVal(props.Shadows.projections.size());
+    for (const ShadowProjectionRuntime& projection : props.Shadows.projections) {
+      const ShadowProjectionDesc& desc = projection.resolvedDesc;
+      putString(desc.id); putString(desc.light_id); putVal(desc.legacy_light_index);
+      putString(desc.technique); putString(desc.target); putVal(desc.enabled);
+      putVal(desc.resolution); putVal(desc.cascade_count); putVal(desc.split_lambda);
+      putVal(desc.near_distance); putVal(desc.far_distance);
+      putVal(desc.caster_depth_padding); putVal(desc.blend_fraction);
+      putVal(desc.point_near_distance); putVal(desc.point_far_distance);
+      putVal(projection.resolvedLightIndex); putVal(projection.viewCount);
+      putVal(projection.atlasColumns); putVal(projection.atlasRows);
+      putVal(projection.atlasWidth); putVal(projection.atlasHeight);
+      put(projection.splitBoundaries, sizeof(projection.splitBoundaries));
+      const int views = (std::min)(projection.viewCount, kMaxShadowViewsPerProjection);
+      for (int view = 0; view < views; ++view) {
+        const ShadowViewRuntime& v = projection.views[view];
+        putVal(static_cast<uint8_t>(v.kind)); putVal(v.subresource);
+        putVal(v.viewport.x); putVal(v.viewport.y); putVal(v.viewport.width); putVal(v.viewport.height);
+        putCamera(v.camera);
+        putMatrix(v.viewProjection);
+        putVal(v.atlasScaleBias.scaleX); putVal(v.atlasScaleBias.scaleY);
+        putVal(v.atlasScaleBias.biasX); putVal(v.atlasScaleBias.biasY);
+        for (int corner = 0; corner < 8; ++corner) putVec(v.frustumCorners[corner]);
+      }
+    }
+  }
+
+  bool anyEnabledShadowPass = false;
+  for (const GraphNode& node : m_nodes) {
+    const RenderPassDesc& pass = *node.desc;
+    if (!IsShadowPass(pass)) continue;
+    const bool disabled = m_disabledPasses.count(pass.name) != 0;
+    if (!largePart) putVal(static_cast<uint8_t>(disabled ? 1u : 0u));
+    if (disabled) continue;
+    anyEnabledShadowPass = true;
+    // Only simple graphics mesh shadow passes are cached; anything else (compute,
+    // cube faces, texture inputs, callbacks, environment binding) redraws conservatively.
+    if (pass.execution != "graphics" || pass.cube_faces != 0 || !pass.inputs.empty() ||
+        pass.draws.empty() || pass.bind_environment_map) return false;
+    if (node.rt_handle < 0 || node.rt_handle >= static_cast<int>(driver->RTs.size()) ||
+        !driver->RTs[node.rt_handle]) return false;
+    if (!largePart) {
+      const BaseRT* rt = driver->RTs[node.rt_handle];
+      putVal(node.rt_handle); putVal(rt->w); putVal(rt->h); putVal(rt->number_RT);
+      putVal(rt->color_format); putVal(rt->depth_format); putVal(rt->GenMips);
+      putVal(rt->AllowUnorderedAccess);
+      putVal(rt->perColorFormats.size());
+      for (int format : rt->perColorFormats) putVal(format);
+
+      putString(pass.name); putString(pass.target); putString(pass.kind); putString(pass.camera);
+      putString(pass.shadow_projection);
+      putVal(pass.shadow_projection_index); putVal(pass.shadow_view_index);
+      putVal(static_cast<uint8_t>(pass.shadow_view_kind)); putVal(pass.shadow_subresource);
+      put(pass.viewport.data(), sizeof(pass.viewport));
+      putVal(pass.push); putVal(pass.pop); putVal(pass.clear);
+      put(pass.clear_color.data(), sizeof(pass.clear_color)); putVal(pass.clear_depth);
+      putState(pass.state); putState(pass.post_state);
+      putVal(pass.active_light_camera); putVal(pass.gauss_kernel);
+      putVal(pass.cube_faces); putString(pass.per_face_camera);
+
+      const ::Camera* selectedCamera = nullptr;
+      if (pass.shadow_projection_index >= 0 && pass.shadow_view_index >= 0 &&
+          pass.shadow_projection_index < static_cast<int>(props.Shadows.projections.size())) {
+        const ShadowProjectionRuntime& projection = props.Shadows.projections[pass.shadow_projection_index];
+        if (pass.shadow_view_index < projection.viewCount)
+          selectedCamera = &projection.views[pass.shadow_view_index].camera;
+      }
+      if (!selectedCamera && pass.camera == "light" && lightCam) selectedCamera = lightCam;
+      else if (!selectedCamera && pass.camera == "main" && mainCam) selectedCamera = mainCam;
+      if (!selectedCamera) selectedCamera = props.GetPrimaryCamera();
+      if (!selectedCamera) return false;
+      putCamera(*selectedCamera);
+
+      putVal(pass.draws.size());
+    }
+    for (const DrawCmd& draw : pass.draws) {
+      if (!largePart) {
+        putString(draw.type); putString(draw.signature); putString(draw.callback);
+        putVal(draw.extra_signatures.size());
+        for (const std::string& extra : draw.extra_signatures) putString(extra);
+        putVal(draw.mesh_indices.size());
+        for (int index : draw.mesh_indices) putVal(index);
+      }
+      if (draw.type != "mesh") return false;
+      ShaderKey signature = ResolveSignature(draw.signature);
+      for (const std::string& extra : draw.extra_signatures)
+        signature.bits |= ResolveSignature(extra).bits;
+      if (!largePart) putVal(signature.bits);
+
+      const auto emitMesh = [&](int meshIndex) -> bool {
+        if (!meshes || meshIndex < 0 || meshIndex >= meshCount) return true;
+        const PrimitiveInst& inst = meshes[meshIndex];
+        const bool hasBase = inst.pBase != nullptr;
+        const uint8_t visibleByte = inst.Visible ? 1u : 0u;
+        const bool drawable = visibleByte && hasBase &&
+            inst.AllowsPass(signature.getPass()) &&
+            inst.pBase->MayDrawInPass(signature.getPass());
+        // Non-drawable/hidden casters contribute nothing to either part: any change
+        // that makes them drawn (or hides a drawn caster) adds or removes their entry.
+        if (!drawable) return true;
+
+        if (!largePart) {
+          putVal(meshIndex);
+          putVal(inst.pBase);
+          putVal(visibleByte);
+          put(inst.Final.m, sizeof(inst.Final.m));
+          putVal(inst.PersistentFeatureBits);
+          putVal(inst.DrawPassMask);
+          putVal(inst.InstanceMaterialMaps);
+
+          const RenderSkinnedMesh* skinned = inst.GetSkinnedMesh();
+          const uint8_t isSkinned = skinned ? 1u : 0u;
+          putVal(isSkinned);
+          if (skinned) {
+            const bool hasSkin = skinned->HasSkinData();
+            const uint8_t hasSkinByte = hasSkin ? 1u : 0u;
+            const uint8_t quatByte = skinned->GetUseQuatSkinning() ? 1u : 0u;
+            const uint8_t snapshotByte = skinned->HasSnapshotBoneMatrices() ? 1u : 0u;
+            putVal(hasSkinByte); putVal(quatByte);
+            putVal(skinned->GetBoneTextureWidth()); putVal(snapshotByte);
+            if (hasSkin) {
+              const std::vector<float>& boneData = skinned->GetBoneTextureData();
+              bool differs = boneOccurrence >= m_shadowBonePoses.size();
+              if (!differs) {
+                const std::vector<float>& stored = m_shadowBonePoses[boneOccurrence];
+                differs = stored.size() != boneData.size() ||
+                          (!boneData.empty() &&
+                           std::memcmp(stored.data(), boneData.data(),
+                                       boneData.size() * sizeof(float)) != 0);
+              }
+              if (differs) {
+                boneChangedLocal = true;
+                if (boneOccurrence >= m_shadowBonePoses.size())
+                  m_shadowBonePoses.push_back(boneData);
+                else
+                  m_shadowBonePoses[boneOccurrence] = boneData;
+              }
+              ++boneOccurrence;
+            }
+          }
+
+          if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
+            putVal(static_cast<uint8_t>(2));
+            putVal(mutableMesh->GeometryRevision());
+          } else if (dynamic_cast<const RenderMesh*>(inst.pBase)) {
+            putVal(static_cast<uint8_t>(1));
+          } else {
+            putVal(static_cast<uint8_t>(0));
+          }
+          return true;
+        }
+
+        putVal(meshIndex);
+        putVal(inst.EntityId);
+        putVal(inst.m_brightness);
+        putVal(inst.m_fParallaxLowSamples); putVal(inst.m_fParallaxHighSamples);
+        putVal(inst.m_fParallaxHeight);
+        // Persistent material slots only: 7/9 are transient scene depth/color inputs and
+        // 10..15 are environment slots, which the shadow shader does not read.
+        for (int slot = 0; slot < MaxPrimitiveTextures; ++slot) {
+          if (slot == 7 || slot == 9 || (slot >= 10 && slot <= 15)) continue;
+          Texture* texture = inst.Textures[slot];
+          putVal(texture);
+        }
+
+        if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
+          putVal(static_cast<uint8_t>(2));
+          putVal(mutableMesh->Version());
+          const uint8_t ready = mutableMesh->Ready() ? 1u : 0u;
+          putVal(ready);
+          putVal(mutableMesh->VertexCount()); putVal(mutableMesh->IndexCount());
+          const MutableMeshSnapshot& snapshot = mutableMesh->Snapshot();
+          putVal(snapshot.version);
+          putVal(snapshot.vertices.size()); putVal(snapshot.indices.size());
+          putVec(snapshot.localBounds.vMin); putVec(snapshot.localBounds.vMax);
+          putVal(snapshot.sections.size());
+          for (const MutableMeshSection& section : snapshot.sections) {
+            putVal(section.firstIndex); putVal(section.indexCount); putVal(section.materialIndex);
+          }
+          putVal(snapshot.materials.size());
+          for (const MutableMeshMaterial& material : snapshot.materials) {
+            putVec(material.baseColor); putVec(material.emissiveColor);
+            putVal(material.metallic); putVal(material.roughness); putVal(material.alphaCutoff);
+            putVal(static_cast<uint8_t>(material.alphaMode));
+            const uint8_t doubleSided = material.doubleSided ? 1u : 0u;
+            const uint8_t usesTexture = material.usesBaseColorTexture ? 1u : 0u;
+            putVal(doubleSided); putVal(usesTexture);
+            putString(material.baseColorTexture);
+          }
+        } else if (const RenderMesh* mesh = dynamic_cast<const RenderMesh*>(inst.pBase)) {
+          putVal(static_cast<uint8_t>(1));
+          putVal(mesh->m_asset);
+          putVal(mesh->Info.size());
+          for (const RenderMesh::MeshInfo& info : mesh->Info) {
+            const uint8_t visible = info.visible ? 1u : 0u;
+            putVal(visible);
+            putVal(info.VertexSize); putVal(info.NumVertex);
+            putVal(info.IB); putVal(info.VB);
+            putPoolAlloc(info.vbPoolAlloc);
+            putVec(info.bounds.min); putVec(info.bounds.max);
+            putVal(info.SubSets.size());
+            for (const RenderMesh::SubSetInfo& subset : info.SubSets) {
+              putVal(subset.key.bits);
+              putVal(subset.IB);
+              const uint8_t ib32 = subset.IB32Bit ? 1u : 0u;
+              putVal(ib32);
+              putVal(subset.VertexStart); putVal(subset.NumVertex);
+              putVal(subset.TriStart); putVal(subset.NumTris);
+              putVal(subset.VertexSize);
+              const uint8_t aligned = subset.bAlignedVertex ? 1u : 0u;
+              const uint8_t fresnel = subset.bUseFresnel ? 1u : 0u;
+              putVal(aligned); putVal(fresnel);
+              putPoolAlloc(subset.ibPoolAlloc);
+              putVal(subset.meshAssetSubmeshIndex);
+              putVec(subset.bounds.min); putVec(subset.bounds.max);
+              const MaterialAsset* mat = subset.matAsset;
+              putVal(mat);
+              if (mat) {
+                putVal(mat->contentHash); putVal(mat->featureKey.bits);
+                put(&mat->params, sizeof(mat->params));
+                for (int slot = 0; slot < static_cast<int>(MatTexSlot::Count); ++slot)
+                  putVal(mat->textures[slot]);
+              }
+              // Legacy material fields (the fallback draw path reads these when matAsset
+              // is null; hashing them also keeps the key tied to actual subset state).
+              putVal(subset.DiffuseTex); putVal(subset.SpecularTex); putVal(subset.GlossfTex);
+              putVal(subset.NormalTex); putVal(subset.ReflectTex); putVal(subset.ParalaxTex);
+              putVal(subset.MetallicTex); putVal(subset.EmissiveTex); putVal(subset.SheenColorTex);
+              putVal(subset.SheenRoughnessTex); putVal(subset.ClearcoatTex);
+              putVal(subset.ClearcoatRoughnessTex); putVal(subset.OcclusionTex);
+              putVal(subset.SpecularFactorTex); putVal(subset.SpecularColorTex);
+              putVal(subset.TransmissionTex); putVal(subset.LightmapTex);
+              putVec(subset.AmbientColor); putVec(subset.DiffuseColor); putVec(subset.SpecularColor);
+              putVec(subset.PBRParams); putVec(subset.Intensities); putVec(subset.EmissiveColor);
+              putVal(subset.MatID); putVal(subset.AlphaMode); putVal(subset.AlphaCutoff);
+              const uint8_t doubleSided = subset.DoubleSided ? 1u : 0u;
+              const uint8_t unlit = subset.Unlit ? 1u : 0u;
+              putVal(doubleSided); putVal(subset.TransmissionFactor); putVal(subset.IOR);
+              putVal(subset.ClearcoatFactor); putVal(subset.ClearcoatRoughness);
+              putVal(subset.OcclusionStrength); putVec(subset.SheenColor);
+              putVal(subset.SheenRoughness); putVal(unlit);
+              putVal(subset.DiffuseTexCoord); putVal(subset.NormalTexCoord);
+              putVal(subset.MetallicTexCoord); putVal(subset.EmissiveTexCoord);
+              putVal(subset.SheenColorTexCoord); putVal(subset.SheenRoughnessTexCoord);
+              putVal(subset.ClearcoatTexCoord); putVal(subset.ClearcoatRoughnessTexCoord);
+              putVal(subset.OcclusionTexCoord); putVal(subset.SpecularFactorTexCoord);
+              putVal(subset.SpecularColorTexCoord); putVal(subset.TransmissionTexCoord);
+              putVal(subset.NormalScale); putVal(subset.LightmapTexCoord);
+              putVal(subset.LightmapIntensity);
+              putVec(subset.BaseColorUVTransform0); putVec(subset.BaseColorUVTransform1);
+            }
+          }
+        } else {
+          return false;  // unknown primitive: conservative redraw
+        }
+        return true;
+      };
+
+      if (draw.mesh_indices.empty()) {
+        for (int meshIndex = 0; meshIndex < meshCount; ++meshIndex)
+          if (!emitMesh(meshIndex)) return false;
+      } else {
+        for (int meshIndex : draw.mesh_indices)
+          if (!emitMesh(meshIndex)) return false;
+      }
+    }
+  }
+  if (!largePart) {
+    if (boneOccurrence != m_shadowBonePoses.size()) {
+      boneChangedLocal = true;
+      if (boneOccurrence < m_shadowBonePoses.size())
+        m_shadowBonePoses.resize(boneOccurrence);
+    }
+    boneChanged = boneChangedLocal;
+  }
+  return anyEnabledShadowPass;
+}
+
 // ---- Parse "RTName:ATTACHMENT" ----
 
 RenderGraph::ResolvedTexture RenderGraph::ResolveTextureInput(const std::string& source) const {
@@ -364,6 +781,7 @@ bool ResolveLayouts(const RenderGraphDesc& source, RenderGraphDesc& resolved,
 } // namespace
 
 bool RenderGraph::Load(const std::string& path) {
+  InvalidateShadowCache();
   m_disabledPasses.clear();
   m_sourceDesc = RenderGraphDesc{};
   m_effectiveDesc = RenderGraphDesc{};
@@ -995,6 +1413,7 @@ bool RenderGraph::Configure(
   const std::vector<ShadowProjectionOverrideDesc>& baseOverrides,
   const std::vector<ShadowProjectionOverrideDesc>& runtimeOverrides,
   std::string* error) {
+  InvalidateShadowCache();
   // Always restart from the source descriptor, resolving named RT colour layouts again.
   RenderGraphDesc resolvedDesc;
   std::string layoutDiagnostic;
@@ -1246,6 +1665,7 @@ bool RenderGraph::CreateRenderTargets(BaseDriver* driver, const SceneProps& prop
 }
 
 void RenderGraph::DestroyRenderTargets(BaseDriver* driver) {
+  InvalidateShadowCache();
   m_initializedTargetsPending = true;
   // Compute buffers share the RT lifetime.
   m_computeBuffers.clear();
@@ -1835,9 +2255,74 @@ void RenderGraph::Execute(
     if (props.DeferredLightVolumesEnabled) break;
   }
 
+  // Apply the state side effects a skipped shadow pass would leave behind (its
+  // camera selection is scoped and restored by ExecutePass, so drawing is not needed).
+  const auto applySkippedPassState = [&](const RenderPassDesc& pass) {
+    const auto applyState = [&](const StateDesc& st) {
+      const int ds = ResolveDepthStencilState(st.depth_stencil);
+      if (ds >= 0) driver->SetDepthStencilState(static_cast<BaseDriver::DepthStencilStates>(ds));
+      const int cf = ResolveCullFace(st.cull_face);
+      if (cf >= 0) driver->SetCullFace(static_cast<BaseDriver::FaceCulling>(cf));
+      const int bs = ResolveBlendState(st.blend);
+      if (bs >= 0) driver->SetBlendState(static_cast<BaseDriver::BlendStates>(bs));
+    };
+    applyState(pass.state);
+    applyState(pass.post_state);
+    if (pass.active_light_camera >= 0) props.ActiveLightCamera = pass.active_light_camera;
+    if (pass.gauss_kernel >= 0) props.ActiveGaussKernel = pass.gauss_kernel;
+  };
+
+  bool keepShadowMaps = false;
+  if (!shadowsEnabled) {
+    InvalidateShadowCache();
+  } else {
+    bool boneChanged = false;
+    if (!BuildShadowCacheSmallKey(driver, props, meshes, meshCount, mainCam, lightCam,
+                                  m_shadowSmallScratch, boneChanged)) {
+      m_shadowSmallValid = false;
+      m_shadowLargeValid = false;
+      m_shadowSmallKey.clear();
+      m_shadowLargeKey.clear();
+      m_shadowBonePoses.clear();
+    } else {
+      const bool smallEqual = m_shadowSmallValid && !boneChanged &&
+                              m_shadowSmallScratch == m_shadowSmallKey;
+      if (!smallEqual) {
+        // Small part changed (or there is no previous small part): redraw and
+        // invalidate the stored large part. The small build already updated the
+        // stored bone poses to the new frame's data.
+        m_shadowSmallKey = m_shadowSmallScratch;
+        m_shadowSmallValid = true;
+        m_shadowLargeValid = false;
+      } else if (!BuildShadowCacheLargeKey(driver, props, meshes, meshCount,
+                                           mainCam, lightCam, m_shadowLargeScratch)) {
+        // Unsupported primitive: keep redrawing conservatively.
+        m_shadowLargeValid = false;
+      } else if (!m_shadowLargeValid) {
+        // Small part settled but the large part has not been stored yet: build and
+        // store it and redraw once more so the next frame can compare and keep.
+        m_shadowLargeKey = m_shadowLargeScratch;
+        m_shadowLargeValid = true;
+      } else if (m_shadowLargeScratch == m_shadowLargeKey) {
+        keepShadowMaps = true;
+      } else {
+        // Large part differs (e.g. material or mesh parameters changed while the
+        // frame-varying inputs stayed equal): redraw and store the new large part.
+        m_shadowLargeKey = m_shadowLargeScratch;
+      }
+    }
+  }
+
+  std::size_t shadowPassesKept = 0;
   for (const auto& node : m_nodes) {
     if (m_disabledPasses.count(node.desc->name)) continue;
     if (!shadowsEnabled && ResolvePassKind(node.desc->kind) == RenderPassKind::ShadowDepth) continue;
+    if (keepShadowMaps && IsShadowPass(*node.desc)) {
+      T8_TELEMETRY_ADD("render.pass.shadow_kept", 1.0);
+      applySkippedPassState(*node.desc);
+      ++shadowPassesKept;
+      continue;
+    }
     if (!shadowsEnabled && !ssaoEnabled &&
         (node.desc->name == "Shadow Accumulation" ||
          node.desc->name == "Shadow Blur V" ||
@@ -1850,6 +2335,13 @@ void RenderGraph::Execute(
     ExecutePass(node, driver, props, meshes, meshCount, quads,
           mainCam, lightCam, omniCams, envMaps, finalOutputRT, customDraw);
   }
+  if (keepShadowMaps && !m_shadowCacheKeptLastFrame) {
+    T8_LOG_INFO("[RenderGraph] Shadow depth map kept: inputs unchanged (%zu pass(es) skipped)",
+                shadowPassesKept);
+  } else if (!keepShadowMaps && m_shadowCacheKeptLastFrame) {
+    T8_LOG_DEBUG("[RenderGraph] Shadow depth map redrawn: inputs changed");
+  }
+  m_shadowCacheKeptLastFrame = keepShadowMaps;
   if (mainCam && !props.pCameras.empty()) {
     props.SetPrimaryCamera(mainCam);
   }

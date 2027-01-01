@@ -79,6 +79,7 @@ Do not fix a frame-index mismatch by adding an unexplained extra buffer slot. Pr
 - CPU snapshots are optional only when no caller needs their geometry after upload; retain counts, bounds, sections, materials, and version explicitly.
 - Never destroy a Vulkan/D3D12 resource merely because recording finished; GPU execution is asynchronous.
 - Render-graph resources read before a graph writer must declare `initialized: true`; the graph performs one deterministic zero clear after allocation/recreation before the first pass.
+- Render-graph shadow caching relies on persistent render-target contents: a skipped shadow pass issues no target push/load, clear, pop or resource recreation, so the backend must not clear or recycle an offscreen depth target outside its passes while frames are in flight. `DestroyRenderTargets()`/resize/load/`Configure()` and pass toggles invalidate both parts of the small/large shadow key (and stored bone poses) so the first frame redraws and the first still frame rebuilds the large part before keeping; any new clear, target replacement or two-frame-in-flight alias that discards contents must trigger the same invalidation.
 
 ## 4. Upload Path
 
@@ -301,7 +302,7 @@ State:
 - resource copies retained and reclaimed;
 - peak memory before/after;
 - validation/debug-layer result;
-- first-frame, replacement, resize, and teardown checks as applicable;
+- first-frame, replacement, resize, and teardown checks as applicable, including unchanged shadow-map skip followed by caster/light/quality/resize invalidation;
 - D3D11/D3D12/Vulkan/GL smoke results;
 - deterministic image result;
 - unavailable platform gates and remaining risk.

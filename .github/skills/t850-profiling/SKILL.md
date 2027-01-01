@@ -104,6 +104,21 @@ Scopes are engine-wide and must use identical names on all five backends.
 
 Anything not on this list needs justification before it is added.
 
+The unchanged-shadow cache publishes a counter, not a scope: `render.pass.shadow_kept`
+counts skipped shadow-depth passes per frame (1 for scene 8's static sun pass, 4 for
+Minecraft's generated CSM atlas after chunk streaming settles). `render.pass.count` counts
+executed passes only, so `render.pass.count + render.pass.shadow_kept` compares pass work
+against a build without the cache; a frame with no `render.pass.shadow_kept` redrew its
+shadow map (or has no shadow pass). The `[RenderGraph] Shadow depth map kept` log line is
+emitted once when the graph enters the kept state; changing a caster, light, camera,
+resolution or quality setting re-enters redraw and logs at debug level. The shadow key has
+a small per-frame part and a large mesh/material part built only when the small part
+matches the previous frame: a small-part change (moving caster, light camera, bone pose,
+geometry revision) redraws and invalidates the stored large part, so the first still frame
+after movement stops redraws once more to rebuild/store it and the following still frame
+can keep again. Moving scenes pay only the small part; kept scenes (5 and 8) rebuild and
+compare the large part every kept frame.
+
 `T8_CPU_WORK` is the explicit fixed-slot sum for fragmented culling, animation,
 camera, query, agent, upload-batch and worker-decode CPU work. It is labelled
 `accumulatedWork` in reports,

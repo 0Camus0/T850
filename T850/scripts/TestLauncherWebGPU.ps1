@@ -441,8 +441,14 @@ function Test-BallTextureManifest {
     # Run it as a child process: `exit` inside a dot-sourced/piped script does not reliably reach
     # $LASTEXITCODE in the caller, and this check lives or dies by that exit code.
     $shell = (Get-Process -Id $PID).Path
-    $output = @(& $shell -NoProfile -File $script -SkipDisk 2>&1 | ForEach-Object { [string]$_ })
-    $exitCode = $LASTEXITCODE
+    $savedErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $shell -NoProfile -File $script -SkipDisk 2>&1 | ForEach-Object { [string]$_ })
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
+    }
     Assert-True ($exitCode -eq 0) "check_ball_textures.ps1 -SkipDisk exited ${exitCode}`n$($output -join [Environment]::NewLine)"
     Write-Output ($output | Select-Object -Last 1)
 }

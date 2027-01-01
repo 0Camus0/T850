@@ -218,16 +218,26 @@ ctest --test-dir .\build\dawn-package -C Release --output-on-failure --parallel 
 
 The two permutation tests run as four parallel parts each (`WgslVertexPermutationsPart1..4`
 and `WgslRecordedPermutationsPart1..4`, configurable with `-DT850_DAWN_PROBE_PARTS=N`), each
-with its own `ctest-*-<Config>/partN` cache directory. Each part prints its entry/stage count
-and writes a result file; `WgslVertexPermutationsSum` and `WgslRecordedPermutationsSum` wait for
-all parts and verify the counts cover every entry exactly once. The recorded-permutation parts
-translate each distinct preprocessed stage source once while still preprocessing and
-contract-checking every entry; the vertex parts translate each task directly. Each part removes
-only its own `permutations-result.txt`/`corpus-result.txt` before doing any work, so a failed or
-skipped part cannot leave an earlier run's result for Sum; `WgslPartitionStaleResult` checks that
-path without translating shaders. Part tests have a
+with its own `ctest-*-<Config>/partN` cache directory. The vertex split uses round-robin task
+ownership with a rotation every partCount tasks, not four contiguous blocks: the 1,027 vertex
+tasks split 257/257/257/256 and every part gets 64 `USE_SKINNING` mesh variants (the whole
+`USE_SKINNING` block was the slow 57 s part of the old split). Each part prints its entry/stage
+count and writes a result file; `WgslVertexPermutationsSum` and `WgslRecordedPermutationsSum`
+wait for all parts and verify the counts cover every entry exactly once and each result carries
+the run id from the run-start marker. The recorded-permutation parts translate each distinct
+preprocessed stage source once while still preprocessing and contract-checking every entry; the
+vertex parts translate each task directly. Before any part runs, the CTest fixture setup tests
+`WgslVertexPermutationsRunStart` and `WgslRecordedPermutationsRunStart` write a fresh random
+`run=<id>` (128-bit hex) to `ctest-*-<Config>/partition-run-start.txt`. Each part reads that
+marker before starting, writes the id it read at its start as `run=<id>` in its result, and
+removes only its own `permutations-result.txt`/`corpus-result.txt` before doing any work, so a
+failed part cannot leave its old result; a part that never starts deletes nothing, but Sum
+rejects its old result because its `run=` id differs from the current marker (and rejects a
+missing marker, a missing `run=` line, or a result from another run). `WgslPartitionStaleResult`
+checks the another-run-id, missing-run-line, missing-marker and failed-part paths and the vertex
+task coverage and balance without translating shaders. Part tests have a
 900 s timeout (more than twice the slowest expected part on the
-4-core x64/ARM64 GitHub runners); the sum checks have 120 s.
+4-core x64/ARM64 GitHub runners); the sum checks and setup tests have 120 s.
 
 Without a test-mode argument, the probe now uses the same WGSL-first/fallback
 policy as `LoadShaderFiles`. Explicit flow selection is available without rebuilding:

@@ -251,10 +251,20 @@ Each capture checks:
 - SHA-256 of retained backbuffer.
 
 Invalid output becomes `invalid_capture`, `failed`, or `timeout`, increments failure count, and makes the script exit 1.
+The manifest is written with the record before an uncaught throw, so a timeout without
+`-ContinueOnError` still leaves `manifest.json` containing `Status=timeout` and the script exits
+non-zero; with `-ContinueOnError` the matrix finishes and the final summary exits 1 when any
+failure was recorded.
+
 The scripts support Windows PowerShell 5.1 and PowerShell 7. The capture script caches the
 process handle (`$null = $process.Handle`) before waiting so `ExitCode` is not empty in 5.1, and
 a timeout stops the started process tree by saved PID (`taskkill /PID <pid> /T /F`, with a
 single-process `Kill()` fallback) instead of the PowerShell-7-only `Process.Kill($true)`.
+`taskkill.exe` runs with a function-local `$ErrorActionPreference = 'Continue'` so stderr from an
+already-exited process cannot become a terminating `NativeCommandError` in Windows PowerShell
+5.1 with a script-level `Stop`. The wait after the tree stop is bounded (10 s): if the process
+is still running the script warns, adds `Process <pid> is still running after tree stop.` to the
+timeout record's `Error`, and continues with the normal timeout failure.
 
 Manifest records:
 
@@ -278,7 +288,9 @@ pwsh -NoProfile -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\buil
 
 Expected: captures report `ExitCode=0` in `capture.json` and `Failed=0`; both comparisons report
 `Comparison failures=0 compared=1 not_comparable=0 missing_candidate=0`, exit 0. Passing
-`-TimeoutSeconds 0` exercises the timeout path (`status=timeout`, exit 1) in either shell.
+`-TimeoutSeconds 0` exercises the timeout path (`manifest.json` `Status=timeout`, exit 1) in
+either shell. Without `-ContinueOnError` the manifest contains the timeout record before the
+script throws; with `-ContinueOnError` the matrix completes and the final summary exits 1.
 
 ## Compare Reference and Candidate
 

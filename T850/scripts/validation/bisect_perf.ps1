@@ -23,7 +23,13 @@ try {
   if ($deleted.Count) { git checkout $Commit -- $deleted }
   Remove-Item "$sourceRoot\Lib\VStuff\Framework\Release\x64\*.pch" -ErrorAction SilentlyContinue
   Push-Location $sourceRoot
-  $build = & $MSBuild T850.sln '/t:Framework;DayScene' /p:Configuration=Release /p:Platform=x64 /m:2 /nologo /v:m 2>&1
+  $savedErrorActionPreference = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = 'Continue'
+    $build = & $MSBuild T850.sln '/t:Framework;DayScene' /p:Configuration=Release /p:Platform=x64 /m:2 /nologo /v:m 2>&1
+  } finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+  }
   Pop-Location
   $errors = @($build | Select-String -Pattern ' error ')
   if ($errors.Count) { $errors | Select-Object -First 5 | ForEach-Object { $_.Line }; throw "build failed at $Commit" }

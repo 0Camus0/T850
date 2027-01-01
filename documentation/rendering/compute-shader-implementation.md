@@ -144,10 +144,12 @@ hand-written twin is another copy that can drift, exactly like the duplicated cb
 **The twins were brought back to parity (2026-11-05).** `VS_Mesh.wgsl` gained `TimeParams` and the
 `FLUID_SURFACE` displacement, and `FS_Mesh.wgsl` gained `CameraVP`, the `Water*` material block and
 the whole water composite (ripples, refraction, absorption, caustics, SSR, foam). The Dawn shader
-probe now reports 19/19 with the four-part parallel `WgslVertexPermutationsPart*` /
-`WgslRecordedPermutationsPart*` tests, their `*Sum` coverage checks over every recorded
-permutation, and `WgslPartitionStaleResult` (each part removes its own old result before running
-so a failed part cannot leave a stale result for Sum), and scenes 3 and 6 render
+probe now reports 21/21 with the four-part parallel `WgslVertexPermutationsPart*` /
+`WgslRecordedPermutationsPart*` tests, their run-start fixture setup tests, their `*Sum` coverage
+checks over every recorded permutation, and `WgslPartitionStaleResult` (each part reads the
+run-start marker, removes its own old result before running and writes the id it read at start;
+Sum compares each result's `run=` id with the marker, so a failed or never-started part cannot
+leave a result from another run for Sum), and scenes 3 and 6 render
 **pixel-identical** back buffers with
 `--shaderFlow auto` and `--shaderFlow wgsl`. Strict `wgsl` still cannot run scene 7 because the new
 fluid compute kernels are HLSL-only (no `.wgsl` twins), which fails loudly instead of rendering

@@ -10,6 +10,7 @@
 #include <wrl/client.h>
 #include "ShaderNumerics.h"
 
+#include <array>
 #include <atomic>
 #include <algorithm>
 #include <bit>
@@ -20,10 +21,13 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <vector>
 
 struct ProbeCacheRecord {
@@ -371,20 +375,70 @@ void PartitionRange(size_t total, unsigned index, unsigned count, size_t& begin,
 }
 
 void WritePartitionResult(const std::filesystem::path& directory, const char* mode,
-                          unsigned index, unsigned count, size_t entries, size_t stages, size_t total) {
+                          unsigned index, unsigned count, size_t entries, size_t stages, size_t total,
+                          const std::string& runId) {
   std::filesystem::create_directories(directory);
   std::ofstream out(directory / (std::string(mode) + "-result.txt"), std::ios::trunc);
   Require(static_cast<bool>(out), "Cannot write partition result for " + directory.string());
   out << "mode=" << mode << "\npart=" << index << "\nparts=" << count
-      << "\nentries=" << entries << "\nstages=" << stages << "\ntotal=" << total << "\n";
+      << "\nentries=" << entries << "\nstages=" << stages << "\ntotal=" << total
+      << "\nrun=" << runId << "\n";
   out.flush();
   Require(static_cast<bool>(out), "Cannot flush partition result for " + directory.string());
 }
 
+std::filesystem::path PartitionRunStartPath(const std::filesystem::path& root) {
+  return root / "partition-run-start.txt";
+}
+
+std::string GeneratePartitionRunId() {
+  // 128 random bits as 32 lowercase hex characters.  No filesystem clock is
+  // involved: Windows file_time_type::clock::now() and NTFS result stamps can
+  // differ by ~15 ms, so comparing file times across processes is unreliable.
+  std::random_device random;
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string id;
+  id.reserve(32);
+  for (int word = 0; word < 4; ++word) {
+    const uint32_t value = static_cast<uint32_t>(random());
+    for (int shift = 28; shift >= 0; shift -= 4)
+      id.push_back(hex[(value >> shift) & 0xFu]);
+  }
+  return id;
+}
+
+void WritePartitionRunStart(const std::filesystem::path& root) {
+  std::error_code error;
+  std::filesystem::create_directories(root, error);
+  Require(!error, "Cannot create partition root " + root.string() + ": " + error.message());
+  const auto marker = PartitionRunStartPath(root);
+  std::ofstream out(marker, std::ios::trunc);
+  Require(static_cast<bool>(out), "Cannot write partition run start marker " + marker.string());
+  out << "run=" << GeneratePartitionRunId() << "\n";
+  out.flush();
+  Require(static_cast<bool>(out), "Cannot flush partition run start marker " + marker.string());
+}
+
+std::string RequirePartitionRunStart(const std::filesystem::path& root) {
+  const auto marker = PartitionRunStartPath(root);
+  std::ifstream in(marker);
+  Require(static_cast<bool>(in),
+          "Missing partition run start marker: " + marker.string() + " (run partition-run-start first)");
+  std::string line;
+  Require(static_cast<bool>(std::getline(in, line)),
+          "Missing run id in partition run start marker: " + marker.string());
+  Require(line.starts_with("run=") && line.size() == 4 + 32 &&
+          line.find_first_not_of("0123456789abcdef", 4) == std::string::npos,
+          "Malformed partition run start marker: " + marker.string());
+  return line.substr(4);
+}
+
 void RemovePartitionResult(const std::filesystem::path& directory, const char* mode) {
-  // Each part clears only its own old result before doing any work, so a part
-  // that fails or never runs cannot leave an earlier run's result for the Sum
-  // test to accept. Other parts' files are untouched.
+  // Each part reads the run-start marker first, then clears only its own old
+  // result before doing any work, so a part that fails cannot leave an earlier
+  // run's result for the Sum test to accept. A part that never starts deletes
+  // nothing; the Sum test catches its old result because its run= id differs
+  // from the current run-start marker. Other parts' files are untouched.
   const auto path = directory / (std::string(mode) + "-result.txt");
   std::error_code error;
   std::filesystem::create_directories(directory, error);
@@ -420,6 +474,7 @@ std::map<std::string, std::string> ReadPartitionResult(const std::filesystem::pa
   for (const char* required : {"part", "parts", "entries", "stages", "total"}) {
     Require(fields.count(required) != 0, std::string("Missing ") + required + " in partition result " + path.string());
   }
+  Require(fields.contains("run") && !fields["run"].empty(), "Missing run in partition result " + path.string());
   return fields;
 }
 
@@ -441,14 +496,33 @@ std::vector<VertexPermutationTask> BuildVertexPermutationTasks() {
   return tasks;
 }
 
+// Round-robin task ownership with a rotation every partCount tasks: each
+// consecutive block of partCount tasks gives every part one task, and the
+// rotation spreads variant feature bits and all skin modes across parts. For
+// four parts the 1,027 vertex tasks split 257/257/257/256, each part gets 64
+// USE_SKINNING mesh variants (the expensive part of the old second block), and
+// every task has exactly one owner.
+unsigned VertexTaskPart(size_t taskIndex, unsigned partCount) {
+  Require(partCount >= 1 && partCount <= 64, "Invalid partition part or count");
+  return static_cast<unsigned>((taskIndex + taskIndex / partCount) % partCount) + 1;
+}
+
+size_t CountVertexTasksInPart(size_t total, unsigned partIndex, unsigned partCount) {
+  size_t count = 0;
+  for (size_t taskIndex = 0; taskIndex < total; ++taskIndex)
+    if (VertexTaskPart(taskIndex, partCount) == partIndex) ++count;
+  return count;
+}
+
 PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirectory,
                                         unsigned partIndex, unsigned partCount) {
+  // Read the run id before doing any work and keep it for the result: if a new
+  // partition-run-start arrives while this part is still translating, the part
+  // must still report the id it started with, not the new marker's id.
+  const auto runId = RequirePartitionRunStart(cacheDirectory.parent_path());
   RemovePartitionResult(cacheDirectory, "permutations");
   const char* flags[]{"USE_NORMALS", "USE_TANGENTS", "USE_BINORMALS", "USE_TEXCOORD0", "USE_TEXCOORD1", "USE_TEXCOORD2", "USE_TEXCOORD3"};
   const auto tasks = BuildVertexPermutationTasks();
-  size_t begin = 0;
-  size_t end = 0;
-  PartitionRange(tasks.size(), partIndex, partCount, begin, end);
   auto& locator = t850::ResourceLocator::Instance();
   std::string sources[2][2];
   for (unsigned familyIndex = 0; familyIndex < 2; ++familyIndex) {
@@ -457,7 +531,8 @@ PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirect
     Require(locator.ReadText(family + ".wgsl", sources[familyIndex][1]), "Missing vertex WGSL");
   }
   unsigned count = 0;
-  for (size_t taskIndex = begin; taskIndex < end; ++taskIndex) {
+  for (size_t taskIndex = 0; taskIndex < tasks.size(); ++taskIndex) {
+    if (VertexTaskPart(taskIndex, partCount) != partIndex) continue;
     const auto& task = tasks[taskIndex];
     const unsigned familyIndex = task.family == "VS_Mesh" ? 0 : 1;
     ShaderRequest native;
@@ -485,7 +560,7 @@ PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirect
     CheckNativeContract(native, actual);
     ++count;
   }
-  WritePartitionResult(cacheDirectory, "permutations", partIndex, partCount, count, count, tasks.size());
+  WritePartitionResult(cacheDirectory, "permutations", partIndex, partCount, count, count, tasks.size(), runId);
   std::cout << "Vertex permutation contracts PASS: part=" << partIndex << '/' << partCount
             << " entries=" << count << " stages=" << count << " totalEntries=" << tasks.size()
             << " (native HLSL + translated HLSL + direct WGSL)\n";
@@ -494,15 +569,14 @@ PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirect
 
 void CheckVertexPermutationsSum(const std::filesystem::path& root, unsigned partCount) {
   const auto tasks = BuildVertexPermutationTasks();
+  const auto runId = RequirePartitionRunStart(root);
   size_t totalEntries = 0;
   size_t totalStages = 0;
   for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
     const auto path = root / ("part" + std::to_string(partIndex)) / "permutations-result.txt";
     const auto fields = ReadPartitionResult(path, "permutations");
-    size_t begin = 0;
-    size_t end = 0;
-    PartitionRange(tasks.size(), partIndex, partCount, begin, end);
-    const size_t expected = end - begin;
+    Require(fields.at("run") == runId, "Stale partition result from another run: " + path.string());
+    const size_t expected = CountVertexTasksInPart(tasks.size(), partIndex, partCount);
     Require(ParsePartitionNumber(fields.at("part"), "part", path.string()) == partIndex, "Partition index mismatch in " + path.string());
     Require(ParsePartitionNumber(fields.at("parts"), "parts", path.string()) == partCount, "Partition count mismatch in " + path.string());
     Require(ParsePartitionNumber(fields.at("total"), "total", path.string()) == tasks.size(), "Partition total mismatch in " + path.string());
@@ -543,6 +617,9 @@ RecordedInventory LoadRecordedInventory() {
 
 PartitionResult CheckRecordedPermutations(const std::filesystem::path& cacheDirectory,
                                           unsigned partIndex, unsigned partCount) {
+  // Read the run id before doing any work and write this start-time id, not a
+  // marker re-read after translation.
+  const auto runId = RequirePartitionRunStart(cacheDirectory.parent_path());
   RemovePartitionResult(cacheDirectory, "corpus");
   const auto inventory = LoadRecordedInventory();
   const size_t totalEntries = inventory.permutations.size();
@@ -602,7 +679,7 @@ PartitionResult CheckRecordedPermutations(const std::filesystem::path& cacheDire
     ++entries;
   }
   Require(stages == entries * 2, "Recorded permutation stage accounting mismatch");
-  WritePartitionResult(cacheDirectory, "corpus", partIndex, partCount, entries, stages, totalEntries);
+  WritePartitionResult(cacheDirectory, "corpus", partIndex, partCount, entries, stages, totalEntries, runId);
   std::cout << "Recorded permutation contracts PASS: part=" << partIndex << '/' << partCount
             << " entries=" << entries << " stages=" << stages << " totalEntries=" << totalEntries
             << " cacheRequests=" << translationCache.requests
@@ -614,11 +691,13 @@ PartitionResult CheckRecordedPermutations(const std::filesystem::path& cacheDire
 void CheckRecordedPermutationsSum(const std::filesystem::path& root, unsigned partCount) {
   const auto inventory = LoadRecordedInventory();
   const size_t totalEntries = inventory.permutations.size();
+  const auto runId = RequirePartitionRunStart(root);
   size_t sumEntries = 0;
   size_t sumStages = 0;
   for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
     const auto path = root / ("part" + std::to_string(partIndex)) / "corpus-result.txt";
     const auto fields = ReadPartitionResult(path, "corpus");
+    Require(fields.at("run") == runId, "Stale partition result from another run: " + path.string());
     size_t begin = 0;
     size_t end = 0;
     PartitionRange(totalEntries, partIndex, partCount, begin, end);
@@ -642,8 +721,10 @@ void CheckRecordedPermutationsSum(const std::filesystem::path& root, unsigned pa
 void CheckPartitionStaleResult(const std::filesystem::path& scratchRoot,
                                const std::filesystem::path& shaderDirectory) {
   // Write valid synthetic result files for every part, verify Sum accepts them,
-  // then run a part that fails before writing its new result. The part must have
-  // removed its old result first, so Sum must reject the stale set.
+  // then check that Sum rejects results from another run id (a part that never
+  // started or an older run), results without a run= line, a missing marker,
+  // and results removed by a failing part. Each part reads the run-start marker
+  // at its start, removes only its own old result and writes that run= id.
   const unsigned partCount = 2;
   const auto vertexTasks = BuildVertexPermutationTasks();
   const auto inventory = LoadRecordedInventory();
@@ -653,42 +734,160 @@ void CheckPartitionStaleResult(const std::filesystem::path& scratchRoot,
   Require(!error, "Cannot clean stale-result scratch " + root.string());
   std::filesystem::create_directories(root);
 
-  const auto writeParts = [&](const char* mode, size_t total) {
+  // Verify the vertex task set has no duplicate, every task has exactly one
+  // owner for 2 and 4 parts, and the 4-part split balances both task counts and
+  // the expensive USE_SKINNING mesh variants.
+  std::set<std::tuple<std::string, std::string, unsigned>> uniqueTasks;
+  for (const auto& task : vertexTasks)
+    Require(uniqueTasks.emplace(task.family, task.skin, task.variant).second, "Duplicate vertex permutation task");
+  Require(uniqueTasks.size() == vertexTasks.size() && vertexTasks.size() == 1027,
+          "Unexpected vertex permutation task set");
+  for (const unsigned parts : {2u, 4u}) {
+    std::vector<unsigned> ownerOf(vertexTasks.size(), 0);
+    for (size_t taskIndex = 0; taskIndex < vertexTasks.size(); ++taskIndex) {
+      const unsigned owner = VertexTaskPart(taskIndex, parts);
+      Require(owner >= 1 && owner <= parts, "Vertex permutation task owner out of range");
+      ownerOf[taskIndex] = owner;
+    }
+    size_t covered = 0;
+    for (unsigned partIndex = 1; partIndex <= parts; ++partIndex) {
+      const size_t expected = CountVertexTasksInPart(vertexTasks.size(), partIndex, parts);
+      Require(static_cast<size_t>(std::count(ownerOf.begin(), ownerOf.end(), partIndex)) == expected,
+              "Vertex permutation part count mismatch");
+      covered += expected;
+    }
+    Require(covered == vertexTasks.size(), "Vertex permutation partitions do not cover every task exactly once");
+  }
+  std::array<size_t, 4> taskCounts{};
+  std::array<size_t, 4> skinningByPart{};
+  for (unsigned partIndex = 1; partIndex <= 4; ++partIndex)
+    taskCounts[partIndex - 1] = CountVertexTasksInPart(vertexTasks.size(), partIndex, 4);
+  const auto [taskMin, taskMax] = std::minmax_element(taskCounts.begin(), taskCounts.end());
+  Require(*taskMax - *taskMin <= 1, "Vertex permutation parts have uneven task counts");
+  for (size_t taskIndex = 0; taskIndex < vertexTasks.size(); ++taskIndex) {
+    if (vertexTasks[taskIndex].family == "VS_Mesh" && vertexTasks[taskIndex].skin == "USE_SKINNING")
+      ++skinningByPart[VertexTaskPart(taskIndex, 4) - 1];
+  }
+  const auto [skinningMin, skinningMax] = std::minmax_element(skinningByPart.begin(), skinningByPart.end());
+  Require(*skinningMax - *skinningMin <= 1, "Vertex permutation parts do not balance USE_SKINNING variants");
+  std::cout << "Vertex permutation split PASS: tasks=" << vertexTasks.size()
+            << " unique, 4-part tasks=" << taskCounts[0] << '/' << taskCounts[1] << '/' << taskCounts[2]
+            << '/' << taskCounts[3] << " USE_SKINNING=" << skinningByPart[0] << '/' << skinningByPart[1]
+            << '/' << skinningByPart[2] << '/' << skinningByPart[3] << '\n';
+
+  const auto writeParts = [&](const char* mode, size_t total, const std::string& runId) {
     for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
-      size_t begin = 0;
-      size_t end = 0;
-      PartitionRange(total, partIndex, partCount, begin, end);
-      const size_t count = end - begin;
+      size_t count = 0;
+      if (std::string(mode) == "permutations") {
+        count = CountVertexTasksInPart(total, partIndex, partCount);
+      } else {
+        size_t begin = 0;
+        size_t end = 0;
+        PartitionRange(total, partIndex, partCount, begin, end);
+        count = end - begin;
+      }
       const size_t stages = std::string(mode) == "corpus" ? count * 2 : count;
       WritePartitionResult(root / ("part" + std::to_string(partIndex)), mode,
-                           partIndex, partCount, count, stages, total);
+                           partIndex, partCount, count, stages, total, runId);
     }
   };
-  const auto expectThrow = [](const char* label, const std::function<void()>& action) {
+  const auto expectThrowMessage = [](const char* label, const std::string& needle,
+                                     const std::function<void()>& action) {
     bool threw = false;
-    try { action(); } catch (const std::exception&) { threw = true; }
+    std::string message;
+    try { action(); } catch (const std::exception& error) { threw = true; message = error.what(); }
     Require(threw, std::string("Expected failure: ") + label);
+    Require(message.find(needle) != std::string::npos,
+            std::string("Failure message for ") + label + " missing '" + needle + "': " + message);
+  };
+  const auto writeResultWithoutRun = [&](const char* mode, unsigned partIndex,
+                                         size_t count, size_t stages, size_t total) {
+    const auto directory = root / ("part" + std::to_string(partIndex));
+    std::filesystem::create_directories(directory);
+    std::ofstream out(directory / (std::string(mode) + "-result.txt"), std::ios::trunc);
+    Require(static_cast<bool>(out), "Cannot write no-run partition result");
+    out << "mode=" << mode << "\npart=" << partIndex << "\nparts=" << partCount
+        << "\nentries=" << count << "\nstages=" << stages << "\ntotal=" << total << "\n";
+    out.flush();
+    Require(static_cast<bool>(out), "Cannot flush no-run partition result");
   };
 
   auto& locator = t850::ResourceLocator::Instance();
   const auto missingShaders = root / "missing-shaders";
   std::filesystem::create_directories(missingShaders);
+  const auto markerPath = PartitionRunStartPath(root);
 
-  writeParts("permutations", vertexTasks.size());
+  // Two markers in a row must produce two different 128-bit lowercase hex ids.
+  WritePartitionRunStart(root);
+  const auto firstRunId = RequirePartitionRunStart(root);
+  WritePartitionRunStart(root);
+  const auto runId = RequirePartitionRunStart(root);
+  Require(firstRunId.size() == 32 && runId.size() == 32 &&
+          firstRunId.find_first_not_of("0123456789abcdef") == std::string::npos &&
+          runId.find_first_not_of("0123456789abcdef") == std::string::npos,
+          "partition-run-start run id is not 128-bit lowercase hex");
+  Require(firstRunId != runId, "Two partition-run-start calls produced the same run id");
+  const std::string anotherRun = runId == std::string(32, '0') ? std::string(32, '1') : std::string(32, '0');
+
+  writeParts("permutations", vertexTasks.size(), runId);
   CheckVertexPermutationsSum(root, partCount);
+  const size_t vertexPart2Count = CountVertexTasksInPart(vertexTasks.size(), 2, partCount);
+  WritePartitionResult(root / "part2", "permutations", 2, partCount, vertexPart2Count,
+                       vertexPart2Count, vertexTasks.size(), anotherRun);
+  expectThrowMessage("vertex sum from another run", "Stale partition result from another run:",
+                     [&] { CheckVertexPermutationsSum(root, partCount); });
+  writeParts("permutations", vertexTasks.size(), runId);
+  writeResultWithoutRun("permutations", 2, vertexPart2Count, vertexPart2Count, vertexTasks.size());
+  expectThrowMessage("vertex sum without run line", "Missing run in partition result",
+                     [&] { CheckVertexPermutationsSum(root, partCount); });
+  writeParts("permutations", vertexTasks.size(), runId);
+  std::filesystem::remove(markerPath, error);
+  Require(!error, "Cannot remove run start marker");
+  expectThrowMessage("vertex part without run start marker", "partition-run-start",
+                     [&] { CheckVertexPermutations(root / "part2", 2, partCount); });
+  expectThrowMessage("vertex sum without run start marker", "Missing partition run start marker",
+                     [&] { CheckVertexPermutationsSum(root, partCount); });
+  WritePartitionRunStart(root);
+  writeParts("permutations", vertexTasks.size(), RequirePartitionRunStart(root));
   locator.SetBasePath(missingShaders.string());
-  expectThrow("vertex part", [&] { CheckVertexPermutations(root / "part2", 2, partCount); });
+  expectThrowMessage("vertex part", "Missing vertex source", [&] { CheckVertexPermutations(root / "part2", 2, partCount); });
   locator.SetBasePath(shaderDirectory.string());
-  expectThrow("vertex sum after failed part", [&] { CheckVertexPermutationsSum(root, partCount); });
+  expectThrowMessage("vertex sum after failed part", "Missing partition result",
+                     [&] { CheckVertexPermutationsSum(root, partCount); });
 
-  writeParts("corpus", inventory.permutations.size());
+  // Corpus: same run-id checks plus failed-part removal.
+  WritePartitionRunStart(root);
+  const auto corpusRunId = RequirePartitionRunStart(root);
+  writeParts("corpus", inventory.permutations.size(), corpusRunId);
   CheckRecordedPermutationsSum(root, partCount);
+  size_t corpusBegin = 0;
+  size_t corpusEnd = 0;
+  PartitionRange(inventory.permutations.size(), 2, partCount, corpusBegin, corpusEnd);
+  const size_t corpusPart2Count = corpusEnd - corpusBegin;
+  WritePartitionResult(root / "part2", "corpus", 2, partCount, corpusPart2Count,
+                       corpusPart2Count * 2, inventory.permutations.size(), anotherRun);
+  expectThrowMessage("corpus sum from another run", "Stale partition result from another run:",
+                     [&] { CheckRecordedPermutationsSum(root, partCount); });
+  writeParts("corpus", inventory.permutations.size(), corpusRunId);
+  writeResultWithoutRun("corpus", 2, corpusPart2Count, corpusPart2Count * 2, inventory.permutations.size());
+  expectThrowMessage("corpus sum without run line", "Missing run in partition result",
+                     [&] { CheckRecordedPermutationsSum(root, partCount); });
+  writeParts("corpus", inventory.permutations.size(), corpusRunId);
+  std::filesystem::remove(markerPath, error);
+  Require(!error, "Cannot remove run start marker");
+  expectThrowMessage("corpus part without run start marker", "partition-run-start",
+                     [&] { CheckRecordedPermutations(root / "part2", 2, partCount); });
+  expectThrowMessage("corpus sum without run start marker", "Missing partition run start marker",
+                     [&] { CheckRecordedPermutationsSum(root, partCount); });
+  WritePartitionRunStart(root);
+  writeParts("corpus", inventory.permutations.size(), RequirePartitionRunStart(root));
   locator.SetBasePath(missingShaders.string());
-  expectThrow("corpus part", [&] { CheckRecordedPermutations(root / "part2", 2, partCount); });
+  expectThrowMessage("corpus part", "Missing ", [&] { CheckRecordedPermutations(root / "part2", 2, partCount); });
   locator.SetBasePath(shaderDirectory.string());
-  expectThrow("corpus sum after failed part", [&] { CheckRecordedPermutationsSum(root, partCount); });
+  expectThrowMessage("corpus sum after failed part", "Missing partition result",
+                     [&] { CheckRecordedPermutationsSum(root, partCount); });
 
-  std::cout << "Partition stale-result PASS: a failed part removes its old result before Sum\n";
+  std::cout << "Partition stale-result PASS: another-run id, missing run line/marker and a failed part fail Sum\n";
 }
 
 void CheckCache(const ShaderRequest& request, const ShaderArtifact& cold) {
@@ -1010,6 +1209,7 @@ int main(int argc, char** argv) {
       << "       DawnShaderProbe <shader-directory> <cache-root> <test|cold|warm|gpu|flow-test|compute-v1>\n"
       << "       DawnShaderProbe <shader-directory> <cache-root> <permutations|corpus> [part count]\n"
       << "       DawnShaderProbe <shader-directory> <partition-root> <permutations-sum|corpus-sum> <count>\n"
+      << "       DawnShaderProbe <shader-directory> <partition-root> partition-run-start\n"
       << "       DawnShaderProbe <shader-directory> <scratch-root> partition-stale-test\n";
     return 1;
   }
@@ -1018,7 +1218,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc >= 4 ? argv[3] : "flow";
     Require(mode == "test" || mode == "cold" || mode == "warm" || mode == "gpu" ||
             mode == "permutations" || mode == "corpus" || mode == "permutations-sum" || mode == "corpus-sum" ||
-            mode == "partition-stale-test" ||
+            mode == "partition-run-start" || mode == "partition-stale-test" ||
             mode == "flow-test" || mode == "compute-v1" || mode == "flow", "Invalid test mode");
     unsigned partIndex = 1;
     unsigned partCount = 1;
@@ -1030,8 +1230,8 @@ int main(int argc, char** argv) {
     } else if (mode == "permutations-sum" || mode == "corpus-sum") {
       Require(argc == 5, "Partition sum mode requires only <part-count>");
       partCount = ParseCliPart(argv[4], "part count");
-    } else if (mode == "partition-stale-test") {
-      Require(argc == 4, "partition-stale-test accepts no extra arguments");
+    } else if (mode == "partition-run-start" || mode == "partition-stale-test") {
+      Require(argc == 4, mode + " accepts no extra arguments");
     } else {
       Require(mode == "flow" || argc <= 4, "Only flow mode accepts a flow and optional shader file");
     }
@@ -1065,6 +1265,11 @@ int main(int argc, char** argv) {
     }
     if (mode == "corpus-sum") {
       CheckRecordedPermutationsSum(cacheRoot, partCount);
+      return 0;
+    }
+    if (mode == "partition-run-start") {
+      WritePartitionRunStart(cacheRoot);
+      std::cout << "Partition run start marker: " << PartitionRunStartPath(cacheRoot) << '\n';
       return 0;
     }
     if (mode == "partition-stale-test") {

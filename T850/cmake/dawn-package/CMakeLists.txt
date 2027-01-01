@@ -81,23 +81,31 @@ endif()
 if(T850_DAWN_PROBE_PARTS GREATER 64)
   message(FATAL_ERROR "T850_DAWN_PROBE_PARTS must be at most 64, got ${T850_DAWN_PROBE_PARTS}.")
 endif()
+add_test(NAME WgslVertexPermutationsRunStart COMMAND DawnShaderProbe "${shader_directory}"
+  "${CMAKE_CURRENT_BINARY_DIR}/ctest-vertex-$<CONFIG>" partition-run-start)
+set_tests_properties(WgslVertexPermutationsRunStart PROPERTIES FIXTURES_SETUP VertexPartitionRun TIMEOUT 120)
+add_test(NAME WgslRecordedPermutationsRunStart COMMAND DawnShaderProbe "${shader_directory}"
+  "${CMAKE_CURRENT_BINARY_DIR}/ctest-corpus-$<CONFIG>" partition-run-start)
+set_tests_properties(WgslRecordedPermutationsRunStart PROPERTIES FIXTURES_SETUP CorpusPartitionRun TIMEOUT 120)
 set(vertex_part_tests "")
 set(corpus_part_tests "")
 foreach(part RANGE 1 ${T850_DAWN_PROBE_PARTS})
   add_test(NAME WgslVertexPermutationsPart${part} COMMAND DawnShaderProbe "${shader_directory}"
     "${CMAKE_CURRENT_BINARY_DIR}/ctest-vertex-$<CONFIG>/part${part}" permutations ${part} ${T850_DAWN_PROBE_PARTS})
-  set_tests_properties(WgslVertexPermutationsPart${part} PROPERTIES TIMEOUT 900)
+  set_tests_properties(WgslVertexPermutationsPart${part} PROPERTIES TIMEOUT 900 FIXTURES_REQUIRED VertexPartitionRun)
   list(APPEND vertex_part_tests WgslVertexPermutationsPart${part})
   add_test(NAME WgslRecordedPermutationsPart${part} COMMAND DawnShaderProbe "${shader_directory}"
     "${CMAKE_CURRENT_BINARY_DIR}/ctest-corpus-$<CONFIG>/part${part}" corpus ${part} ${T850_DAWN_PROBE_PARTS})
-  set_tests_properties(WgslRecordedPermutationsPart${part} PROPERTIES TIMEOUT 900)
+  set_tests_properties(WgslRecordedPermutationsPart${part} PROPERTIES TIMEOUT 900 FIXTURES_REQUIRED CorpusPartitionRun)
   list(APPEND corpus_part_tests WgslRecordedPermutationsPart${part})
 endforeach()
 # 900 s is more than twice the slowest expected part on the 4-core GitHub runners:
 # ARM64 Debug WgslRecordedPermutations ~970 s before split/dedup, ~160-200 s per part
 # after (~300 s worst with observed variance); x64 Debug ~524 s before, ~75-100 s per
-# part; Release is lower in both jobs. The parts write per-part result files; each Sum
-# test checks every part ran and the counts add up.
+# part; Release is lower in both jobs. The fixture setup tests write a random run id to a
+# run-start marker before any part runs; each part reads that id at its start and writes
+# run=<id> into its result file, and each Sum test checks every result carries the
+# marker's run id and the counts add up.
 add_test(NAME WgslVertexPermutationsSum COMMAND DawnShaderProbe "${shader_directory}"
   "${CMAKE_CURRENT_BINARY_DIR}/ctest-vertex-$<CONFIG>" permutations-sum ${T850_DAWN_PROBE_PARTS})
 set_tests_properties(WgslVertexPermutationsSum PROPERTIES TIMEOUT 120)

@@ -56,8 +56,17 @@ if ($ReplayApi -and -not $ReplayFromRunSet) {
     throw "ReplayApi requires ReplayFromRunSet."
 }
 if ($PermutationOutput) {
-    $help = & $ExePath --help 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $help -notmatch '--recordShaderPermutations') {
+    # Native stderr redirected into a pipeline is an error record; in Windows
+    # PowerShell 5.1 with Stop that becomes terminating. Capture with Continue.
+    $savedErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $help = & $ExePath --help 2>&1 | Out-String
+        $helpExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
+    }
+    if ($helpExitCode -ne 0 -or $help -notmatch '--recordShaderPermutations') {
         throw "This DayScene build does not support runtime permutation recording. Rebuild the engine first."
     }
 }
@@ -299,7 +308,12 @@ function Stop-ProcessTree {
     # Kill only the process tree of the process object started above, by its
     # saved PID. taskkill /PID has no /IM name matching and works in Windows
     # PowerShell 5.1 and PowerShell 7; .NET Framework lacks Process.Kill($true).
-    if ($Process.HasExited) { return }
+    # Function-local Continue: in Windows PowerShell 5.1, taskkill stderr (for
+    # example if the process already exited) becomes a terminating NativeCommandError
+    # even with 2>$null while the script preference is Stop. The assignment is
+    # local to this function scope, so the caller's preference is preserved.
+    $ErrorActionPreference = 'Continue'
+    if ($Process.HasExited) { return $true }
     $rootPid = $Process.Id
     if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
         & taskkill.exe /PID $rootPid /T /F 2>$null | Out-Null
@@ -309,16 +323,27 @@ function Stop-ProcessTree {
     if (-not $Process.HasExited) {
         try { $Process.Kill() } catch {}
     }
-    try { [void]$Process.WaitForExit(10000) } catch {}
-    if (-not $Process.HasExited) {
-        try { $Process.WaitForExit() } catch {}
+    $exited = $false
+    try { $exited = $Process.WaitForExit(10000) } catch {}
+    if (-not $exited) {
+        $processName = 'unknown'
+        try { $processName = $Process.ProcessName } catch {}
+        Write-Warning "Process $rootPid ($processName) is still running after taskkill /T /F and a 10 s wait."
+        return $false
     }
+    return $true
 }
 
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 
-$gitCommit = (& git -C $sourceRoot rev-parse HEAD 2>$null)
-$gitStatus = @(& git -C $sourceRoot status --short 2>$null)
+$savedErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    $gitCommit = (& git -C $sourceRoot rev-parse HEAD 2>$null)
+    $gitStatus = @(& git -C $sourceRoot status --short 2>$null)
+} finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+}
 $gpuInfo = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
     Select-Object Name, DriverVersion, AdapterRAM)
 $adapterMemory = Get-MaximumAdapterMemoryBytes
@@ -340,6 +365,32 @@ if ($Cases.Count -gt 0 -and (Test-Path -LiteralPath $manifestPath)) {
             $records.Add($existingRecord)
         }
     }
+}
+
+function Write-BaselineManifest {
+    $manifest = [ordered]@{
+        SchemaVersion = 1
+        RunSet = $RunSet
+        CapturedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+        GitCommit = $gitCommit
+        GitDirty = ($gitStatus.Count -gt 0)
+        GitStatus = $gitStatus
+        Executable = $ExePath
+        ExecutableSha256 = $exeHash
+        Width = $Width
+        Height = $Height
+        DumpSeconds = $DumpSeconds
+        FixedDeltaSeconds = $FixedDeltaSeconds
+        ReplayFromRunSet = $ReplayFromRunSet
+        ReplayApi = $ReplayApi
+        ShaderFlow = $ShaderFlow
+        Apis = $Apis
+        Gpu = $gpuInfo
+        AdapterMemoryBytes = $detectedAdapterMemoryBytes
+        AdapterMemorySource = $adapterMemorySource
+        Captures = $records
+    }
+    $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8
 }
 
 foreach ($case in $caseDefinitions) {
@@ -437,14 +488,19 @@ foreach ($case in $caseDefinitions) {
         $null = $process.Handle
         $completed = $process.WaitForExit($TimeoutSeconds * 1000)
         if (-not $completed) {
-            Stop-ProcessTree -Process $process
+            $treeStopped = Stop-ProcessTree -Process $process
+            $stoppedPid = $process.Id
             $process.Dispose()
             $message = "Timed out after $TimeoutSeconds seconds."
+            if (-not $treeStopped) { $message += " Process $stoppedPid is still running after tree stop." }
             $failureCount++
             $records.Add([pscustomobject]@{
                 Case = $case.Id; Api = $api; Status = "timeout"; Error = $message; Note = $case.Note
             })
-            if (-not $ContinueOnError) { throw "$($case.Id)/${api}: $message" }
+            if (-not $ContinueOnError) {
+                Write-BaselineManifest
+                throw "$($case.Id)/${api}: $message"
+            }
             continue
         }
         $process.WaitForExit()
@@ -457,7 +513,10 @@ foreach ($case in $caseDefinitions) {
             $records.Add([pscustomobject]@{
                 Case = $case.Id; Api = $api; Status = "failed"; Error = $message; Note = $case.Note
             })
-            if (-not $ContinueOnError) { throw "$($case.Id)/${api}: $message See $caseDir" }
+            if (-not $ContinueOnError) {
+                Write-BaselineManifest
+                throw "$($case.Id)/${api}: $message See $caseDir"
+            }
             continue
         }
 
@@ -529,34 +588,13 @@ foreach ($case in $caseDefinitions) {
             Remove-Item -LiteralPath $dumpDir.FullName -Recurse -Force
         }
         if ($record.Status -ne "captured" -and -not $ContinueOnError) {
+            Write-BaselineManifest
             throw "$($case.Id)/${api}: $($record.Error). See $caseDir"
         }
     }
 }
 
-$manifest = [ordered]@{
-    SchemaVersion = 1
-    RunSet = $RunSet
-    CapturedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
-    GitCommit = $gitCommit
-    GitDirty = ($gitStatus.Count -gt 0)
-    GitStatus = $gitStatus
-    Executable = $ExePath
-    ExecutableSha256 = $exeHash
-    Width = $Width
-    Height = $Height
-    DumpSeconds = $DumpSeconds
-    FixedDeltaSeconds = $FixedDeltaSeconds
-    ReplayFromRunSet = $ReplayFromRunSet
-    ReplayApi = $ReplayApi
-    ShaderFlow = $ShaderFlow
-    Apis = $Apis
-    Gpu = $gpuInfo
-    AdapterMemoryBytes = $detectedAdapterMemoryBytes
-    AdapterMemorySource = $adapterMemorySource
-    Captures = $records
-}
-$manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+Write-BaselineManifest
 
 $capturedCount = @($records | Where-Object Status -eq "captured").Count
 $skippedCount = @($records | Where-Object Status -like "skipped*").Count

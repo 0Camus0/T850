@@ -206,7 +206,13 @@ Skips are not passes:
 The capture and compare scripts work in both Windows PowerShell 5.1 and PowerShell 7: the
 capture reads the process handle before waiting so `ExitCode` is populated in 5.1, and timeout
 stops the started process tree by saved PID (`taskkill /PID <pid> /T /F`, `Kill()` fallback)
-rather than `Process.Kill($true)`.
+rather than `Process.Kill($true)`. The tree-stop function sets
+`$ErrorActionPreference = 'Continue'` locally so `taskkill` stderr cannot become a terminating
+`NativeCommandError` in Windows PowerShell 5.1, and waits at most 10 s; if the process is still
+running it warns and records `Process <pid> is still running after tree stop.` in the timeout
+record. The manifest is written with the timeout/failed/invalid-capture record before the script
+throws, so `-TimeoutSeconds 0` without `-ContinueOnError` still leaves `manifest.json` with
+`Status=timeout` and exits non-zero.
 
 ## Compare Full Matrix
 
@@ -263,9 +269,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\CompareVisualB
 pwsh -NoProfile -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\build\baseline-ps51\candidate -CandidateRoot .\build\baseline-ps7\candidate -OutputPath .\build\baseline-ps51-vs-ps7-pwsh.json
 ```
 
-Expected: `ExitCode=0`/`status=captured` and `Failed=0`; both comparisons print
+Expected: `ExitCode=0`/`Status=captured` and `Failed=0`; both comparisons print
 `Comparison failures=0 compared=1 not_comparable=0 missing_candidate=0`, exit 0. `-TimeoutSeconds 0`
-exercises the timeout tree stop (`status=timeout`, exit 1).
+exercises the timeout tree stop (`manifest.json` `Status=timeout`, exit 1); the manifest is
+written before the throw even without `-ContinueOnError`.
 
 ## Compare Arbitrary Dump Directories
 

@@ -183,15 +183,31 @@ foreach ($job in $work) {
         $defineArgs = @($defines | ForEach-Object { "-D$_" })
 
         $glslangArgs = @('-D', '-S', 'comp', '-e', $job.entry, '--target-env', 'vulkan1.0') + $defineArgs + @('-o', $spv, $sourcePath)
-        $log = & $glslang @glslangArgs 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
+        # Compiler diagnostics go to stderr; Windows PowerShell 5.1 turns
+        # redirected native stderr into a terminating error under Stop.
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $log = & $glslang @glslangArgs 2>&1 | Out-String
+            $glslangExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($glslangExitCode -ne 0) {
             $failed.Add("$label`: glslangValidator failed`n$log")
             Write-Host "  FAIL  $label (glslangValidator)" -ForegroundColor Red
             continue
         }
 
-        $crossLog = & $spirvCross $spv --version 430 --no-es --combined-samplers-inherit-bindings --output $raw 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $crossLog = & $spirvCross $spv --version 430 --no-es --combined-samplers-inherit-bindings --output $raw 2>&1 | Out-String
+            $crossExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($crossExitCode -ne 0) {
             $failed.Add("$label`: spirv-cross failed`n$crossLog")
             Write-Host "  FAIL  $label (spirv-cross)" -ForegroundColor Red
             continue

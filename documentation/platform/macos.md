@@ -37,7 +37,7 @@ layout that also compiles the Metal backend), the SDL window manager and
 | `Framework/include/video/metal/MetalShaderTranslator.h`, `Framework/src/video/metal/MetalShaderTranslator.mm` | HLSL → SPIR-V (glslang HLSL frontend, same configuration as `VulkanShader.cpp`/`VulkanCompute.cpp`) → MSL (`spirv_cross::CompilerMSL`, MSL 3.0, `argument_buffers`, Tier2); type-name rename pass (`OpType*` `OpName` gets `_t`) so SPIRV-Cross's struct/member name reuse no longer produces invalid MSL; parses the emitted `spvDescriptorSetBuffer0` into `ArgMember` tables |
 | `Framework/include/video/metal/MetalCompute.h`, `Framework/src/video/metal/MetalCompute.mm` | compute pipelines, structured buffers, 2D/3D storage textures, dispatch, synchronous readback and async readback tickets |
 | `FrameworkImGui/src/ImGuiMetalBackend.mm` | `ImGuiRendererBackend` for Metal (SDL3 + `imgui_impl_metal`; `MTLTexture` as `ImTextureID`) |
-| `Assets/Shaders/*.metal` and `targets/` (86 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
+| `Assets/Shaders/*.metal` and `targets/` (90 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
 
 Key conventions:
 
@@ -97,7 +97,7 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - T8ditor `--api metal --sceneFile Scenes/DayScene.t8scene --dump-frame 30`:
   exit 0, full editor UI over the Metal scene.
 - Native shader flow (`--shaderFlow`, 2026-12-29): native-shader audit
-  363 passed / 0 failed / 0 missing (all native `.metal` files vs the translator and
+  0 failed / 0 missing (all native `.metal` files vs the translator and
   `compute_kernels.json` across 286 recorded graphics permutations, base/extra
   mesh/quad families and every compute kernel). Strict `--shaderFlow metal`
   (100% native, 0 `source=translated`): scenes 0–8 rc 0 with 0 `[ERROR]`,
@@ -147,7 +147,7 @@ are created there).
 Verified on 2026-12-30 (Release, Apple M5): `--game-selftest --shaderFlow
 metal` 78 PASS / 0 FAIL; `--compute-selftest` and `--fluid-selftest` PASS;
 strict-metal scenes 1/7/8 PASS (0 `[ERROR]`, 0 `source=translated`,
-88/112/121 native shaders; scene 1/7 diffs 0.00% / 0.48–0.50% vs the Vulkan
+88/112/125 native shaders; scene 1/7 diffs 0.00% / 0.48–0.50% vs the Vulkan
 baselines, and scene 8 verified with `scripts/validation/backyard8_regression.py`
 — native vs translated Metal 0.3%, same as run-to-run; Vulkan is not a valid
 scene-8 reference on macOS); `--shaderFlow spirv` exits 1 with
@@ -213,7 +213,7 @@ name and bypasses the fallback.
 Verified on the Release build (2026-12-30): `--game-selftest
 --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7 self-tests
 PASS; `check_shader_limits.py` (tracked manifest and batch/meta) and
-`check_sampler_registers.py` PASS; native audit 363/0/0. Scenes 0–8 with
+`check_sampler_registers.py` PASS; native audit 0 failed/0 missing. Scenes 0–8 with
 `--shaderFlow metal` under `MTL_DEBUG_LAYER=1` (`--regressionFixedDt`)
 exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; scenes 0–6
 and seeded scene 7 dumps are byte-identical to the earlier native-Metal

@@ -62,10 +62,12 @@ flowchart LR
   is requested at device creation, falling back to 4 only if the device
   does not answer) because WebGPU binds read-only storage buffers with
   dynamic offsets. Kernel sets with a wide binding set (the sorted PBF
-  path: at most 3 UAVs, 7 storage buffers and 5 read-only dynamic storage
-  buffers) are enabled only when these limits cover the binding counts, so
-  a device that cannot take the wide dispatch keeps the fixed-capacity
-  grid path instead of a partially bound dispatch.
+  path: up to 4 UAVs, 8 storage buffers and 5 read-only dynamic storage
+  buffers across its kernels; sorted whitewater binds 4 UAVs + 4 read-only
+  buffers = 8 storage, and sorted solve/velocity bind 5 read-only buffers)
+  are enabled only when these limits cover the binding counts, so a device
+  that cannot take the wide dispatch keeps the fixed-capacity grid path
+  instead of a partially bound dispatch.
 
 `BaseDriver::DestroyShaders()` is the common shutdown hook called by every backend's
 `DestroyDriver()` after its last GPU work and before the device, Vulkan allocator or WebGPU
@@ -491,7 +493,10 @@ therefore does not set `WebGPUContext::Health`. The next pipeline creates normal
 `PbfFluid` can fall back to the fixed-capacity grid path when a sorted pipeline fails.
 Uncaptured errors (device loss, out-of-memory/internal) still call `Health::Fail`, and
 `CheckHealth()` still stops the app. A lazily created non-filtering variant that fails is
-cached as failed and returns false from dispatch without touching Health.
+cached as failed and returns false from dispatch without touching Health. Similarly, when
+the last PBF substep falls back to the fixed-capacity grid, the next anisotropy and
+whitewater calls take the grid path (they rebuild the fixed-capacity grid once) instead of
+reading stale sorted arrays.
 
 **Device limits follow the adapter (`a9a8d6d`).** The device requests the adapter's
 `maxStorageBufferBindingSize`, `maxBufferSize`, `maxStorageBuffersPerShaderStage` and
@@ -500,10 +505,10 @@ The WebGPU defaults (128 MiB and 256 MiB) are too small for full-screen per-pixe
 at 4K: the particle solver's window buffer is 20 B per pixel, 165,888,000 B at 3840x2160,
 and every bind group that carried it was rejected at 4K while the 1080p cells passed.
 Read-only compute storage buffers are bound with dynamic offsets (`hasDynamicOffset`), so a
-kernel with more than four of them (the sorted PBF solve and velocity kernels use five)
-needs the adapter's `maxDynamicStorageBuffersPerPipelineLayout`; the default of 4 would
-reject the pipeline layout. Never request more than the adapter reports; Dawn errors
-otherwise.
+kernel with more than four of them (the sorted PBF solve and velocity kernels use five; the
+sorted anisotropy/whitewater/diffuse post passes use four) needs the adapter's
+`maxDynamicStorageBuffersPerPipelineLayout`; the default of 4 would reject the pipeline
+layout. Never request more than the adapter reports; Dawn errors otherwise.
 
 ## OpenGL behavior
 
@@ -671,7 +676,7 @@ Exit code `0` means every shader validated; `1` names the invalid shader (and pr
 glslang/spirv-val diagnostic); `77` is **SKIP** because `glslangValidator` or `spirv-val`
 is missing (`--glslang`, `--spirv-val`, `GLSLANG`, `SPIRV_VAL` or `PATH`; SKIP is never
 PASS). The steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs the script.
-The compute SPIR-V check passes all 72 shader files / 74 manifest variants with glslang
+The compute SPIR-V check passes all 76 shader files / 78 manifest variants with glslang
 16.2.0 and SPIRV-Tools 1.4.341.0 on macOS; restoring the old `Collide` buffer parameter
 makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`.
 
@@ -691,19 +696,42 @@ use 256-thread groups, `SortBlocks` is a single group whose lane 0 scans
 all block sums serially, up to 2048 blocks at the grid limit), `SortScatter` — then runs
 `CS_PbfSortedDensity`/`CS_PbfSortedSolve` over sorted cell ranges,
 `CS_PbfUnsort` copies the result back by original particle id, and
-`CS_PbfSortedVelocity` does the XSPH update on the sorted arrays. All ten
+`CS_PbfSortedVelocity` does the XSPH update on the sorted arrays. Those ten
 kernels share the shipped `PbfConstants` cbuffer (36 DWORDs); density and
 solve keep the shipped `PairOffset`, boundary and Poly6/Spiky normalisation,
 and neighbour scans walk cells in fixed `z/y` order, so per-particle sums
 do not depend on thread finish order (only the in-cell slot order from the
-atomic, exactly as in `BuildGrid`). The `SortBlocks` serial scan is
+atomic, exactly as in `BuildGrid`). Density, solve and velocity compute
+`h2`/`h3`/`h6`/`h9` once per thread and pass them to the Poly6/Spiky helpers,
+so no neighbour evaluation evaluates `pow(h, 9)` or `pow(h, 6)`.
+The same sorted arrays drive the per-frame post passes:
+`CS_PbfSortedAnisotropy`, `CS_PbfSortedWhitewater` and
+`CS_PbfSortedDiffuse` scan `CellStart` + `SortedPositions` with
+`SortedIds` and read the final velocities from `Velocities` by original id.
+They write their renderer-facing buffers (and whitewater's secondary ring and
+wetness) by original id, include the particle itself where the grid kernel
+does (anisotropy), and read no `GridBuffer`, so `ComputeAnisotropy` and
+`ComputeWhitewater` skip the fixed-capacity grid clear/build on the sorted
+path. After `CS_PbfCull` parks retired particles in `Positions`/`Velocities`,
+`CS_PbfSortedSync` mirrors `Positions[SortedIds[k]]` into `SortedPositions[k]`
+so those passes see the culled `w = 0` flags and parked positions (2 read-only
++ 1 read-write buffer). The three post kernels bind four read-only buffers
+each; sorted whitewater also binds four read-write buffers (4 UAVs, 8 storage
+buffers total), which fits D3D11's 8 UAV / 8 storage floor and WebGPU's four
+dynamic read-only storage buffers (the sorted solve/velocity kernels still
+use five read-only buffers and are covered by the existing limit gate). They
+run on the sorted arrays only when the last substep finished on the sorted
+path (`PbfFluid::HasSortedPostState()`); after a grid-fallback substep,
+particle-buffer rebuild or shutdown the grid anisotropy/whitewater/diffuse
+path runs unchanged and rebuilds the grid.
+The `SortBlocks` serial scan is
 intentional: it is the whole per-frame block-prefix pass (one short
 single-group dispatch over at most 2048 block sums), and a parallel rewrite
 must still cover every block and preserve the exclusive prefix — the earlier
 256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
 `CellStart` above 65,536 bins — so do not replace it with a first-256 scan.
 The sorted path is enabled (and is the default) in
-`PbfFluid::CreatePipelines` only when all ten pipelines exist and the
+`PbfFluid::CreatePipelines` only when all fourteen pipelines exist and the
 driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
 `MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits,
 `SupportsComputeStorageBindings()` and the 64x1x1 / 256x1x1

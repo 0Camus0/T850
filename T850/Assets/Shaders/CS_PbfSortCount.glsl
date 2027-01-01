@@ -40,28 +40,54 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _27;
 
-layout(binding = 1, std430) buffer CountsBuf { uint _data[]; } Counts;
-layout(binding = 2, std430) readonly buffer PredictedBuf { vec4 _data[]; } Predicted;
-layout(binding = 3, std430) buffer SlotsBuf { uvec2 _data[]; } Slots;
+layout(binding = 2, std430) readonly buffer Predicted
+{
+    vec4 _data[];
+} Predicted_1;
 
-ivec3 PbfCellOf(vec3 p) {
-    float inv = 1.0 / cb.SmoothingRadius;
-    return ivec3(clamp(int(floor((p.x - cb.GridOriginX) * inv)), 0, int(cb.GridX) - 1),
-                 clamp(int(floor((p.y - cb.GridOriginY) * inv)), 0, int(cb.GridY) - 1),
-                 clamp(int(floor((p.z - cb.GridOriginZ) * inv)), 0, int(cb.GridZ) - 1));
+layout(binding = 1, std430) buffer Counts
+{
+    uint _data[];
+} Counts_1;
+
+layout(binding = 3, std430) buffer Slots
+{
+    uvec2 _data[];
+} Slots_1;
+
+ivec3 PbfCellOf(vec3 p)
+{
+    float inv = 1.0 / _27.SmoothingRadius;
+    return ivec3(clamp(int(floor((p.x - _27.GridOriginX) * inv)), 0, int(_27.GridX) - 1), clamp(int(floor((p.y - _27.GridOriginY) * inv)), 0, int(_27.GridY) - 1), clamp(int(floor((p.z - _27.GridOriginZ) * inv)), 0, int(_27.GridZ) - 1));
 }
 
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= cb.ParticleCount) return;
-    uint cells = cb.GridX * cb.GridY * cb.GridZ;
-    uint cell = cells;
-    if (Predicted._data[i].w >= 0.5) {
-        ivec3 c = PbfCellOf(Predicted._data[i].xyz);
-        cell = uint(c.x) + cb.GridX * (uint(c.y) + cb.GridY * uint(c.z));
+void _CS(uvec3 id)
+{
+    uint i = id.x;
+    if (i >= _27.ParticleCount)
+    {
+        return;
     }
-    uint slot = atomicAdd(Counts._data[cell], 1u);
-    Slots._data[i] = uvec2(cell, slot);
+    uint cells = (_27.GridX * _27.GridY) * _27.GridZ;
+    uint cell = cells;
+    if (Predicted_1._data[i].w >= 0.5)
+    {
+        vec3 param = Predicted_1._data[i].xyz;
+        ivec3 c = PbfCellOf(param);
+        cell = uint(c.x) + (_27.GridX * (uint(c.y) + (_27.GridY * uint(c.z))));
+    }
+    uint slot = 0u;
+    uint _159 = atomicAdd(Counts_1._data[cell], 1u);
+    slot = _159;
+    Slots_1._data[i] = uvec2(cell, slot);
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uvec3 param = id;
+    _CS(param);
+}
+

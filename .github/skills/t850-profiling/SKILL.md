@@ -259,6 +259,27 @@ config lines — a Deck run should name the level it actually applied.
 Scene 7's `[Backyard][timing]` (600-frame cadence, substeps/frame) is the
 analogous line for the Eulerian solver.
 
+Scene 8 PBF path: `--profileGpu --profileGpuPasses render-graph` reports each
+`PbfFluid` dispatch as a `kernel:CS_Pbf*` region (the `--profile` render-graph scope
+profiler does not see these host dispatches). On the sorted path the grid kernels
+`CS_PbfClearGrid`/`CS_PbfBuildGrid` and grid `CS_PbfAnisotropy`/`CS_PbfWhitewater`/
+`CS_PbfDiffuse` are absent; `CS_PbfSortedAnisotropy`/`CS_PbfSortedWhitewater`/
+`CS_PbfSortedDiffuse` and the post-cull `CS_PbfSortedSync` run once per frame, while
+`CS_PbfSortedDensity`/`CS_PbfSortedSolve` run per solver iteration. The fallback logs
+`[PBF] Sorted-by-cell path unavailable; using the fixed-capacity grid path`. Use
+`--backyard-start water --regressionFixedDt 0.0166667` (one fixed simulated step per
+frame, 41,505 particles) for solver A/B and `--backyard-start lake` for the 26,271-particle
+resting pool. With no runtime switch, alternate separate processes in both orders and report
+the paired runs, medians and ranges; the GPU clock can vary by more than 2x between separate
+runs. On Apple M5 at 640x360, three alternating separate 48-frame runs measured the sorted
+post path at 0.90 ms/frame total (`CS_PbfSortedWhitewater` 0.34, `CS_PbfSortedAnisotropy`
+0.33, `CS_PbfSortedDiffuse` 0.16, `CS_PbfSortedSync` 0.07) against 2.45 ms/frame for the grid
+post path plus its per-frame grid rebuild (`CS_PbfClearGrid` 0.13 + `CS_PbfBuildGrid` 0.02),
+with a 0.69..2.08 ms paired saving; normalize to an unchanged kernel (for example the sort
+kernels) when comparing across processes. The sorted density/solve/velocity `pow(h,9)`/
+`pow(h,6)` hoist was neutral in three alternating old-pow/new-pow pairs of the same binary
+(medians 0.2868 -> 0.2858, 0.3505 -> 0.3481 and 0.2800 -> 0.2854 ms/call).
+
 `--frames` is not a runtime limit. Telemetry-only runs need a verified stop
 condition and a process timeout; do not leave a diagnostic process running.
 For pure telemetry overhead measurements, do not enable GPU profiling just to

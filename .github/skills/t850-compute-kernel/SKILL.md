@@ -201,20 +201,31 @@ steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs it.
 `check_fluid_constants.py` verifies cbuffer size against `constant_count`, the multiple-of-4
 rule, and duplicate sampler registers. Note it only *scans* `CS_Fluid*.hlsl` by default — for a
 new kernel family, confirm it is covered or check the counts by hand. It globs `CS_Pbf*.hlsl`
-too, so the sorted PBF kernels (same 36-DWORD `PbfConstants`) are covered; the last field is
-`Pad7` in every kernel except `CS_PbfSortedVelocity`, which uses it as `WallFriction` — the
-checker tolerates that one naming difference, as it does for `CS_PbfUpdateVelocity`.
+too, so the sorted PBF kernels are covered: the ten solver kernels use the 36-DWORD
+`PbfConstants` (last field `Pad7`, except `CS_PbfSortedVelocity` which uses `WallFriction` — the
+checker tolerates that one naming difference, as it does for `CS_PbfUpdateVelocity`);
+`CS_PbfSortedAnisotropy` uses the 16-DWORD `PbfAnisotropyConstants`;
+`CS_PbfSortedWhitewater`/`CS_PbfSortedDiffuse` share the 48-DWORD
+`PbfWhitewaterConstants`, and `CS_PbfSortedSync` uses the 36-DWORD
+`PbfConstants`.
 
 ### Sorted PBF kernels (`CS_PbfSort*`, `CS_PbfSorted*`, `CS_PbfUnsort`)
 
 The sorted-by-cell path is the default wherever the device limits allow it; the
 fixed-capacity grid path is the fallback. Host-driven, not render-graph passes:
-`PbfFluid::CreatePipelines` creates all ten and `StepSorted` dispatches them after
-`CS_PbfIntegrate`. Manifest ids are
+`PbfFluid::CreatePipelines` creates all fourteen and `StepSorted` dispatches the ten
+solver kernels after `CS_PbfIntegrate`. Manifest ids are
 `pbf_sort_clear`, `pbf_sort_count`, `pbf_sort_sums`, `pbf_sort_blocks`,
 `pbf_sort_cells`, `pbf_sort_scatter`, `pbf_sorted_density`,
-`pbf_sorted_solve`, `pbf_unsort`, `pbf_sorted_velocity` — all `base` only,
-all using the 36-DWORD `PbfConstants` cbuffer. Particle kernels are 64 threads; `SortSums` and
+`pbf_sorted_solve`, `pbf_unsort`, `pbf_sorted_velocity` (all `base` only, using the
+36-DWORD `PbfConstants` cbuffer), plus the three sorted post passes
+`pbf_sorted_anisotropy` (`CS_PbfSortedAnisotropy`, 16-DWORD
+`PbfAnisotropyConstants`) and `pbf_sorted_whitewater` / `pbf_sorted_diffuse`
+(`CS_PbfSortedWhitewater` / `CS_PbfSortedDiffuse`, shared 48-DWORD
+`PbfWhitewaterConstants`), and the post-cull `pbf_sorted_sync`
+(`CS_PbfSortedSync`, 36-DWORD `PbfConstants`), also `base` only. The four
+post/sync kernels are listed under `shader_permutations.json` `compute_permutations`
+(key `<source>:CS:base`) so Android precompiles them. Particle kernels are 64 threads; `SortSums` and
 `SortCells` are **256** threads, one group per 256 bins (and declare
 `threadgroup` storage **inside** the kernel body —
 `threadgroup uint a[256];`, `threadgroup atomic_uint t;` — because the
@@ -237,14 +248,33 @@ constants, `ro<N>` read-only, `rw<N>` read/write (`ro1`/`rw3` etc. match
 the manifest, not the HLSL `tN`/`uN` register). The sorted kernels keep
 dense `t0..` / `u0..` registers in HLSL.
 
+The three post-pass kernels reuse the sorted positions, ids and `CellStart`
+left by the last substep and read the final velocities from `Velocities` by
+original id; they bind no `GridBuffer` and write their original-indexed
+outputs (`Anisotropy`, `Whitewater`, whitewater's secondary ring and wetness).
+`Step` runs `CS_PbfSortedSync` after `CS_PbfCull` on the sorted path to mirror
+`Positions[SortedIds[k]]` into `SortedPositions[k]` (so retired particles have
+`w = 0` and their parked positions without an extra read-only binding).
+`ComputeAnisotropy`/`ComputeWhitewater` therefore skip the fixed-capacity grid
+clear/build while `HasSortedPostState()` holds (last substep sorted and sorted
+capacity still matches the particle count); after a grid-fallback substep,
+particle-buffer rebuild or shutdown they use the unchanged grid kernels and
+rebuild the grid. The old grid `CS_PbfAnisotropy`/`CS_PbfWhitewater`/
+`CS_PbfDiffuse` kernels stay in the manifest and are created alongside the
+sorted set.
+
 Binding limits are a capability check, not a platform name: the widest
-sorted kernel uses 3 UAVs, 7 storage buffers and 5 read-only (dynamic)
-storage buffers. `PbfFluid` counts `ReadWriteBuffer` / `ReadOnlyBuffer`
-(and `ReadWriteTexture`) bindings from the manifest before creating any
-sorted pipeline, and enables the sorted path only when
-`driver->MaxComputeUAVs()` (D3D11: 8, the feature-level 11.0 guarantee),
-`MaxComputeStorageBuffersPerStage()`,
-`MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
+sorted kernels use 4 UAVs and 8 storage buffers (`CS_PbfSortedWhitewater`:
+4 read-only + 4 read-write) and 5 read-only (dynamic) storage buffers
+(`CS_PbfSortedSolve`/`CS_PbfSortedVelocity`; sorted whitewater and the other
+two post passes bind 4 read-only buffers, so they fit WebGPU's default
+dynamic-storage-buffer limit of 4). `PbfFluid` counts `ReadWriteBuffer` /
+`ReadOnlyBuffer` (and `ReadWriteTexture`) bindings from the manifest before
+creating any sorted pipeline, and enables the sorted path only when
+`driver->MaxComputeUAVs()` (D3D11: 8, the feature-level 11.0 guarantee; the
+sorted whitewater kernel's 4 UAVs fit), `MaxComputeStorageBuffersPerStage()`
+(8 floor; sorted whitewater's 8 storage buffers fit D3D11/D3D12 and the
+BaseDriver/Metal floor exactly), `MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
 `SupportsComputeStorageBindings()` and `SupportsComputeThreadGroup(64,1,1)`
 / `SupportsComputeThreadGroup(256,1,1)` cover every sorted kernel, and the
 reflected binding layout and threadgroup sizes match. Overrides: GL reports
@@ -281,9 +311,10 @@ buffer parameter (VUID-VkShaderModuleCreateInfo-pCode-08737);
 `check_compute_spirv.py` runs every kernel through glslang `-Od` and
 `spirv-val` to catch it.
 
-The GLSL files of the sorted kernels are currently the hand-written files in the tree;
-they carry `GENERATED ... hlsl-sha256=...` banners (used by `check_gl_twins.py`) and will
-be regenerated with `scripts/shaders/generate_gl_compute_twins.py` in a follow-up change.
+The GLSL files of the sorted kernels are generated by
+`scripts/shaders/generate_gl_compute_twins.py` (the ten solver/post sorted kernels and
+`CS_ParticleShade.glsl` were regenerated after the last hand edits; the script writes
+CRLF, a `#version 430` first line and the `GENERATED ... hlsl-sha256=...` banner).
 `check_gl_twins.py` checks every GENERATED-banner twin: the `hlsl-sha256` must match the
 current `.hlsl` and the twin's `layout(binding = N)` set must equal the manifest's
 `binding_index` set.

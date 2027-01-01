@@ -317,19 +317,25 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
   m_buildGrid = CreatePipeline(driver, "CS_PbfBuildGrid.hlsl");
   m_density = CreatePipeline(driver, "CS_PbfDensity.hlsl");
   m_solve = CreatePipeline(driver, "CS_PbfSolve.hlsl");
-  // Sorted-by-cell path: all ten kernels, or the grid path stays. A missing
-  // kernel is not fatal (the grid path is the same solver), but a partial
-  // sorted set must not be used, so enable only when every pipeline exists
-  // and the driver's limits cover the widest sorted kernel. Check the manifest
-  // bindings before creating any sorted pipeline: on a device whose dynamic
-  // storage-buffer limit is 4 (WebGPU default) the sorted solve/velocity
-  // kernels (five read-only buffers each) must not be attempted at all.
+  // Sorted-by-cell path: all fourteen kernels (the ten solver kernels, the
+  // sorted anisotropy/whitewater/diffuse post passes and the post-cull sync),
+  // or the grid path stays. A missing kernel is not fatal (the grid path is
+  // the same solver), but a partial sorted set must not be used, so enable
+  // only when every pipeline exists and the driver's limits cover the widest
+  // sorted kernel. Check the manifest bindings before creating any sorted
+  // pipeline: on a device whose dynamic storage-buffer limit is 4 (WebGPU
+  // default) the sorted solve kernel (five read-only buffers) must not be
+  // attempted at all, and the sorted whitewater kernel binds 4 UAVs + 4
+  // read-only buffers (8 storage buffers total), which fits D3D11's 8 UAV /
+  // 8 storage floor.
   {
     static const char* const kSortedSources[kSortedKernelCount] = {
       "CS_PbfSortClear.hlsl", "CS_PbfSortCount.hlsl", "CS_PbfSortSums.hlsl",
       "CS_PbfSortBlocks.hlsl", "CS_PbfSortCells.hlsl", "CS_PbfSortScatter.hlsl",
       "CS_PbfSortedDensity.hlsl", "CS_PbfSortedSolve.hlsl", "CS_PbfUnsort.hlsl",
-      "CS_PbfSortedVelocity.hlsl"};
+      "CS_PbfSortedVelocity.hlsl", "CS_PbfSortedAnisotropy.hlsl",
+      "CS_PbfSortedWhitewater.hlsl", "CS_PbfSortedDiffuse.hlsl",
+      "CS_PbfSortedSync.hlsl"};
     const uint32_t maxUAVs = driver->MaxComputeUAVs();
     const uint32_t maxStorage = driver->MaxComputeStorageBuffersPerStage();
     const uint32_t maxDynamicStorage = driver->MaxComputeDynamicStorageBuffersPerPipelineLayout();
@@ -808,6 +814,8 @@ bool PbfFluid::CreateParticleBuffers(BaseDriver* driver, const std::vector<float
   // Particle buffers were rebuilt (seed / append): sorted scratch is sized
   // to the old count, so drop it and let the first sorted substep rebuild.
   m_sortedCapacity = 0;
+  m_sortedArraysValid = false;
+  m_sortedFinalIndex = 0;
   m_sortCounts.reset();
   m_sortStart.reset();
   m_sortBlockSums.reset();
@@ -1067,13 +1075,16 @@ PbfWhitewaterLayout PbfFluid::WhitewaterLayout() const {
 
 bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
   if (!m_ready || !driver || m_particleCount == 0 || !m_whitewaterSettings.enabled) return false;
-  if (!m_whitewaterPipeline || !m_diffusePipeline || !m_fieldsPipeline || !m_whitewater ||
-      !m_diffuse || !m_diffuseCounter || !m_causticField || !m_wetness)
+  const bool useSorted = HasSortedPostState() &&
+      m_sortedPipelines[kSortedSortedWhitewater] && m_sortedPipelines[kSortedSortedDiffuse];
+  if (!m_fieldsPipeline || !m_whitewater || !m_diffuse || !m_diffuseCounter ||
+      !m_causticField || !m_wetness)
     return false;
+  if (!useSorted && (!m_whitewaterPipeline || !m_diffusePipeline)) return false;
   if (frameSeconds <= 0.0f) return true;   // a held frame: nothing moves, nothing dries
-  // The whitewater kernels need the grid of the committed positions (ComputeAnisotropy built
-  // it this frame unless the anisotropy is off).
-  if (!m_gridFromPositions && !RebuildGridFromPositions(driver)) return false;
+  // The grid path needs the grid of the committed positions (ComputeAnisotropy built it this
+  // frame unless the anisotropy is off); the sorted path reuses the sorted arrays.
+  if (!useSorted && !m_gridFromPositions && !RebuildGridFromPositions(driver)) return false;
 
   const PbfWhitewaterSettings& ws = m_whitewaterSettings;
   PbfWhitewaterConstants c{};
@@ -1146,7 +1157,21 @@ bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
                   DivUp(m_wetWidth * m_wetHeight, kThreads), 1, 1)) return false;
   }
   // 2. Potentials, carried foam/air, emission, deck wetting.
-  {
+  if (useSorted) {
+    const std::vector<ComputeBindingDesc> bindings = {
+      {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_sortedPositions[m_sortedFinalIndex].get()},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 3, m_velocities.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_whitewater.get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_diffuse.get()},
+      {ComputeBindingType::ReadWriteBuffer, 2, m_diffuseCounter.get()},
+      {ComputeBindingType::ReadWriteBuffer, 3, m_wetness.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedWhitewater], "sorted-whitewater",
+                  bindings, DivUp(m_particleCount, kThreads), 1, 1)) return false;
+  } else {
     const std::vector<ComputeBindingDesc> bindings = {
       {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
       {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
@@ -1161,7 +1186,19 @@ bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
                   DivUp(m_particleCount, kThreads), 1, 1)) return false;
   }
   // 3. Secondary particles: classify, move, land.
-  {
+  if (useSorted) {
+    const std::vector<ComputeBindingDesc> bindings = {
+      {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_sortedPositions[m_sortedFinalIndex].get()},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 3, m_velocities.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_diffuse.get()},
+      {ComputeBindingType::ReadWriteBuffer, 1, m_wetness.get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedDiffuse], "sorted-whitewater-diffuse",
+                  bindings, DivUp(m_diffuseCapacity, kThreads), 1, 1)) return false;
+  } else {
     const std::vector<ComputeBindingDesc> bindings = {
       {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
       {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
@@ -1218,10 +1255,12 @@ bool PbfFluid::RebuildGridFromPositions(BaseDriver* driver) {
 }
 
 bool PbfFluid::ComputeAnisotropy(BaseDriver* driver) {
-  if (!m_ready || !driver || m_particleCount == 0 || !m_anisotropyPipeline || !m_anisotropy)
+  if (!m_ready || !driver || m_particleCount == 0 || !m_anisotropy)
     return false;
+  const bool useSorted = HasSortedPostState() && m_sortedPipelines[kSortedSortedAnisotropy];
+  if (!useSorted && !m_anisotropyPipeline) return false;
   const uint32_t particleGroups = DivUp(m_particleCount, kThreads);
-  if (!RebuildGridFromPositions(driver)) return false;
+  if (!useSorted && !RebuildGridFromPositions(driver)) return false;
   const PbfAnisotropySettings& a = m_anisotropySettings;
   PbfAnisotropyConstants c{};
   c.particleCount = m_particleCount;
@@ -1242,6 +1281,18 @@ bool PbfFluid::ComputeAnisotropy(BaseDriver* driver) {
   c.maxStretch = (std::max)(a.maxStretch, 1.0f);
   std::vector<uint32_t> words(sizeof(PbfAnisotropyConstants) / 4);
   std::memcpy(words.data(), &c, sizeof(PbfAnisotropyConstants));
+  if (useSorted) {
+    const std::vector<ComputeBindingDesc> bindings = {
+      {ComputeBindingType::Constants32, 0, nullptr, words.data(), static_cast<uint32_t>(words.size())},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_sortedPositions[m_sortedFinalIndex].get()},
+      {ComputeBindingType::ReadOnlyBuffer, 2, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 3, m_velocities.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_anisotropy.get()},
+    };
+    return Dispatch(driver, *m_sortedPipelines[kSortedSortedAnisotropy], "sorted-anisotropy",
+                    bindings, particleGroups, 1, 1);
+  }
   const std::vector<ComputeBindingDesc> bindings = {
     {ComputeBindingType::Constants32, 0, nullptr, words.data(), static_cast<uint32_t>(words.size())},
     {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
@@ -1297,6 +1348,8 @@ bool PbfFluid::Settle(BaseDriver* driver, float seconds, float maxSpeed) {
 
 bool PbfFluid::EnsureSortedBuffers(BaseDriver* driver) {
   if (!driver || m_particleCount == 0 || m_sortedCapacity >= m_particleCount) return m_sortedCapacity != 0;
+  m_sortedArraysValid = false;
+  m_sortedFinalIndex = 0;
   const uint32_t bins = m_gridX * m_gridY * m_gridZ + 2u;
   const uint32_t blocks = DivUp(bins, 256u);
   auto make = [&](uint32_t count, uint32_t stride, const char* name) {
@@ -1329,6 +1382,12 @@ bool PbfFluid::EnsureSortedBuffers(BaseDriver* driver) {
   }
   m_sortedCapacity = n;
   return true;
+}
+
+bool PbfFluid::HasSortedPostState() const {
+  return m_useSortedPipelines && m_sortedArraysValid && m_particleCount != 0 &&
+         m_sortedCapacity >= m_particleCount && m_sortStart && m_sortedIds &&
+         m_sortedFinalIndex < 2u && m_sortedPositions[m_sortedFinalIndex] != nullptr;
 }
 
 bool PbfFluid::StepSorted(BaseDriver* driver, const std::vector<uint32_t>& constants,
@@ -1465,14 +1524,19 @@ bool PbfFluid::StepSorted(BaseDriver* driver, const std::vector<uint32_t>& const
       {ComputeBindingType::ReadWriteBuffer, 0, m_positions.get()},
       {ComputeBindingType::ReadWriteBuffer, 1, m_velocities.get()},
     };
-    return Dispatch(driver, *m_sortedPipelines[kSortedSortedVelocity], "sorted-velocity",
-                    bindings, particleGroups, 1, 1);
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedVelocity], "sorted-velocity",
+                  bindings, particleGroups, 1, 1))
+      return false;
+    m_sortedFinalIndex = iterations & 1u;
+    m_sortedArraysValid = true;
+    return true;
   }
 }
 
 bool PbfFluid::Step(BaseDriver* driver) {
   if (!m_ready || !driver || m_particleCount == 0) return false;
   m_gridFromPositions = false;   // the step rebuilds the grid from predicted positions
+  m_sortedArraysValid = false;   // set again only when a substep finishes on the sorted path
   const uint32_t particleGroups = DivUp(m_particleCount, kThreads);
   const uint32_t cells = m_gridX * m_gridY * m_gridZ;
   const uint32_t clearGroups = DivUp(DivUp(cells * kCellCapacity * 2u, 4u), kThreads);
@@ -1494,6 +1558,7 @@ bool PbfFluid::Step(BaseDriver* driver) {
     if (m_useSortedPipelines) {
       bool fallbackToGrid = false;
       if (StepSorted(driver, constants, fallbackToGrid)) continue;
+      m_sortedArraysValid = false;
       if (!fallbackToGrid) return false;  // unsort ran: Predicted is final, do not re-solve it
     }
     {
@@ -1594,6 +1659,20 @@ bool PbfFluid::Step(BaseDriver* driver) {
     };
     if (!Dispatch(driver, *m_cull, "cull", cullBindings, particleGroups, 1, 1)) return false;
   }
+  // The cull parks retired particles by original id; refresh the sorted positions so
+  // this frame's sorted anisotropy/whitewater/diffuse passes skip them like the grid path.
+  if (m_sortedArraysValid && m_sortedPipelines[kSortedSortedSync] && m_sortedFinalIndex < 2u &&
+      m_sortedPositions[m_sortedFinalIndex]) {
+    const std::vector<ComputeBindingDesc> syncBindings = {
+      {ComputeBindingType::Constants32, 0, nullptr, constants.data(), static_cast<uint32_t>(constants.size())},
+      {ComputeBindingType::ReadOnlyBuffer, 0, m_sortedIds.get()},
+      {ComputeBindingType::ReadOnlyBuffer, 1, m_positions.get()},
+      {ComputeBindingType::ReadWriteBuffer, 0, m_sortedPositions[m_sortedFinalIndex].get()},
+    };
+    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedSync], "sorted-cull-sync", syncBindings,
+                  particleGroups, 1, 1))
+      return false;
+  }
 
   if (m_surfaceOutput) {
     const uint32_t texels = m_settings.surfaceWidth * m_settings.surfaceDepth;
@@ -1653,6 +1732,8 @@ void PbfFluid::Shutdown(BaseDriver* driver) {
   m_solve.reset();
   for (auto& pipeline : m_sortedPipelines) pipeline.reset();
   m_useSortedPipelines = false;
+  m_sortedArraysValid = false;
+  m_sortedFinalIndex = 0;
   m_sortCounts.reset();
   m_sortStart.reset();
   m_sortBlockSums.reset();

@@ -254,7 +254,7 @@ contents (textures/samplers/ring offsets) tagged with `bindingEpoch`. Therefore:
 ### Compute and shader conventions
 
 - HLSL is the source of truth; every engine shader has a hand-written `.metal`
-  twin (86 shared + 4 target-specific `FS_Mesh`/`FS_Quad`). Runtime argument
+  twin (90 shared + 4 target-specific `FS_Mesh`/`FS_Quad`). Runtime argument
   binding uses one Metal 3 argument buffer per stage with `[[id(i)]]` order from
   the emitted `T850Args`; `--shaderFlow metal` must find the twin.
 - Compute kernels declare `// T850-THREADGROUP: x y z` in the raw `.metal`

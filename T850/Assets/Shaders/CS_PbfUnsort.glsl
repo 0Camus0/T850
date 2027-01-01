@@ -40,16 +40,48 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _22;
 
-layout(binding = 1, std430) readonly buffer SortedPositionsBuf { vec4 _data[]; } SortedPositions;
-layout(binding = 2, std430) readonly buffer SortedIdsBuf { uint _data[]; } SortedIds;
-layout(binding = 3, std430) readonly buffer SortedLambdaBuf { vec4 _data[]; } SortedLambda;
-layout(binding = 4, std430) buffer PredictedBuf { vec4 _data[]; } Predicted;
-layout(binding = 5, std430) buffer LambdaBuf { vec4 _data[]; } Lambda;
-void main() {
-    uint k = gl_GlobalInvocationID.x;
-    if (k >= cb.ParticleCount) return;
-    Predicted._data[SortedIds._data[k]] = SortedPositions._data[k];
-    Lambda._data[SortedIds._data[k]] = SortedLambda._data[k];
+layout(binding = 4, std430) buffer Predicted
+{
+    vec4 _data[];
+} Predicted_1;
+
+layout(binding = 2, std430) readonly buffer SortedIds
+{
+    uint _data[];
+} SortedIds_1;
+
+layout(binding = 1, std430) readonly buffer SortedPositions
+{
+    vec4 _data[];
+} SortedPositions_1;
+
+layout(binding = 5, std430) buffer Lambda
+{
+    vec4 _data[];
+} Lambda_1;
+
+layout(binding = 3, std430) readonly buffer SortedLambda
+{
+    vec4 _data[];
+} SortedLambda_1;
+
+void _CS(uvec3 id)
+{
+    uint k = id.x;
+    if (k >= _22.ParticleCount)
+    {
+        return;
+    }
+    Predicted_1._data[SortedIds_1._data[k]] = SortedPositions_1._data[k];
+    Lambda_1._data[SortedIds_1._data[k]] = SortedLambda_1._data[k];
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uvec3 param = id;
+    _CS(param);
+}
+

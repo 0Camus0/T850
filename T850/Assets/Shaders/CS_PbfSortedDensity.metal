@@ -59,11 +59,10 @@ static int3 PbfCellOf(constant PbfConstants* cb, float3 p) {
                 clamp((int)floor((p.z - cb->GridOriginZ) * inv), 0, (int)cb->GridZ - 1));
 }
 static float KernelScaleValue(constant PbfConstants* cb) { return max(cb->RestScale, 1e-6f); }
-static float Poly6Scaled(constant PbfConstants* cb, float r2) {
-    const float h = cb->SmoothingRadius;
-    if (r2 >= h * h) return 0.0f;
-    const float d = h * h - r2;
-    return (315.0f / (64.0f * 3.14159265f * pow(h, 9.0f))) * d * d * d / KernelScaleValue(cb);
+static float Poly6Scaled(constant PbfConstants* cb, float r2, float h2, float h9) {
+    if (r2 >= h2) return 0.0f;
+    const float d = h2 - r2;
+    return (315.0f / (64.0f * 3.14159265f * h9)) * d * d * d / KernelScaleValue(cb);
 }
 static float3 PairOffset(float3 d, uint i, uint j) {
     if (dot(d, d) > 1e-8f) return d;
@@ -74,10 +73,10 @@ static float3 PairOffset(float3 d, uint i, uint j) {
                               (float)((h >> 16) & 255u) - 127.5f);
     return raw * (1.0e-4f / max(length(raw), 1e-3f));
 }
-static float3 SpikyGrad(constant PbfConstants* cb, float3 d) {
-    const float r = length(d), h = cb->SmoothingRadius;
+static float3 SpikyGrad(constant PbfConstants* cb, float3 d, float h, float h6) {
+    const float r = length(d);
     if (r <= 1e-6f || r >= h) return float3(0.0f);
-    const float s = -45.0f / (3.14159265f * pow(h, 6.0f)) * (h - r) * (h - r) / r;
+    const float s = -45.0f / (3.14159265f * h6) * (h - r) * (h - r) / r;
     return d * (s / KernelScaleValue(cb));
 }
 static float BoundaryDensity(constant PbfConstants* cb, float u) {
@@ -122,7 +121,11 @@ kernel void CS(uint3 gid [[thread_position_in_grid]], constant T850Args& args [[
     if (args.ro2[i].w < 0.5f) { args.rw4[i] = float4(0.0f); return; }
     const float3 pi = args.ro2[i].xyz;
     const int3 c = PbfCellOf(cb, pi);
-    const float h2 = cb->SmoothingRadius * cb->SmoothingRadius;
+    const float h = cb->SmoothingRadius;
+    const float h2 = h * h;
+    const float h3 = h2 * h;
+    const float h6 = h3 * h3;
+    const float h9 = h6 * h3;
     float density = 0.0f; float3 gradSum = float3(0.0f); float gradSqSum = 0.0f; uint neighbours = 0u;
     const uint x0 = (uint)max(c.x - 1, 0), x1 = (uint)min(c.x + 1, (int)cb->GridX - 1);
     for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) {
@@ -133,8 +136,8 @@ kernel void CS(uint3 gid [[thread_position_in_grid]], constant T850Args& args [[
             const float3 d = PairOffset(pi - args.ro2[k].xyz, args.ro3[i], args.ro3[k]);
             const float r2 = dot(d, d);
             if (r2 >= h2) continue;
-            density += Poly6Scaled(cb, r2);
-            const float3 g = SpikyGrad(cb, d);
+            density += Poly6Scaled(cb, r2, h2, h9);
+            const float3 g = SpikyGrad(cb, d, h, h6);
             gradSum += g; gradSqSum += dot(g, g); ++neighbours;
         }
     }

@@ -40,24 +40,53 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _20;
 
-layout(binding = 1, std430) readonly buffer CountsBuf { uint _data[]; } Counts;
-layout(binding = 2, std430) readonly buffer BlockSumsBuf { uint _data[]; } BlockSums;
-layout(binding = 3, std430) buffer CellStartBuf { uint _data[]; } CellStart;
+layout(binding = 1, std430) readonly buffer Counts
+{
+    uint _data[];
+} Counts_1;
+
+layout(binding = 3, std430) buffer CellStart
+{
+    uint _data[];
+} CellStart_1;
+
+layout(binding = 2, std430) readonly buffer BlockSums
+{
+    uint _data[];
+} BlockSums_1;
+
 shared uint a[256];
-void main() {
-    uint bins = cb.GridX * cb.GridY * cb.GridZ + 2u;
-    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
-    uint l = gl_LocalInvocationIndex;
-    uint v = i < bins ? Counts._data[i] : 0u;
-    a[l] = v;
+
+void _CS(uvec3 id, uint lane, uvec3 group)
+{
+    uint bins = ((_20.GridX * _20.GridY) * _20.GridZ) + 2u;
+    uint i = (group.x * 256u) + lane;
+    uint v = (i < bins) ? Counts_1._data[i] : 0u;
+    a[lane] = v;
     barrier();
-    for (uint s = 1u; s < 256u; s <<= 1u) {
-        uint srcVal = (l & s) != 0u ? a[(l & ~(s - 1u)) - 1u] : 0u;
+    for (uint s = 1u; s < 256u; s = s << 1u)
+    {
+        uint srcVal = ((lane & s) != 0u) ? a[(lane & (~(s - 1u))) - 1u] : 0u;
         barrier();
-        a[l] += srcVal;
+        a[lane] += srcVal;
         barrier();
     }
-    if (i < bins) CellStart._data[i] = BlockSums._data[gl_WorkGroupID.x] + a[l] - v;
+    if (i < bins)
+    {
+        CellStart_1._data[i] = (BlockSums_1._data[group.x] + a[lane]) - v;
+    }
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uint lane = gl_LocalInvocationIndex;
+    uvec3 group = gl_WorkGroupID;
+    uvec3 param = id;
+    uint param_1 = lane;
+    uvec3 param_2 = group;
+    _CS(param, param_1, param_2);
+}
+

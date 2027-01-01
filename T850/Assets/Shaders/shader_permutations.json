@@ -9299,6 +9299,38 @@
       "entryPoint": "CS",
       "permutation": "base",
       "defines": []
+    },
+    "CS_PbfSortedAnisotropy.hlsl:CS:base": {
+      "key": "CS_PbfSortedAnisotropy.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedAnisotropy.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedWhitewater.hlsl:CS:base": {
+      "key": "CS_PbfSortedWhitewater.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedWhitewater.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedDiffuse.hlsl:CS:base": {
+      "key": "CS_PbfSortedDiffuse.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedDiffuse.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedSync.hlsl:CS:base": {
+      "key": "CS_PbfSortedSync.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedSync.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
     }
   }
 }

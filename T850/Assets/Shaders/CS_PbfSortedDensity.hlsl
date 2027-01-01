@@ -74,12 +74,13 @@ int3 PbfCellOf(float3 p)
                 clamp((int)floor((p.z - GridOriginZ) * inv), 0, (int)GridZ - 1));
 }
 float KernelScaleValue() { return max(RestScale, 1e-6f); }
-float Poly6Scaled(float r2)
+// h2/h9 (and h6 in SpikyGrad) are computed once per thread in CS and passed in, so no
+// neighbour evaluation calls pow(h, 9) or pow(h, 6).
+float Poly6Scaled(float r2, float h2, float h9)
 {
-    const float h = SmoothingRadius;
-    if (r2 >= h * h) return 0.0f;
-    const float d = h * h - r2;
-    return (315.0f / (64.0f * 3.14159265f * pow(h, 9.0f))) * d * d * d / KernelScaleValue();
+    if (r2 >= h2) return 0.0f;
+    const float d = h2 - r2;
+    return (315.0f / (64.0f * 3.14159265f * h9)) * d * d * d / KernelScaleValue();
 }
 float3 PairOffset(float3 d, uint i, uint j)
 {
@@ -91,12 +92,11 @@ float3 PairOffset(float3 d, uint i, uint j)
                               (float)((h >> 16) & 255u) - 127.5f);
     return raw * (1.0e-4f / max(length(raw), 1e-3f));
 }
-float3 SpikyGrad(float3 d)
+float3 SpikyGrad(float3 d, float h, float h6)
 {
     const float r = length(d);
-    const float h = SmoothingRadius;
     if (r <= 1e-6f || r >= h) return float3(0.0f, 0.0f, 0.0f);
-    const float s = -45.0f / (3.14159265f * pow(h, 6.0f)) * (h - r) * (h - r) / r;
+    const float s = -45.0f / (3.14159265f * h6) * (h - r) * (h - r) / r;
     return d * (s / KernelScaleValue());
 }
 float BoundaryDensity(float u)
@@ -144,7 +144,11 @@ void CS(uint3 id : SV_DispatchThreadID)
     if (SortedPositions[i].w < 0.5f) { SortedLambda[i] = float4(0.0f, 0.0f, 0.0f, 0.0f); return; }
     const float3 pi = SortedPositions[i].xyz;
     const int3 c = PbfCellOf(pi);
-    const float h2 = SmoothingRadius * SmoothingRadius;
+    const float h = SmoothingRadius;
+    const float h2 = h * h;
+    const float h3 = h2 * h;
+    const float h6 = h3 * h3;
+    const float h9 = h6 * h3;
     float density = 0.0f; float3 gradSum = float3(0.0f, 0.0f, 0.0f); float gradSqSum = 0.0f; uint neighbours = 0u;
     const uint x0 = (uint)max(c.x - 1, 0), x1 = (uint)min(c.x + 1, (int)GridX - 1);
     [loop] for (int dz = -1; dz <= 1; ++dz)
@@ -156,8 +160,8 @@ void CS(uint3 id : SV_DispatchThreadID)
             const float3 d = PairOffset(pi - SortedPositions[k].xyz, SortedIds[i], SortedIds[k]);
             const float r2 = dot(d, d);
             if (r2 >= h2) continue;
-            density += Poly6Scaled(r2);
-            const float3 g = SpikyGrad(d);
+            density += Poly6Scaled(r2, h2, h9);
+            const float3 g = SpikyGrad(d, h, h6);
             gradSum += g; gradSqSum += dot(g, g); ++neighbours;
         }
     }

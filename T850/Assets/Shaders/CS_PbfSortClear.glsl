@@ -40,10 +40,27 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _22;
 
-layout(binding = 1, std430) buffer CountsBuf { uint _data[]; } Counts;
-void main() {
-    uint bins = cb.GridX * cb.GridY * cb.GridZ + 2u;
-    if (gl_GlobalInvocationID.x < bins) Counts._data[gl_GlobalInvocationID.x] = 0u;
+layout(binding = 1, std430) buffer Counts
+{
+    uint _data[];
+} Counts_1;
+
+void _CS(uvec3 id)
+{
+    uint i = id.x;
+    uint bins = ((_22.GridX * _22.GridY) * _22.GridZ) + 2u;
+    if (i < bins)
+    {
+        Counts_1._data[i] = 0u;
+    }
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uvec3 param = id;
+    _CS(param);
+}
+

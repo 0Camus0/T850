@@ -25,15 +25,18 @@ The implementation record is
 ## Current pipeline
 
 ```
- PBF positions ─► CS_PbfAnisotropy (after the solver step) ─► BackyardWaterAnisotropy
+ PBF positions ─► CS_PbfAnisotropy / CS_PbfSortedAnisotropy (after the solver step)
+               │      ─► BackyardWaterAnisotropy
                │      (smoothed centre + ellipsoid quadric + spray flag per particle)
                └► CS_ParticleSplat (stamp) ─► __particle_projected_BackyardWater
                                                     │
    ┌─ solver whitewater kernels (2026-11-10, see backyard8-ssfr-whitewater.md) ─────────────┐
-   │  CS_PbfWhitewater ─► BackyardWaterWhitewater (per-particle foam/air/agitation),        │
-   │                       BackyardWaterDiffuse (secondary spray/foam/bubble pool),         │
-   │                       BackyardWaterWetness (deck wetness map)                          │
-   │  CS_PbfDiffuse ─────► BackyardWaterDiffuse (classify by fluid neighbours, move, land)  │
+   │  CS_PbfWhitewater / CS_PbfSortedWhitewater ─► BackyardWaterWhitewater (per-particle    │
+   │                       foam/air/agitation), BackyardWaterDiffuse (secondary spray/foam/  │
+   │                       bubble pool), BackyardWaterWetness (deck wetness map)            │
+   │  CS_PbfDiffuse / CS_PbfSortedDiffuse ─► BackyardWaterDiffuse (classify by fluid         │
+   │                       neighbours, move, land); the sorted variants read the sorted      │
+   │                       arrays and skip the 64-slot neighbour grid                       │
    │  CS_PbfFields mode 0 (whitewater-dry) ─► wetness drying                                │
    │  CS_PbfFields mode 1 (whitewater-caustics) ─► BackyardWaterCaustics (focus field)      │
    └─────────────────────────────────────────────────────────────────────────────────────────┘

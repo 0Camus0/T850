@@ -367,32 +367,48 @@ Key documents:
 
 ```mermaid
 flowchart LR
-  PbfFluid["PbfFluid::Step / StepSorted"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (25 PBF kernels)"]
-  Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl + CS_PbfUnsort.*"]
+  PbfFluid["PbfFluid::Step / StepSorted / ComputeAnisotropy / ComputeWhitewater"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (29 PBF kernels)"]
+  Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl (solver, anisotropy/whitewater/diffuse, post-cull sync) + CS_PbfUnsort.*"]
   PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout / SupportsComputeStorageBindings / SupportsComputeThreadGroup"]
-  Limits --> Gate{"All 10 kernels fit limits before creation + pipelines exist + 64/256 threadgroups?"}
-  Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity)"]
-  Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity)"]
+  Limits --> Gate{"All 14 kernels fit limits before creation + pipelines exist + 64/256 threadgroups?"}
+  Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity) + post-cull Sync + sorted Anisotropy/Whitewater/Diffuse on the same sorted arrays (no grid clear/build)"]
+  Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity) + grid Anisotropy/Whitewater/Diffuse"]
   Sorted --> Scene8["Scene 8 (Backyard8)"]
   Grid --> Scene8
 ```
 
-Changing a sorted kernel's bindings, constants (36-DWORD `PbfConstants`),
-or threadgroup size (64 particle, 256 scan) touches the manifest, all
-three shader forms, `PbfFluid::CreatePipelines`/`StepSorted`, and the
-`t850-compute-kernel` skill; changing a driver limit (`MaxComputeUAVs`,
-`MaxComputeStorageBuffersPerStage`, WebGPU's dynamic-storage-buffer
-override, `SupportsComputeStorageBindings`, `SupportsComputeThreadGroup`)
-touches the sorted enablement gate. WebGPU compute pipeline creation uses a
-validation error scope (`WebGPUContext::Push/PopValidationErrorScope`) so a
-failed pipeline returns null without poisoning `WebGPUContext::Health`, and the
-grid fallback still builds; uncaptured device errors still stop the app.
+Changing a sorted kernel's bindings, constants (36-DWORD `PbfConstants` for the
+ten solver kernels and post-cull sync, 16-DWORD `PbfAnisotropyConstants` for
+sorted anisotropy, 48-DWORD `PbfWhitewaterConstants` for sorted
+whitewater/diffuse), manifest or permutation entry, or threadgroup size (64
+particle, 256 scan) touches all three shader forms,
+`PbfFluid::CreatePipelines`/`StepSorted` plus
+`ComputeAnisotropy`/`ComputeWhitewater` for the post passes, the post-cull
+`CS_PbfSortedSync` dispatch in `Step`, and the `t850-compute-kernel` skill.
+The three sorted post passes read `CellStart`, `SortedPositions`, `SortedIds`
+and final `Velocities` by original id, bind no `GridBuffer`, and run only
+while `HasSortedPostState()` holds (the last substep finished sorted and the
+sorted capacity still matches the particle count); `CS_PbfSortedSync` refreshes
+`SortedPositions` from the culled `Positions` after `CS_PbfCull`, and a
+grid-fallback substep or particle-buffer rebuild sends the next
+anisotropy/whitewater call back to the grid path. Widest sorted bindings are
+sorted whitewater (4 UAVs + 4 read-only buffers = 8 storage buffers, 4 dynamic
+read-only) and sorted solve/velocity (5 read-only buffers); changing a driver
+limit (`MaxComputeUAVs`, `MaxComputeStorageBuffersPerStage`, WebGPU's
+dynamic-storage-buffer override, `SupportsComputeStorageBindings`,
+`SupportsComputeThreadGroup`) touches the sorted enablement gate. WebGPU
+compute pipeline creation uses a validation error scope
+(`WebGPUContext::Push/PopValidationErrorScope`) so a failed pipeline returns
+null without poisoning `WebGPUContext::Health`, and the grid fallback still
+builds; uncaptured device errors still stop the app.
 Scene 8 affected docs/skills:
 [compute shader implementation](rendering/compute-shader-implementation.md),
+[whitewater and reflections](scenes/backyard8-ssfr-whitewater.md),
 [native Metal shaders](rendering/metal-shaders.md),
 [t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md),
 [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md),
-[t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md).
+[t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md),
+[t850-profiling](../.github/skills/t850-profiling/SKILL.md).
 
 ## Compute kernel SPIR-V validation
 

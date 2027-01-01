@@ -1502,9 +1502,11 @@ uint32_t WebGPUDriver::MaxComputeStorageBuffersPerStage() const {
 }
 uint32_t WebGPUDriver::MaxComputeDynamicStorageBuffersPerPipelineLayout() const {
   // Read-only storage buffers are bound with dynamic offsets (see the compute layout
-  // below), so the sorted kernels' five read-only buffers need five dynamic storage
-  // slots in one pipeline layout. The adapter's value is requested at device creation;
-  // only a missing/unanswered device falls back to the WebGPU default of 4.
+  // below), so the sorted solver's five read-only buffers need five dynamic storage
+  // slots in one pipeline layout (the sorted anisotropy/whitewater/diffuse post
+  // passes use four read-only buffers each). The adapter's value is requested at
+  // device creation; only a missing/unanswered device falls back to the WebGPU
+  // default of 4.
   wgpu::Limits limits{};
   if (m_state->context.device && m_state->context.device.GetLimits(&limits) == wgpu::Status::Success &&
       limits.maxDynamicStorageBuffersPerPipelineLayout > 0u)

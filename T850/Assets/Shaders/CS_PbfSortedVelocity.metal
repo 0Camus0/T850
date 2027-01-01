@@ -60,11 +60,10 @@ static int3 PbfCellOf(constant PbfConstants* cb, float3 p) {
                 clamp((int)floor((p.y - cb->GridOriginY) * inv), 0, (int)cb->GridY - 1),
                 clamp((int)floor((p.z - cb->GridOriginZ) * inv), 0, (int)cb->GridZ - 1));
 }
-static float Poly6Raw(constant PbfConstants* cb, float r2) {
-    const float h = cb->SmoothingRadius;
-    if (r2 >= h * h) return 0.0f;
-    const float d = h * h - r2;
-    return (315.0f / (64.0f * 3.14159265f * pow(h, 9.0f))) * d * d * d;
+static float Poly6Raw(constant PbfConstants* cb, float r2, float h2, float h9) {
+    if (r2 >= h2) return 0.0f;
+    const float d = h2 - r2;
+    return (315.0f / (64.0f * 3.14159265f * h9)) * d * d * d;
 }
 static float BoundaryDensity(constant PbfConstants* cb, float u) {
     const float u2 = u * u, u3 = u2 * u, u5 = u3 * u2, u7 = u5 * u2, u9 = u7 * u2;
@@ -108,7 +107,11 @@ kernel void CS(uint3 gid [[thread_position_in_grid]], constant T850Args& args [[
     const float speed = length(vRaw);
     float3 vi = speed > cb->MaxVelocity ? vRaw * (cb->MaxVelocity / speed) : vRaw;
     const int3 c = PbfCellOf(cb, xp);
-    const float h2 = cb->SmoothingRadius * cb->SmoothingRadius;
+    const float h = cb->SmoothingRadius;
+    const float h2 = h * h;
+    const float h3 = h2 * h;
+    const float h6 = h3 * h3;
+    const float h9 = h6 * h3;
     float3 accum = float3(0.0f); float weightSum = 0.0f;
     const uint x0 = (uint)max(c.x - 1, 0), x1 = (uint)min(c.x + 1, (int)cb->GridX - 1);
     for (int dz = -1; dz <= 1; ++dz) for (int dy = -1; dy <= 1; ++dy) {
@@ -120,7 +123,7 @@ kernel void CS(uint3 gid [[thread_position_in_grid]], constant T850Args& args [[
             const float3 d = xp - args.ro2[k].xyz;
             const float r2 = dot(d, d);
             if (r2 >= h2) continue;
-            const float w = Poly6Raw(cb, r2);
+            const float w = Poly6Raw(cb, r2, h2, h9);
             accum += (args.ro3[k].xyz - vi) * w; weightSum += w;
         }
     }

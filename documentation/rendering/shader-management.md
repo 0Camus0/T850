@@ -651,9 +651,9 @@ Flow selection (also used by `--shaderFlow`; JSON key `metalShaderFlow`):
 | `metal` | strict native; a missing/failing `.metal` is an error. Inline/unnamed test shaders still use the translator |
 | `spirv` | strict translator (reference/regression path) |
 
-The conventions, coverage (86 shared top-level `.metal` files plus four
+The conventions, coverage (90 shared top-level `.metal` files plus four
 target-specific `FS_Mesh`/`FS_Quad` files under `targets/{macos,ios}/`: 16
-graphics families + 72 compute), in-repo validation
+graphics families + 76 compute), in-repo validation
 (`scripts/validation/check_shader_limits.py`, `check_sampler_registers.py`,
 target-file resolution and the permutation dump manifest) and gates are
 documented in [native Metal shaders](metal-shaders.md). A local developer
@@ -815,7 +815,7 @@ Important shader assets:
 - `VS_W.*` / `FS_W.*`
 - `FS_WireMesh.*`
 - `FS_LineFlat.*`
-- `*.metal` and `targets/<target>/*.metal` — hand-written native Metal twins of every `.hlsl` file (86 shared top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files; see [native Metal shaders](metal-shaders.md))
+- `*.metal` and `targets/<target>/*.metal` — hand-written native Metal twins of every `.hlsl` file (90 shared top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files; see [native Metal shaders](metal-shaders.md))
 - `shader_permutations.json`
 
 ## Backend compilation and reflection

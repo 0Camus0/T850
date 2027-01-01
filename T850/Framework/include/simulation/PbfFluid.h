@@ -28,11 +28,15 @@
 // a CellStart[] prefix table, CS_PbfSortedDensity / CS_PbfSortedSolve run the
 // same maths over sorted cell ranges, CS_PbfUnsort copies the final sorted
 // positions/lambdas back by original id and CS_PbfSortedVelocity does the
-// XSPH update on the sorted arrays. The fixed-capacity grid above stays as
-// the fallback when a device cannot run the sorted kernels (missing pipeline
-// or a binding limit below the kernels' counts); if a sorted dispatch fails
-// before the unsort, that substep falls back to the grid path from the
-// untouched Predicted buffer.
+// XSPH update on the sorted arrays. CS_PbfSortedAnisotropy / SortedWhitewater /
+// SortedDiffuse reuse those sorted positions, ids and CellStart for the
+// per-frame anisotropy and whitewater neighbour scans, so the sorted path
+// skips the fixed-capacity grid clear/build in ComputeAnisotropy and
+// ComputeWhitewater too. The fixed-capacity grid above stays as the fallback
+// when a device cannot run the sorted kernels (missing pipeline or a binding
+// limit below the kernels' counts); if a sorted dispatch fails before the
+// unsort, that substep falls back to the grid path from the untouched
+// Predicted buffer, and the next anisotropy/whitewater call rebuilds the grid.
 
 #include <core/Core.h>
 #include <video/BaseDriver.h>
@@ -190,10 +194,11 @@ namespace t850 {
     // the generic particle renderer can draw them. Call after seeding and after any reset.
     void PublishParticleBuffers(const std::string& positionName, const std::string& velocityName,
                                 const std::string& anisotropyName = std::string());
-    // Rebuilds the neighbour grid from the current positions and writes the anisotropic
-    // particle shapes (three float4 per particle, see CS_PbfAnisotropy.hlsl). Call once per
-    // rendered frame, after the last Step; the buffer keeps its address while the particle
-    // buffers do.
+    // Writes the anisotropic particle shapes (three float4 per particle, see
+    // CS_PbfAnisotropy.hlsl / CS_PbfSortedAnisotropy.hlsl). Call once per rendered frame,
+    // after the last Step; the buffer keeps its address while the particle buffers do. The
+    // fixed-capacity grid is rebuilt from the current positions only on the grid path; the
+    // sorted path reads the sorted arrays left by the last substep.
     bool ComputeAnisotropy(BaseDriver* driver);
     void SetAnisotropy(const PbfAnisotropySettings& settings) { m_anisotropySettings = settings; }
     const PbfAnisotropySettings& Anisotropy() const { return m_anisotropySettings; }
@@ -202,8 +207,9 @@ namespace t850 {
     void SetWhitewaterBufferNames(const std::string& whitewater, const std::string& diffuse,
                                   const std::string& caustics, const std::string& wetness);
     // Updates foam/aeration, emits and moves secondary particles, dries and wets the deck and
-    // rebuilds the caustic field. Call once per rendered frame after ComputeAnisotropy (it
-    // reuses the grid built from the committed positions), with the simulated time of the frame.
+    // rebuilds the caustic field. Call once per rendered frame after ComputeAnisotropy (the
+    // grid path reuses the grid it built from the committed positions; the sorted path reads
+    // the sorted arrays left by the last substep), with the simulated time of the frame.
     bool ComputeWhitewater(BaseDriver* driver, float frameSeconds);
     void SetWhitewater(const PbfWhitewaterSettings& settings);
     const PbfWhitewaterSettings& Whitewater() const { return m_whitewaterSettings; }
@@ -287,6 +293,9 @@ namespace t850 {
     bool CreateFieldBuffers(BaseDriver* driver);
     bool CreateWhitewaterBuffers(BaseDriver* driver);
     bool RebuildGridFromPositions(BaseDriver* driver);
+    // True when StepSorted left the sorted positions/ids/CellStart matching the committed
+    // particle count for this frame's anisotropy/whitewater passes.
+    bool HasSortedPostState() const;
     void PublishWhitewaterBuffers();
     // Creates the six particle buffers. An empty (or wrong-sized) velocity vector seeds
     // zero velocities; otherwise the pool's settled velocities are preserved.
@@ -371,17 +380,22 @@ namespace t850 {
     std::unique_ptr<ComputePipeline> m_density;
     std::unique_ptr<ComputePipeline> m_solve;
     // Sorted-by-cell path (see the pipeline comment at the top). Enabled in
-    // CreatePipelines only when every pipeline exists and the driver's
+    // CreatePipelines only when every pipeline (including the sorted
+    // anisotropy/whitewater/diffuse post passes) exists and the driver's
     // UAV / storage-buffer / dynamic-storage-buffer, storage-binding and
     // threadgroup limits cover the widest sorted kernel; those limits are
     // checked before any sorted pipeline is created.
     enum SortedKernel {
       kSortedSortClear = 0, kSortedSortCount, kSortedSortSums, kSortedSortBlocks,
       kSortedSortCells, kSortedSortScatter, kSortedSortedDensity, kSortedSortedSolve,
-      kSortedUnsort, kSortedSortedVelocity, kSortedKernelCount
+      kSortedUnsort, kSortedSortedVelocity, kSortedSortedAnisotropy,
+      kSortedSortedWhitewater, kSortedSortedDiffuse, kSortedSortedSync,
+      kSortedKernelCount
     };
     std::array<std::unique_ptr<ComputePipeline>, kSortedKernelCount> m_sortedPipelines;
     bool m_useSortedPipelines = false;
+    bool m_sortedArraysValid = false;  // last substep finished on the sorted path
+    uint32_t m_sortedFinalIndex = 0;   // m_sortedPositions index holding the final sort
     std::unique_ptr<ComputeBuffer> m_sortCounts;     // uint[bins]
     std::unique_ptr<ComputeBuffer> m_sortStart;      // uint[bins]
     std::unique_ptr<ComputeBuffer> m_sortBlockSums;  // uint[max(blocks, 256)]

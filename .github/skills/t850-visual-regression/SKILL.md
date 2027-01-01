@@ -292,6 +292,14 @@ so `NOISE_RAW(4x4)` and the SSAO kernel can differ between runs (the kernel can 
 Then only the lighting targets differ; GBuffer and WaterDepth must always match. For lighting
 targets repeat the run and compare runs with the same `NOISE_RAW(4x4)`.
 
+Scene 8 is not repeatable across runs either (the same SSAO noise state plus the fluid's
+in-cell atomic order and secondary-particle ring); its gate is `backyard8_regression.py`
+(nine cover/bbox/mean captures and the lake/water water-level checks), not byte equality.
+The sorted PBF path writes anisotropy/whitewater/diffuse by original particle id from the
+sorted arrays and refreshes them after `CS_PbfCull` with `CS_PbfSortedSync`; the grid
+fallback (`[PBF] Sorted-by-cell path unavailable`) keeps the old kernels and must pass the
+same gate. A regression here is a real finding; check the log for which path ran.
+
 `MTL_SHADER_VALIDATION=1` changes the scene 7 picture (up to 108 of 255 in BackBuffer), the
 same way for the old and new solver and repeatably; compare only runs with the same validation
 setting (`MTL_DEBUG_LAYER=1` alone does not change it).

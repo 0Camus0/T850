@@ -76,7 +76,7 @@ Verified for the macOS native-only build (`build/macos-native-only`, outputs in
 `--compute-selftest --api metal --shaderFlow metal` PASS; `--fluid-selftest
 --api metal --shaderFlow metal` PASS; strict-metal scenes 1/7/8 (`--api metal
 --shaderFlow metal`) PASS (0 `[ERROR]`, 0 `source=translated`; scene 1 88
-native, scene 7 112, scene 8 121; scene 1/7 dump diffs vs Vulkan baselines
+native, scene 7 112, scene 8 125; scene 1/7 dump diffs vs Vulkan baselines
 0.00% / 0.48%). Scene 8's reference is `scripts/validation/backyard8_regression.py`:
 native and translated Metal differ by 0.3%, the same as two runs of one build;
 on macOS Vulkan/MoltenVK is not a valid reference for scene 8 (MoltenVK rejects
@@ -154,7 +154,7 @@ DayScene.app/
   DayScene        # Mach-O arm64, LC_BUILD_VERSION platform IOS (or IOSSIMULATOR), minos 17.0
   Info.plist      # generated from cmake/ios/Info.plist.in
   config.json     # copied from T850/cmake/ios/config.json (iOS defaults; see Inputs and options); loaded at startup on iOS unless --config overrides it
-  Shaders/        # all HLSL/GLSL/WGSL twins, 86 shared .metal files, plus targets/ and include/
+  Shaders/        # all HLSL/GLSL/WGSL twins, 90 shared .metal files, plus targets/ and include/
   Models/  Fonts/  Textures/  Scenes/  Layouts/
   _CodeSignature/ # ad-hoc signature written by the post-build codesign step
 ```
@@ -329,7 +329,7 @@ Device bundle (`bin/iOS/Release/DayScene.app`):
   `codesign --verify --deep --strict` OK (`Identifier=com.t850.dayscene`,
   `Signature=adhoc`).
 - Bundle contents: executable, `Info.plist`, `config.json`, `Shaders`
-  (recursive copy, including the 86 shared `.metal` files plus
+  (recursive copy, including the 90 shared `.metal` files plus
   `targets/{macos,ios}/` and `include/`), `Models`, `Fonts`, `Textures`,
   `Scenes`, `Layouts`, `_CodeSignature`; no symlinks; 1.7 GB.
 

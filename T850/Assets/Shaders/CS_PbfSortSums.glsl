@@ -40,17 +40,50 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _20;
 
-layout(binding = 1, std430) readonly buffer CountsBuf { uint _data[]; } Counts;
-layout(binding = 2, std430) buffer BlockSumsBuf { uint _data[]; } BlockSums;
-shared uint total;
-void main() {
-    uint bins = cb.GridX * cb.GridY * cb.GridZ + 2u;
-    if (gl_LocalInvocationIndex == 0u) total = 0u;
-    memoryBarrierShared(); barrier();
-    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
-    if (i < bins) atomicAdd(total, Counts._data[i]);
+layout(binding = 1, std430) readonly buffer Counts
+{
+    uint _data[];
+} Counts_1;
+
+layout(binding = 2, std430) buffer BlockSums
+{
+    uint _data[];
+} BlockSums_1;
+
+shared uint g_total;
+
+void _CS(uvec3 id, uint lane, uvec3 group)
+{
+    uint bins = ((_20.GridX * _20.GridY) * _20.GridZ) + 2u;
+    if (lane == 0u)
+    {
+        g_total = 0u;
+    }
     barrier();
-    if (gl_LocalInvocationIndex == 0u) BlockSums._data[gl_WorkGroupID.x] = total;
+    uint i = (group.x * 256u) + lane;
+    if (i < bins)
+    {
+        uint prev = 0u;
+        uint _67 = atomicAdd(g_total, Counts_1._data[i]);
+        prev = _67;
+    }
+    barrier();
+    if (lane == 0u)
+    {
+        BlockSums_1._data[group.x] = g_total;
+    }
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uint lane = gl_LocalInvocationIndex;
+    uvec3 group = gl_WorkGroupID;
+    uvec3 param = id;
+    uint param_1 = lane;
+    uvec3 param_2 = group;
+    _CS(param, param_1, param_2);
+}
+

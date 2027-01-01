@@ -49,24 +49,27 @@ the render graph binds them by the names in `T850/DayScene/Backyard8FluidJson.h`
 (`BackyardWaterWhitewater`, `BackyardWaterDiffuse`, `BackyardWaterCaustics`, `BackyardWaterWetness`).
 
 ```
- PBF solver step (CS_PbfIntegrate / CS_PbfSolve / ... / CS_PbfCull, CS_PbfAnisotropy;
-   sorted-by-cell variant: CS_PbfSort* / CS_PbfSorted* / CS_PbfUnsort when the
-   device limits allow it, fixed-capacity grid otherwise)
-   │  positions, velocities, grid, column heights, anisotropy (spray flag)
+ PBF solver step (grid: CS_PbfIntegrate / CS_PbfClearGrid / CS_PbfBuildGrid / CS_PbfDensity /
+   CS_PbfSolve / CS_PbfUpdateVelocity / CS_PbfCull; sorted: CS_PbfSort* /
+   CS_PbfSortedDensity / CS_PbfSortedSolve / CS_PbfUnsort / CS_PbfSortedVelocity /
+   CS_PbfSortedSync / CS_PbfCull when the device limits allow it)
+   │  positions, velocities, column heights, anisotropy (spray flag); grid path also
+   │  rebuilds the fixed-capacity neighbour grid, the sorted path keeps CellStart,
+   │  SortedPositions and SortedIds from the last substep
    ▼
  CS_PbfFields mode 0 (dispatch "whitewater-dry")            [ComputeWhitewater step 1]
    │  one thread per wetness texel (both modes bind the same buffers; the mode picks one)
    │  writes: BackyardWaterWetness only (drying, 45 s e-folding)
    │  runs FIRST, so this frame's water lands on an already-dried deck
    ▼
- CS_PbfWhitewater (dispatch "whitewater")                   [step 2]
-   │  reads:  positions, velocities, grid
+ CS_PbfWhitewater (grid) / CS_PbfSortedWhitewater (sorted)  [step 2]
+   │  reads:  positions, velocities, grid  |  CellStart, SortedPositions, SortedIds + velocities
    │  writes: BackyardWaterWhitewater (per-particle foam, aeration, agitation, trapped air)
    │          BackyardWaterDiffuse (secondary pool: emit spray/foam/bubbles)
    │          BackyardWaterWetness (stamp where water lands on the deck)
    ▼
- CS_PbfDiffuse (dispatch "whitewater-diffuse")              [step 3]
-   │  reads:  positions, velocities, grid
+ CS_PbfDiffuse (grid) / CS_PbfSortedDiffuse (sorted)        [step 3]
+   │  reads:  positions, velocities, grid  |  CellStart, SortedPositions, SortedIds + velocities
    │  reads/writes: BackyardWaterDiffuse (classify by fluid neighbours: spray < 6, foam 6..20,
    │          bubble > 20; move, land, age out — the buffer is a single read-write binding)
    │  reads/writes: BackyardWaterWetness (landing)
@@ -106,11 +109,25 @@ The four published buffers and their element counts (`PublishWhitewaterBuffers`)
 dispatch extent of `Whitewater Splat`), `BackyardWaterCaustics` (surface columns,
 `surfaceWidth × surfaceDepth`), `BackyardWaterWetness` (wetness texels, `wetWidth × wetHeight`).
 
+On the sorted path, `PbfFluid` creates the sorted anisotropy/whitewater/diffuse post passes
+alongside the ten solver kernels and runs them on the sorted arrays left by the last
+substep (`HasSortedPostState()`), writing the per-particle anisotropy/whitewater and the
+secondary/wetness buffers by original particle id. They bind no fixed-capacity `GridBuffer`,
+so `ComputeAnisotropy` and `ComputeWhitewater` skip the grid clear/build; `CS_PbfSortedSync`
+refreshes `SortedPositions` from the culled `Positions` after `CS_PbfCull` so retired
+particles carry `w = 0` for that frame's post passes. The grid kernels (`CS_PbfAnisotropy`,
+`CS_PbfWhitewater`, `CS_PbfDiffuse`) remain unchanged and run when the sorted path is
+unavailable or the last substep fell back to the grid. Sorted whitewater/diffuse bind four
+read-only buffers (the same limit as WebGPU's default four dynamic storage buffers), and
+sorted whitewater binds four read-write buffers (8 storage buffers total, D3D11's 8 UAV /
+8 storage floor). See [compute shader implementation](../rendering/compute-shader-implementation.md#sorted-pbf-neighbour-path-scene-8).
+
 Constants blocks (cross-checked by WO-2's `check_fluid_constants.py`):
 
 | cbuffer | DWORDs | Shared by | C++ mirror |
 |---|---|---|---|
-| `PbfWhitewaterConstants` | 48 (192 bytes) | `CS_PbfWhitewater`, `CS_PbfDiffuse`, `CS_PbfFields` (one layout, `mode` selects the kernel's role) | `struct PbfWhitewaterConstants` in `Framework/src/simulation/PbfFluid.cpp` (`static_assert(sizeof(...) == 192)`); manifest `constant_count` 48 for `pbf_whitewater`, `pbf_diffuse`, `pbf_fields` |
+| `PbfWhitewaterConstants` | 48 (192 bytes) | `CS_PbfWhitewater`, `CS_PbfDiffuse`, `CS_PbfFields`, `CS_PbfSortedWhitewater`, `CS_PbfSortedDiffuse` | `struct PbfWhitewaterConstants` in `Framework/src/simulation/PbfFluid.cpp` (`static_assert(sizeof(...) == 192)`); manifest `constant_count` 48 for `pbf_whitewater`, `pbf_diffuse`, `pbf_fields`, `pbf_sorted_whitewater`, `pbf_sorted_diffuse` |
+| `PbfAnisotropyConstants` | 16 (64 bytes) | `CS_PbfAnisotropy`, `CS_PbfSortedAnisotropy` | `struct PbfAnisotropyConstants` in `Framework/src/simulation/PbfFluid.cpp` (`static_assert(sizeof(...) == 64)`); manifest `constant_count` 16 for `pbf_anisotropy`, `pbf_sorted_anisotropy` |
 | `ParticleShadeConstants` | 100 (400 bytes) | `CS_ParticleShade` | `Framework/src/utils/ComputeKernelRegistry.cpp` (`static_assert(sizeof(...) == 400)`); manifest `particle_shade` 100 |
 | `WhitewaterSplatConstants` | 28 (112 bytes) | `CS_FluidWhitewater` | `Framework/src/utils/ComputeKernelRegistry.cpp` (`static_assert(sizeof(...) == 112)`); manifest `particle_whitewater` 28 |
 
@@ -205,10 +222,47 @@ stand-in (`3399fc6`) the shade costs 0.086 ms on the water start and 0.069 ms on
 
 The four solver kernels are dispatched from `PbfFluid.cpp`, not from the render graph, and no
 `ProfileScopeGuard` exists around them, so `--profile` (render-graph scopes only) cannot see
-them. They are reported as absent rather than as 0; measuring them needs instrumentation in
-`PbfFluid.cpp` (see §6). The `Whitewater Splat` figure is a 400-frame average, so the splash
-frames are a fraction of it; the checkpoint's 1080p figure of 0.17 ms during the splash (§1) is
-not comparable to this 960x540 average.
+them. They are reported as absent rather than as 0 in that capture; the opt-in GPU timestamp
+profiler (`--profileGpu --profileGpuPasses render-graph`, `T850_ENABLE_GPU_PROFILING=ON`)
+reports every compute dispatch as a `kernel:CS_Pbf*` region and does see them (see below).
+The `Whitewater Splat` figure is a 400-frame average, so the splash frames are a fraction of
+it; the checkpoint's 1080p figure of 0.17 ms during the splash (§1) is not comparable to this
+960x540 average.
+
+### Solver post-pass GPU times: grid vs sorted arrays (Apple M5, Metal native)
+
+Measured on the Mac with GPU timestamp regions, scene 8, 640x360, screen-space compute,
+`--backyard-start water --regressionFixedDt 0.0166667` (one fixed simulated step per frame,
+41,505 particles), `--profileGpu --profileGpuPasses render-graph --logLevel error`, 48 frames
+per process, three alternating separate runs in both orders. The table is the median (range)
+of the per-frame sum of each kernel's dispatches in GPU milliseconds; the GPU clock varies
+between separate runs, so compare the paired runs and the normalized ratios rather than
+single absolute values.
+
+| Kernel | Grid path (old) median (range) | Sorted path median (range) |
+|---|---:|---:|
+| `CS_PbfWhitewater` / `CS_PbfSortedWhitewater` | 1.069 (0.691..1.329) | 0.340 (0.317..0.387) |
+| `CS_PbfAnisotropy` / `CS_PbfSortedAnisotropy` | 0.823 (0.553..1.149) | 0.326 (0.311..0.375) |
+| `CS_PbfDiffuse` / `CS_PbfSortedDiffuse` | 0.304 (0.202..0.319) | 0.160 (0.148..0.181) |
+| `CS_PbfSortedSync` (post-cull sorted refresh) | - | 0.073 (0.061..0.077) |
+| `CS_PbfClearGrid` + `CS_PbfBuildGrid` (per-frame grid rebuild) | 0.129 (0.116..0.220) + 0.016 (0.012..0.021) | absent (0) |
+| **Post-pass total** (three post kernels + grid rebuild/sync) | **2.452 (1.588..2.914)** | **0.899 (0.836..1.019)** |
+
+Paired savings are 0.689..2.077 ms/frame at 640x360 on this machine; normalized to the
+unchanged sorted density/solve/velocity total, the post-pass share falls from 0.294..0.309 to
+0.108..0.116 (about 2.7x cheaper). Old and sorted post passes visit the same neighbours but in
+different cell/slot order (the in-cell atomic order is not stable in either), so per-particle
+float sums can differ in the last bits; the gate is `backyard8_regression.py` (9 statistics
+captures and both water-level checks pass), not byte equality.
+
+`CS_PbfSortedDensity`, `CS_PbfSortedSolve` and `CS_PbfSortedVelocity` now compute
+`h2`/`h3`/`h6`/`h9` once per thread and pass them to the Poly6/Spiky helpers instead of
+evaluating `pow(h, 9)`/`pow(h, 6)` per neighbour. In three alternating separate-run pairs
+with the same binary and only those three Metal shaders swapped between the old `pow` and the
+hoisted form, the medians were neutral within the separate-run spread: density 0.2868 ->
+0.2858 ms/call, solve 0.3505 -> 0.3481 ms/call, velocity 0.2800 -> 0.2854 ms/call (each
+normalized to the unchanged sort kernels moved by less than 5% in both directions); the
+change was kept.
 
 ## 5. Verification
 
@@ -284,10 +338,12 @@ SRV of a DDS cube, GL `samplerCube`), half-resolution targets, and the 100-DWORD
   cube-map-in-compute binding and the 100-DWORD constant block are the expected risks (§5.3).
   The GL twins have never executed at all (the native Linux build is Vulkan-only). Run the gate
   on a native Windows host before calling those backends done.
-- **Solver GPU time is unmeasured**: the four `CS_Pbf*` whitewater kernels are dispatched from
-  `PbfFluid.cpp` with no `ProfileScopeGuard`, so `--profile` cannot report them (§4). Adding
-  scopes around the four dispatches in `ComputeWhitewater()` (plus the main `Step` passes) would
-  make the whitewater cost attributable.
+- **Solver GPU time**: the four `CS_Pbf*` whitewater kernels are dispatched from `PbfFluid.cpp`
+  with no `ProfileScopeGuard`, so `--profile` still cannot report them; use the opt-in GPU
+  timestamp profiler (`--profileGpu --profileGpuPasses render-graph`, built with
+  `T850_ENABLE_GPU_PROFILING=ON`), which reports each dispatch as `kernel:CS_Pbf*`. The Mac
+  kernel costs and sorted-array savings are in §4; Windows, Steam Deck and Android were not
+  measured for this path.
 - **`screen-space` references are Vulkan-only**: they were re-frozen on Vulkan at
   `197efd3` (§5.2). Expect small per-backend differences on Windows; re-freeze per backend only
   once the difference is understood.

@@ -40,20 +40,60 @@ layout(binding = 0, std140) uniform PbfConstants
     float WindZ;
     float WindStrength;
     float Pad7;
-} cb;
+} _22;
 
-layout(binding = 1, std430) readonly buffer PredictedBuf { vec4 _data[]; } Predicted;
-layout(binding = 2, std430) readonly buffer VelocitiesBuf { vec4 _data[]; } Velocities;
-layout(binding = 3, std430) readonly buffer SlotsBuf { uvec2 _data[]; } Slots;
-layout(binding = 4, std430) readonly buffer CellStartBuf { uint _data[]; } CellStart;
-layout(binding = 5, std430) buffer SortedPositionsBuf { vec4 _data[]; } SortedPositions;
-layout(binding = 6, std430) buffer SortedVelocitiesBuf { vec4 _data[]; } SortedVelocities;
-layout(binding = 7, std430) buffer SortedIdsBuf { uint _data[]; } SortedIds;
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= cb.ParticleCount) return;
-    uint k = CellStart._data[Slots._data[i].x] + Slots._data[i].y;
-    SortedPositions._data[k] = Predicted._data[i];
-    SortedVelocities._data[k] = Velocities._data[i];
-    SortedIds._data[k] = i;
+layout(binding = 4, std430) readonly buffer CellStart
+{
+    uint _data[];
+} CellStart_1;
+
+layout(binding = 3, std430) readonly buffer Slots
+{
+    uvec2 _data[];
+} Slots_1;
+
+layout(binding = 5, std430) buffer SortedPositions
+{
+    vec4 _data[];
+} SortedPositions_1;
+
+layout(binding = 1, std430) readonly buffer Predicted
+{
+    vec4 _data[];
+} Predicted_1;
+
+layout(binding = 6, std430) buffer SortedVelocities
+{
+    vec4 _data[];
+} SortedVelocities_1;
+
+layout(binding = 2, std430) readonly buffer Velocities
+{
+    vec4 _data[];
+} Velocities_1;
+
+layout(binding = 7, std430) buffer SortedIds
+{
+    uint _data[];
+} SortedIds_1;
+
+void _CS(uvec3 id)
+{
+    uint i = id.x;
+    if (i >= _22.ParticleCount)
+    {
+        return;
+    }
+    uint k = CellStart_1._data[Slots_1._data[i].x] + Slots_1._data[i].y;
+    SortedPositions_1._data[k] = Predicted_1._data[i];
+    SortedVelocities_1._data[k] = Velocities_1._data[i];
+    SortedIds_1._data[k] = i;
 }
+
+void main()
+{
+    uvec3 id = gl_GlobalInvocationID;
+    uvec3 param = id;
+    _CS(param);
+}
+

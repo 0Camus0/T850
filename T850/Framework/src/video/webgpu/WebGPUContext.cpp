@@ -346,7 +346,8 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
   // Dawn errors when a required limit exceeds the adapter's.
   requiredLimits.maxStorageBuffersPerShaderStage = adapterLimits.maxStorageBuffersPerShaderStage;
   // Read-only compute storage buffers get hasDynamicOffset, so a kernel with more
-  // than four of them (the sorted PBF solve/velocity kernels have five) also needs
+  // than four of them (the sorted PBF solve/velocity kernels have five; the sorted
+  // anisotropy/whitewater/diffuse post kernels use four) also needs
   // the adapter's dynamic-storage-buffer ceiling. Never above the adapter's value:
   // Dawn errors when a required limit exceeds the adapter's.
   requiredLimits.maxDynamicStorageBuffersPerPipelineLayout = adapterLimits.maxDynamicStorageBuffersPerPipelineLayout;

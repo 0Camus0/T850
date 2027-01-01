@@ -158,16 +158,16 @@ native WebGPU (it was not rebuilt/run for this work; its framework path is
 untouched).
 
 Native shaders (2026-12-29, phase 2 extended): every engine shader now has a
-hand-written native MSL twin under `Assets/Shaders/*.metal` (86 shared
+hand-written native MSL twin under `Assets/Shaders/*.metal` (90 shared
 top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files under
-`targets/{macos,ios}/`: 16 graphics families + 72 compute). `--shaderFlow auto` (default) compiles the native MSL
+`targets/{macos,ios}/`: 16 graphics families + 76 compute). `--shaderFlow auto` (default) compiles the native MSL
 directly and falls back per shader to the HLSL → SPIR-V → MSL translator;
 `--shaderFlow metal` is strict native and `--shaderFlow spirv` is strict
 translation. Strict-metal gates: scenes 0–8, all self-tests, scene 7 backyard
 selftest, `backyard8_regression.py --shader-flow metal` (9/9 captures + water
 levels), T8ditor dump, `MTL_DEBUG_LAYER=1`, and the native-vs-translated dump
 comparison (scene 1 0.00%, max ≤2) all pass; the native-shader audit passes
-363/363 across every recorded permutation and compute kernel. Conventions,
+0 failed / 0 missing across every recorded permutation and compute kernel. Conventions,
 flow details and validation commands are in
 [native Metal shaders](metal-shaders.md).
 
@@ -231,7 +231,7 @@ checked-in `Assets/Shaders/shader_permutations.json` is not regenerated.
 Verified (Release, 2026-12-30):
 
 - `check_shader_limits.py` (tracked manifest and batch/meta) and
-  `check_sampler_registers.py` PASS; native audit 363/0/0; the packing
+  `check_sampler_registers.py` PASS; native audit 0 failed/0 missing; the packing
   helpers are covered by `scripts/validation/emissive_pack_test.mm`.
 - `--game-selftest --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7
   self-tests PASS.

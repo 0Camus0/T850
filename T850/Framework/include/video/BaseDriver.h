@@ -430,9 +430,10 @@ namespace t850 {
     // stage is 8, but Vulkan's spec minimum is 4 and GLES 3.1's is 4, so
     // GL and Vulkan override the storage-buffer value from the device.
     // Callers that need more than the floor (for example the sorted PBF
-    // path, capped at 3 UAVs / 7 storage buffers) must compare their
-    // binding counts against these limits instead of assuming a platform
-    // name can take a wider dispatch.
+    // path, whose sorted whitewater kernel binds 4 UAVs + 4 read-only
+    // buffers = 8 storage buffers and whose sorted solve binds 5 read-only
+    // dynamic buffers) must compare their binding counts against these
+    // limits instead of assuming a platform name can take a wider dispatch.
     virtual uint32_t MaxComputeUAVs() const { return 8; }
     virtual uint32_t MaxComputeStorageBuffersPerStage() const { return 8; }
     // WebGPU binds read-only storage buffers with dynamic offsets and limits how many

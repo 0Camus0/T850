@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Bounded iOS Simulator smoke test for a built DayScene.app:
-#   1. derive an available simulator UDID (prefer iPhone 17e), boot, install
+#   1. use a Simulator that is already booted (the first booted iPhone, or the
+#      --device choice), or, when none is booted, derive an available simulator
+#      UDID (prefer iPhone 17e), boot it, install and shut it down again
 #   2. run --game-selftest (asset/GPU independent) and require exactly 78 PASS / 0 FAIL
 #   3. render the tracked-assets scene 4 (HeightmapExample) with --dump-frame 5
 #      and require the frame dump to complete with no [ERROR] lines.
@@ -17,7 +19,14 @@
 #
 # Usage: SmokeTestIOS.sh [--app DayScene.app] [--timeout 120]
 #                        [--launch-timeout 90] [--setup-timeout 300]
+#                        [--device NAME_OR_UDID]
 #                        [--crash-helper PATH | --no-crash-helper]
+# Without --device, an already booted Simulator is used (first booted iPhone);
+# only when none is booted is one chosen and booted, exactly as a fresh CI
+# machine needs. With --device, that device is used when booted; when it is
+# not booted but another Simulator is, the script stops instead of booting a
+# second one, and when none is booted it boots the chosen device. Only a
+# Simulator this script booted is shut down at the end.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,6 +38,7 @@ APP="${SOURCE_ROOT}/bin/iOS-Simulator/${CONFIG}/DayScene.app"
 TIMEOUT=120
 LAUNCH_TIMEOUT=90
 SETUP_TIMEOUT=300
+DEVICE_SELECTOR=""
 CRASH_HELPER="${T850_IOS_SIM_CRASH_HELPER:-}"
 NO_CRASH_HELPER=0
 
@@ -38,6 +48,10 @@ while [[ $# -gt 0 ]]; do
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --launch-timeout) LAUNCH_TIMEOUT="$2"; shift 2 ;;
     --setup-timeout) SETUP_TIMEOUT="$2"; shift 2 ;;
+    --device)
+      [[ $# -ge 2 ]] || t850_die "--device requires a simulator name or UDID."
+      [[ -n "${2:-}" ]] || t850_die "--device requires a non-empty simulator name or UDID."
+      DEVICE_SELECTOR="$2"; shift 2 ;;
     --crash-helper) CRASH_HELPER="$2"; shift 2 ;;
     --no-crash-helper) NO_CRASH_HELPER=1; shift ;;
     --configuration|--config) CONFIG="$2"; APP="${SOURCE_ROOT}/bin/iOS-Simulator/${CONFIG}/DayScene.app"; shift 2 ;;
@@ -46,6 +60,12 @@ while [[ $# -gt 0 ]]; do
 Usage: SmokeTestIOS.sh [options]
   --app PATH            DayScene.app to install; a relative path starts at the repository root
                         (default T850/bin/iOS-Simulator/Release/DayScene.app)
+  --device NAME_OR_UDID Use this Simulator (name, e.g. "iPhone 17", or UDID).
+                        If it is not booted but another Simulator is, stop
+                        instead of booting a second one; if none is booted,
+                        boot this device. Without --device, use the first
+                        already booted iPhone, or boot a preferred device
+                        (iPhone 17e first) when none is booted.
   --timeout SECONDS     Hard limit for the Metal scene launch (default 120)
   --launch-timeout SECONDS
                         Hard limit for one --game-selftest launch (default 90)
@@ -104,20 +124,130 @@ if [[ -n "${CI:-}" ]]; then
     t850_warn "The Simulator shared cache was not prepared; continuing."
 fi
 
-UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone 17e/ {print $2; exit}')"
-if [[ -z "${UDID}" ]]; then
-  UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone [0-9]/ {print $2; exit}')"
-fi
-if [[ -z "${UDID}" ]]; then
-  UDID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone|iPad/ {print $2; exit}')"
-fi
-[[ -n "${UDID}" ]] || t850_die "No available iOS Simulator device was found (xcrun simctl list devices available)."
-t850_log "Using Simulator device ${UDID}"
+# Parse `simctl list devices available` once (booted devices are included)
+# into parallel name/UDID/state arrays, so selection below never needs a
+# second list call and names are logged as well as UDIDs.
+DEV_NAMES=()
+DEV_UDIDS=()
+DEV_STATES=()
+# Greedy name capture anchored to the trailing ` (UDID) (State)` groups:
+# device names may themselves contain parentheses (e.g. "iPad (A16)",
+# "iPad Pro 13-inch (M5)"), so the name is everything before the last two
+# parenthesised groups, the UDID is the penultimate group and the state is
+# the final one.
+DEVICE_LINE_RE='^[[:space:]]+(.+) \(([0-9A-Fa-f-]+)\) \(([^)]*)\)'
+while IFS= read -r _device_line; do
+  [[ "${_device_line}" =~ ${DEVICE_LINE_RE} ]] || continue
+  _device_name="${BASH_REMATCH[1]}"
+  _device_name="${_device_name#"${_device_name%%[![:space:]]*}"}"
+  _device_name="${_device_name%"${_device_name##*[![:space:]]}"}"
+  DEV_NAMES+=("${_device_name}")
+  DEV_UDIDS+=("${BASH_REMATCH[2]}")
+  DEV_STATES+=("${BASH_REMATCH[3]}")
+done < <(xcrun simctl list devices available)
 
-WAS_BOOTED=1
-if ! xcrun simctl list devices | grep -F "${UDID}" | grep -q 'Booted'; then
-  WAS_BOOTED=0
+# Bash 3.2 (stock macOS) has no ${var^^} / ${var,,}; fold case with tr.
+_upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+device_name_for_udid() {
+  local _want _entry
+  _want="$(_upper "$1")"
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "$(_upper "${DEV_UDIDS[${_entry}]}")" == "${_want}" ]] && { printf '%s' "${DEV_NAMES[${_entry}]}"; return 0; }
+  done
+  return 1
+}
+
+first_device_matching() {
+  # $1: "udid:<value>" (case-insensitive) or "name:<value>" (exact, then
+  # case-insensitive exact); $2: state, or "*" for any state.
+  local _kind="${1%%:*}" _value="${1#*:}" _state="${2:-*}" _entry
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${_state}" == "*" || "${DEV_STATES[${_entry}]}" == "${_state}" ]] || continue
+    if [[ "${_kind}" == "udid" ]]; then
+      [[ "$(_upper "${DEV_UDIDS[${_entry}]}")" == "$(_upper "${_value}")" ]] && { printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+    elif [[ "${_kind}" == "name" ]]; then
+      [[ "${DEV_NAMES[${_entry}]}" == "${_value}" ]] && { printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+    fi
+  done
+  if [[ "${_kind}" == "name" ]]; then
+    local _lowered
+    _lowered="$(_lower "${_value}")"
+    for _entry in "${!DEV_UDIDS[@]}"; do
+      [[ "${_state}" == "*" || "${DEV_STATES[${_entry}]}" == "${_state}" ]] || continue
+      [[ "$(_lower "${DEV_NAMES[${_entry}]}")" == "${_lowered}" ]] && { printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+    done
+  fi
+  return 1
+}
+
+first_booted_device() {
+  # First booted iPhone in list order, else the first booted device of any
+  # kind: a run must not boot a second Simulator when one is already up.
+  local _entry
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${DEV_STATES[${_entry}]}" == "Booted" && "${DEV_NAMES[${_entry}]}" == iPhone* ]] && {
+      printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+  done
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${DEV_STATES[${_entry}]}" == "Booted" ]] && {
+      printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+  done
+  return 1
+}
+
+select_fresh_device() {
+  # Fresh-machine fallback, unchanged: iPhone 17e first, then the first
+  # iPhone with a number, then the first iPhone or iPad.
+  local _entry
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${DEV_NAMES[${_entry}]}" == "iPhone 17e" ]] && { printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+  done
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${DEV_NAMES[${_entry}]}" =~ ^iPhone\ [0-9] ]] && { printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+  done
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "${DEV_NAMES[${_entry}]}" == iPhone* || "${DEV_NAMES[${_entry}]}" == iPad* ]] && {
+      printf '%s' "${DEV_UDIDS[${_entry}]}"; return 0; }
+  done
+  return 1
+}
+
+UDID=""
+WAS_BOOTED=0
+if [[ -n "${DEVICE_SELECTOR}" ]]; then
+  UDID="$(first_device_matching "udid:${DEVICE_SELECTOR}" "*" 2>/dev/null || true)"
+  # Prefer a booted device when duplicate names exist, so a shutdown twin
+  # does not make --device report the device as "not booted" while another
+  # copy of the same name is already booted.
+  [[ -z "${UDID}" ]] && UDID="$(first_device_matching "name:${DEVICE_SELECTOR}" "Booted" 2>/dev/null || true)"
+  [[ -z "${UDID}" ]] && UDID="$(first_device_matching "name:${DEVICE_SELECTOR}" "*" 2>/dev/null || true)"
+  [[ -n "${UDID}" ]] || t850_die "No available iOS Simulator device matches --device '${DEVICE_SELECTOR}' (name or UDID)."
+  _selected_name="$(device_name_for_udid "${UDID}")"
+  _selected_state=""
+  for _entry in "${!DEV_UDIDS[@]}"; do
+    [[ "$(_upper "${DEV_UDIDS[${_entry}]}")" == "$(_upper "${UDID}")" ]] && _selected_state="${DEV_STATES[${_entry}]}"
+  done
+  if [[ "${_selected_state}" == "Booted" ]]; then
+    WAS_BOOTED=1
+    t850_log "Using already booted Simulator device '${_selected_name}' (${UDID}) selected with --device; no Simulator will be booted or shut down."
+  else
+    _other_booted="$(first_booted_device || true)"
+    if [[ -n "${_other_booted}" ]]; then
+      t850_die "Simulator '${_selected_name}' (${UDID}) selected with --device is not booted, but '$(device_name_for_udid "${_other_booted}")' (${_other_booted}) is already booted; not booting a second Simulator. Re-run once it is booted, or shut the booted Simulator down first."
+    fi
+    t850_log "Simulator '${_selected_name}' (${UDID}) selected with --device is not booted and none is booted; booting it for this run."
+  fi
+elif _already_booted="$(first_booted_device)"; then
+  UDID="${_already_booted}"
+  WAS_BOOTED=1
+  t850_log "Using already booted Simulator device '$(device_name_for_udid "${UDID}")' (${UDID}) (first booted device in the device list, booted iPhones preferred); no Simulator will be booted or shut down."
+else
+  UDID="$(select_fresh_device)" || t850_die "No available iOS Simulator device was found (xcrun simctl list devices available)."
+  t850_log "Using Simulator device '$(device_name_for_udid "${UDID}")' (${UDID})"
 fi
+[[ -n "${UDID}" ]] || t850_die "No iOS Simulator device could be selected."
 
 APP_DIR="$(dirname -- "${APP}")"
 APP_NAME="$(basename -- "${APP}")"

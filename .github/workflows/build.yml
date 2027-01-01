@@ -686,6 +686,17 @@ jobs:
           restore-keys: |
             macos-vcpkg-arm64-osx-
 
+      - name: Build macOS launcher
+        run: bash T850/scripts/macos/BuildMacLauncher.sh
+
+      - name: Test macOS scripts and launcher
+        run: bash T850/scripts/macos/TestMacScripts.sh
+
+      - name: Run macOS launcher selftest and print-command
+        run: |
+          T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --selftest
+          T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --print-command
+
       - name: Build macOS Release (DayScene and T8ditor)
         run: bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
 

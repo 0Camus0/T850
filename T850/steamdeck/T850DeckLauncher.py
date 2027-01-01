@@ -21,10 +21,11 @@ CONFIG_PATH = SCRIPT_DIR / "config_steamdeck.json"
 
 SCENES = [
     ("Sandbox", 0),
-    ("Day Scene", 1),
+    ("Day", 1),
     ("Quake3 Mock", 2),
     ("Ragdoll Editor", 3),
     ("Scene Template", 4),
+    ("Voxel Streaming", 5),
     ("Minecraft", 6),
     ("Backyard", 7),
     ("Backyard 8 (PBF)", 8),
@@ -529,7 +530,7 @@ class Launcher(Gtk.Window):
         self.width.set_text(str(display.get("width", 1280)))
         self.height.set_text(str(display.get("height", 800)))
         self.fullscreen.set_active(bool(display.get("fullscreen", True)))
-        self.set_combo_text(self.scene, SCENE_LABEL_BY_ID.get(int(display.get("scene", 1)), "Day Scene"))
+        self.set_combo_text(self.scene, SCENE_LABEL_BY_ID.get(int(display.get("scene", 1)), "Day"))
         if display.get("model"):
             self.set_combo_text(self.model, display["model"])
             self.set_combo_text(self.sandbox_mode, "Model file")

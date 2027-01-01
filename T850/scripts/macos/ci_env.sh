@@ -19,10 +19,231 @@ REPO_ROOT="$(cd -- "${SOURCE_ROOT}/.." && pwd)"
 if [[ -d "${HOME}/.local/bin" && ":${PATH}:" != *":${HOME}/.local/bin:"* ]]; then
   export PATH="${HOME}/.local/bin:${PATH}"
 fi
+# Finder-started apps have PATH=/usr/bin:/bin:/usr/sbin:/sbin; Homebrew tools
+# live in /opt/homebrew/bin or /usr/local/bin. Add them at the end when they
+# exist (T850_EXTRA_PATH_DIRS is a test override; ':' separated).
+T850_EXTRA_PATH_DIRS="${T850_EXTRA_PATH_DIRS:-/opt/homebrew/bin:/usr/local/bin}"
+_t850_old_ifs="${IFS}"
+IFS=':'
+for _t850_dir in ${T850_EXTRA_PATH_DIRS}; do
+  [[ -n "${_t850_dir}" && -d "${_t850_dir}" ]] || continue
+  case ":${PATH}:" in
+    *":${_t850_dir}:"*) ;;
+    *) export PATH="${PATH}:${_t850_dir}" ;;
+  esac
+done
+IFS="${_t850_old_ifs}"
+unset _t850_old_ifs _t850_dir
 
 t850_log() { printf '[T850 ci] %s\n' "$*"; }
 t850_warn() { printf '[T850 ci] WARNING: %s\n' "$*" >&2; }
 t850_die() { printf '[T850 ci] ERROR: %s\n' "$*" >&2; exit 1; }
+
+# Resolve a path to its physical path when it exists (or its existing parent),
+# stripping trailing slashes. Used by t850_remove_dir for comparisons.
+_t850_remove_dir_canonical() {
+  local p="${1-}" dir="" base="" real=""
+  while [[ "${p}" != "/" && "${p}" == */ ]]; do p="${p%/}"; done
+  if [[ -d "${p}" ]]; then
+    ( cd -- "${p}" 2>/dev/null && /bin/pwd -P ) || printf '%s' "${p}"
+  else
+    dir="$(dirname -- "${p}")"
+    base="$(basename -- "${p}")"
+    if [[ -d "${dir}" ]]; then
+      real="$( cd -- "${dir}" 2>/dev/null && /bin/pwd -P )" || { printf '%s' "${p}"; return 0; }
+      if [[ "${real}" == "/" ]]; then printf '/%s' "${base}"; else printf '%s/%s' "${real}" "${base}"; fi
+    else
+      printf '%s' "${p}"
+    fi
+  fi
+}
+
+_t850_remove_dir_refuse() {
+  printf '[T850 ci] ERROR: t850_remove_dir: refusing to remove %s: %s\n' "$1" "$2" >&2
+}
+
+# Safely delete a directory whose path comes from an option or environment
+# variable. Refuses (clear message, returns 1, deletes nothing) for an empty,
+# relative or ".." path, for /, $HOME, the repository root, T850/ and every
+# parent of them (resolved with /bin/pwd -P for the real case), for every
+# folder inside the repository that contains files tracked by git (including a
+# nested repository), and for any path that is or lies inside a .git folder or
+# git metadata directory (including a linked worktree's common git dir).
+t850_remove_dir() {
+  local target="${1-}" real_target="" base="" r="" p="" e=""
+  local repo_real="" git_top="" ci_file="" script_dir=""
+  local protected=() bases=() repo_roots=() git_paths=()
+  local base_path="" git_meta="" rest="" comp=""
+
+  if [[ -z "${target}" ]]; then
+    _t850_remove_dir_refuse "(empty)" "empty path"
+    return 1
+  fi
+  case "${target}" in
+    /*) ;;
+    *)
+      _t850_remove_dir_refuse "${target}" "relative path (use an absolute path)"
+      return 1
+      ;;
+  esac
+  case "/${target}/" in
+    *"/../"*)
+      _t850_remove_dir_refuse "${target}" "path contains '..'"
+      return 1
+      ;;
+  esac
+  real_target="$(_t850_remove_dir_canonical "${target}")"
+  while [[ "${real_target}" != "/" && "${real_target}" == */ ]]; do real_target="${real_target%/}"; done
+  [[ -n "${real_target}" ]] || real_target="/"
+
+  bases+=("/")
+  if [[ -n "${HOME:-}" ]]; then bases+=("${HOME}"); fi
+  if [[ -n "${REPO_ROOT:-}" && -d "${REPO_ROOT}" ]]; then
+    repo_real="$(cd -- "${REPO_ROOT}" 2>/dev/null && /bin/pwd -P)" || repo_real=""
+  fi
+  if [[ -z "${repo_real}" ]]; then
+    ci_file="${BASH_SOURCE[0]:-}"
+    if [[ -n "${ci_file}" ]]; then
+      script_dir="$(cd -- "$(dirname -- "${ci_file}")" 2>/dev/null && /bin/pwd -P)" || script_dir=""
+      if [[ -n "${script_dir}" ]]; then
+        repo_real="$(cd -- "${script_dir}/../.." 2>/dev/null && /bin/pwd -P)" || repo_real=""
+      fi
+    fi
+  fi
+  if [[ -n "${repo_real}" ]]; then
+    bases+=("${repo_real}" "${repo_real}/T850")
+    repo_roots+=("${repo_real}")
+    if [[ -d "${repo_real}" ]] && command -v git >/dev/null 2>&1; then
+      git_top="$(git -C "${repo_real}" rev-parse --show-toplevel 2>/dev/null || true)"
+      if [[ -n "${git_top}" && -d "${git_top}" ]]; then
+        git_top="$(cd -- "${git_top}" 2>/dev/null && /bin/pwd -P)" || git_top=""
+        if [[ -n "${git_top}" ]]; then
+          bases+=("${git_top}")
+          if [[ "${git_top}" != "${repo_real}" ]]; then repo_roots+=("${git_top}"); fi
+        fi
+      fi
+    fi
+  fi
+  if [[ -n "${SOURCE_ROOT:-}" ]]; then bases+=("${SOURCE_ROOT}"); fi
+
+  # Git metadata directories (--git-dir and --git-common-dir; the common dir
+  # is outside a linked worktree). Resolve them to their real spelling.
+  if [[ "${#repo_roots[@]}" -gt 0 ]] && command -v git >/dev/null 2>&1; then
+    for base_path in "${repo_roots[@]}"; do
+      for git_meta in --git-dir --git-common-dir; do
+        r="$(git -C "${base_path}" rev-parse "${git_meta}" 2>/dev/null || true)"
+        [[ -n "${r}" ]] || continue
+        case "${r}" in
+          /*) ;;
+          *) r="${base_path}/${r}" ;;
+        esac
+        r="$(_t850_remove_dir_canonical "${r}")"
+        while [[ "${r}" != "/" && "${r}" == */ ]]; do r="${r%/}"; done
+        [[ -n "${r}" ]] || continue
+        e=""
+        if [[ "${#git_paths[@]}" -gt 0 ]]; then
+          for p in "${git_paths[@]}"; do
+            if [[ "${p}" == "${r}" ]]; then e="1"; break; fi
+          done
+        fi
+        if [[ -z "${e}" ]]; then git_paths+=("${r}"); fi
+      done
+    done
+  fi
+
+  for base_path in "${bases[@]}"; do
+    r="$(_t850_remove_dir_canonical "${base_path}")"
+    [[ -n "${r}" ]] || continue
+    while :; do
+      while [[ "${r}" != "/" && "${r}" == */ ]]; do r="${r%/}"; done
+      [[ -n "${r}" ]] || r="/"
+      e=""
+      if [[ "${#protected[@]}" -gt 0 ]]; then
+        for p in "${protected[@]}"; do
+          if [[ "${p}" == "${r}" ]]; then e="1"; break; fi
+        done
+      fi
+      if [[ -z "${e}" ]]; then protected+=("${r}"); fi
+      [[ "${r}" == "/" ]] && break
+      r="$(dirname -- "${r}")"
+      [[ -z "${r}" || "${r}" == "." ]] && r="/"
+    done
+  done
+
+  for p in "${protected[@]}"; do
+    if [[ "${real_target}" == "${p}" ]]; then
+      _t850_remove_dir_refuse "${target}" "protected path (resolved ${real_target})"
+      return 1
+    fi
+  done
+
+  # A .git folder/file itself or any path inside one (nested .git, submodule
+  # .git file, linked worktree .git file); case-insensitive on macOS.
+  rest="${real_target}"
+  while [[ -n "${rest}" && "${rest}" != "/" ]]; do
+    comp="${rest##*/}"
+    case "${comp}" in
+      .[gG][iI][tT])
+        _t850_remove_dir_refuse "${target}" "path is or lies inside a .git folder (resolved ${real_target})"
+        return 1
+        ;;
+    esac
+    rest="${rest%/*}"
+  done
+  if [[ "${#git_paths[@]}" -gt 0 ]]; then
+    for base_path in "${git_paths[@]}"; do
+      case "${real_target}" in
+        "${base_path}"|"${base_path}/"*)
+          _t850_remove_dir_refuse "${target}" "path is inside a git metadata folder (${base_path})"
+          return 1
+          ;;
+      esac
+    done
+  fi
+
+  if [[ "${#repo_roots[@]}" -gt 0 ]]; then
+    for base_path in "${repo_roots[@]}"; do
+      case "${real_target}" in
+        "${base_path}") r="." ;;
+        "${base_path}/"*) r="${real_target#"${base_path}"/}" ;;
+        *) continue ;;
+      esac
+      if command -v git >/dev/null 2>&1; then
+        if p="$(git -C "${base_path}" ls-files -- "${r}" 2>/dev/null)"; then
+          if [[ -n "${p}" ]]; then
+            _t850_remove_dir_refuse "${target}" "folder contains git-tracked files (${base_path})"
+            return 1
+          fi
+        else
+          _t850_remove_dir_refuse "${target}" "cannot check git-tracked files in ${base_path}"
+          return 1
+        fi
+        if [[ -d "${real_target}" ]]; then
+          git_top="$(git -C "${real_target}" rev-parse --show-toplevel 2>/dev/null || true)"
+          if [[ -n "${git_top}" && -d "${git_top}" ]]; then
+            git_top="$(cd -- "${git_top}" 2>/dev/null && /bin/pwd -P)" || git_top=""
+          fi
+          case "${git_top}" in
+            ""|"${base_path}") ;;
+            "${base_path}/"*)
+              case "${real_target}" in
+                "${git_top}") r="." ;;
+                "${git_top}/"*) r="${real_target#"${git_top}"/}" ;;
+                *) r="." ;;
+              esac
+              if p="$(git -C "${git_top}" ls-files -- "${r}" 2>/dev/null)" && [[ -n "${p}" ]]; then
+                _t850_remove_dir_refuse "${target}" "folder contains git-tracked files (nested repository ${git_top})"
+                return 1
+              fi
+              ;;
+          esac
+        fi
+      fi
+    done
+  fi
+
+  rm -rf -- "${target}"
+}
 
 t850_require_tools() {
   local tool

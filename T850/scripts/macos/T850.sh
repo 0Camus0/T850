@@ -12,16 +12,35 @@
 #                       $HOME/Library/Application Support/T850/DayScene, or
 #                       $T850_MACOS_DATA_DIR when set).
 #   --no-download       Skip DownloadCloudAssets.py (offline use).
+#   --download-only     Stage the data directory and run DownloadCloudAssets.py
+#                       with its progress on stdout, then exit (T850Launcher).
 #   --reset-config      Replace the data-directory config.json from the package.
 #   -h, --help          Show this help.
 # All other arguments are passed to the executable (for example --scene 4
 # --sceneFile Scenes/HeightmapExample.t8scene --game-selftest).
 set -euo pipefail
 
+# Finder-started apps have PATH=/usr/bin:/bin:/usr/sbin:/sbin; Homebrew tools
+# live in /opt/homebrew/bin or /usr/local/bin. Add them at the end when they
+# exist (T850_EXTRA_PATH_DIRS is a test override; ':' separated).
+T850_EXTRA_PATH_DIRS="${T850_EXTRA_PATH_DIRS:-/opt/homebrew/bin:/usr/local/bin}"
+_t850_old_ifs="${IFS}"
+IFS=':'
+for _t850_dir in ${T850_EXTRA_PATH_DIRS}; do
+  [[ -n "${_t850_dir}" && -d "${_t850_dir}" ]] || continue
+  case ":${PATH}:" in
+    *":${_t850_dir}:"*) ;;
+    *) export PATH="${PATH}:${_t850_dir}" ;;
+  esac
+done
+IFS="${_t850_old_ifs}"
+unset _t850_old_ifs _t850_dir
+
 PACKAGE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 DATA_DIR="${T850_MACOS_DATA_DIR:-${HOME}/Library/Application Support/T850/DayScene}"
 EDITOR=0
 DOWNLOAD=1
+DOWNLOAD_ONLY=0
 RESET_CONFIG=0
 APP_ARGS=()
 
@@ -33,6 +52,8 @@ Options:
   --editor            Launch T8ditor instead of DayScene.
   --data-dir DIR      Writable data directory (default: $HOME/Library/Application Support/T850/DayScene).
   --no-download       Skip cloud asset download/verification.
+  --download-only     Stage the data directory and run the asset downloader with
+                      progress on stdout, then exit without launching DayScene.
   --reset-config      Replace config.json in the data directory from the package.
   -h, --help          Show this help.
 USAGE
@@ -43,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --editor) EDITOR=1; shift ;;
     --data-dir) DATA_DIR="$2"; shift 2 ;;
     --no-download|--skip-assets|--offline) DOWNLOAD=0; shift ;;
+    --download-only|--assets-only) DOWNLOAD_ONLY=1; shift ;;
     --reset-config) RESET_CONFIG=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; APP_ARGS+=("$@"); break ;;
@@ -55,7 +77,9 @@ if [[ "${EDITOR}" == "1" ]]; then
 else
   EXECUTABLE="${PACKAGE_DIR}/DayScene"
 fi
-[[ -x "${EXECUTABLE}" ]] || { echo "[T850] Missing executable: ${EXECUTABLE}" >&2; exit 1; }
+if [[ "${DOWNLOAD_ONLY}" != "1" ]]; then
+  [[ -x "${EXECUTABLE}" ]] || { echo "[T850] Missing executable: ${EXECUTABLE}" >&2; exit 1; }
+fi
 
 mkdir -p "${DATA_DIR}" "${DATA_DIR}/logs"
 
@@ -95,9 +119,16 @@ fi
 # fetches missing heavy models/textures and writes its verification stamp under
 # the writable data directory.
 # ---------------------------------------------------------------------------
+DOWNLOAD_RC=0
 if [[ "${DOWNLOAD}" == "1" && -f "${PACKAGE_DIR}/DownloadCloudAssets.py" ]]; then
   if command -v python3 >/dev/null 2>&1; then
-    if ! python3 "${PACKAGE_DIR}/DownloadCloudAssets.py" --root "${DATA_DIR}" \
+    if [[ "${DOWNLOAD_ONLY}" == "1" ]]; then
+      # Direct output (no log redirect) so T850Launcher can show the downloader's
+      # "Downloaded i/N" progress lines; propagate its exit status.
+      python3 "${PACKAGE_DIR}/DownloadCloudAssets.py" --root "${DATA_DIR}" \
+        --jobs "${T850_CLOUD_DOWNLOAD_THREADS:-4}" \
+        --fresh-seconds "${T850_CLOUD_FRESH_SECONDS:-300}" || DOWNLOAD_RC=$?
+    elif ! python3 "${PACKAGE_DIR}/DownloadCloudAssets.py" --root "${DATA_DIR}" \
         --jobs "${T850_CLOUD_DOWNLOAD_THREADS:-4}" \
         --fresh-seconds "${T850_CLOUD_FRESH_SECONDS:-300}" \
         >> "${DATA_DIR}/logs/asset_download.log" 2>&1; then
@@ -105,8 +136,15 @@ if [[ "${DOWNLOAD}" == "1" && -f "${PACKAGE_DIR}/DownloadCloudAssets.py" ]]; the
     fi
   else
     echo "[T850] Warning: python3 not found; skipping cloud asset download." >&2
+    if [[ "${DOWNLOAD_ONLY}" == "1" ]]; then
+      DOWNLOAD_RC=1
+    fi
   fi
 fi
+if [[ "${DOWNLOAD_ONLY}" == "1" ]]; then
+  exit "${DOWNLOAD_RC}"
+fi
+[[ -x "${EXECUTABLE}" ]] || { echo "[T850] Missing executable: ${EXECUTABLE}" >&2; exit 1; }
 
 # MoltenVK ICD is bundled for --api vulkan; the default native Metal path ignores it.
 if [[ -f "${PACKAGE_DIR}/lib/MoltenVK_icd.json" ]]; then

@@ -20,7 +20,7 @@ against either branch, and `v*` tags.
 | `browser-webgpu` | `windows-2022` (x64), `windows-11-arm` (ARM64) | Native Edge WebGPU compute and device-loss recovery tests |
 | `android` | `windows-latest` | `arm64-v8a` and `x86_64` Release APKs |
 | `steamdeck` | `ubuntu-latest` | Steam Runtime build, launcher script test, `T850-SteamDeck-Release.tar.gz` |
-| `macos` | `xcode-27` | macOS arm64 Release build of DayScene + T8ditor, 78-PASS self-test, shader audits, package + read-only/clean-env verification |
+| `macos` | `xcode-27` | macOS arm64 Release build of DayScene + T8ditor, native `T850Launcher.app` build/selftest/print-command, `TestMacScripts.sh`, 78-PASS self-test, shader audits, package + read-only/clean-env verification |
 | `ios` | `xcode-27` | iOS Simulator + device Release builds, `plutil`/`vtool`/codesign checks, zips (also uploaded when the smoke test fails), bounded Simulator smoke test on the app's own log and dump files, failure-log artifact |
 | `release` | `windows-latest` | Tag-only (`v*`): assemble release assets, validate packages, publish GitHub Release |
 
@@ -83,7 +83,7 @@ and [iOS script options](../platform/ios.md#script-options-and-environment-varia
 | `T850_IOS_SIM_CRASH_HELPER` | Simulator crash-helper dylib path for `SmokeTestIOS.sh` (same as `--crash-helper`); when unset and `--no-crash-helper` is not passed, the script auto-detects `build/metal-port/crashstack-iossim.dylib`. `--no-crash-helper` disables only that auto-detection, not an explicit path. |
 | `T850_IOS_SIM_CRASH_WAIT` | Seconds `SmokeTestIOS.sh` waits for a new `DayScene-*.ips` crash report after each launch (default `20`; whole seconds, tests override it). |
 | `T850_IOS_SIM_CRASH_DIR` | Crash-report directory searched by `SmokeTestIOS.sh` (default `~/Library/Logs/DiagnosticReports`; test hook). |
-| `T850_IOS_SMOKE_ARTIFACTS` | Failure artifact directory for `SmokeTestIOS.sh` (default `T850/artifacts/ios-smoke-failure`); the `ios` job uploads it as `T850-iOS-Smoke-Failure-Logs` when the smoke step fails. |
+| `T850_IOS_SMOKE_ARTIFACTS` | Failure artifact directory for `SmokeTestIOS.sh` (default `T850/artifacts/ios-smoke-failure`); the `ios` job uploads it as `T850-iOS-Smoke-Failure-Logs` when the smoke step fails. Only the script's own files are replaced there; foreign files in an existing folder survive. |
 | `T850_MAC_TOOLCHAIN_PREFIX`, `T850_MAC_TOOLCHAIN_BIN`, `T850_MAC_TOOLCHAIN_DOWNLOAD` | `SetupMacToolchain.sh` install root, symlink directory and download cache (local toolchain setup, not used in CI). |
 
 CI's `xcode-27` runner path is described below; local runs use the same
@@ -121,22 +121,33 @@ Scripts live under `T850/scripts/macos/`; the workflow only invokes them:
 ```bash
 # 1. Clone/verify the pinned vcpkg revision (before cache restore)
 bash T850/scripts/macos/PrepareVcpkg.sh --no-bootstrap
-# 2. Build Release with the arm64-osx overlay triplet (minimum macOS 14.0)
+# 2. Build the SwiftUI launcher and run the script/launcher fixtures, selftest
+#    and print-command (both modes; no window)
+bash T850/scripts/macos/BuildMacLauncher.sh
+bash T850/scripts/macos/TestMacScripts.sh
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --selftest
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --print-command
+# 3. Build Release with the arm64-osx overlay triplet (minimum macOS 14.0)
 bash T850/scripts/macos/BuildMacRelease.sh --configuration Release --jobs 3
-# 3. Gate: --game-selftest must exit 0 with exactly 78 PASS and 0 FAIL;
+# 4. Gate: --game-selftest must exit 0 with exactly 78 PASS and 0 FAIL;
 #    check_shader_limits.py and check_sampler_registers.py must pass.
 #    DayScene runs through scripts/macos/run-safe.sh; BuildCrashStack.sh builds
 #    the crash helper when missing (a build failure warns and falls back direct)
 bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
-# 4. Stage, rpath-fix, ad-hoc sign and zip the runtime
+# 5. Stage, rpath-fix, ad-hoc sign and zip the runtime + T850Launcher.app
 bash T850/scripts/macos/PackageMacRelease.sh --configuration Release \
   --output T850/artifacts/macos/T850-macOS-arm64-Release.zip
-# 5. Audit the zip (otool/vtool/codesign/strings) and self-test it from a
-#    read-only extraction with a clean environment (direct DayScene run goes
-#    through run-safe.sh with the same helper build/fallback) and via T850.sh
+# 6. Audit the zip (otool/vtool/codesign/strings), run the packaged launcher
+#    selftest/print-command and self-test DayScene from a read-only extraction
+#    with a clean environment (direct DayScene run goes through run-safe.sh
+#    with the same helper build/fallback) and via T850.sh
 bash T850/scripts/macos/VerifyMacRelease.sh \
   --package T850/artifacts/macos/T850-macOS-arm64-Release.zip
 ```
+
+`TestMacScripts.sh` also runs `T850/scripts/validation/check_scene_catalog.py`
+(the shared `scripts/scenes.json` scene list agrees across Windows, Steam Deck,
+macOS and web catalogs, and the Mac launcher bundles that file).
 
 `BuildMacRelease.sh` uses the overlay triplet
 `T850/scripts/macos/vcpkg-triplets/arm64-osx.cmake` with
@@ -148,7 +159,10 @@ paths. The Artifact uploaded by the job is `T850-macOS-arm64-Release` (the zip).
 Local prerequisites are a full Xcode 27.3 or newer install (CI pins Xcode 27.3
 exactly; iOS SDKs are required by the iOS job; macOS only needs the macOS SDK)
 and either `~/.local/bin` tools or `PATH` CMake/Ninja (see
-`SetupMacToolchain.sh` for a home-free setup).
+`SetupMacToolchain.sh` for a home-free setup). `/opt/homebrew/bin` and
+`/usr/local/bin` are appended at the end of `PATH` when they exist, so a
+Finder-started `T850Launcher.app` (minimal `PATH`) finds Homebrew CMake, Ninja
+and Python for builds, downloads and the Simulator script.
 
 ### macOS package contents
 
@@ -160,6 +174,8 @@ lib/libvulkan.1.4.341.dylib    # vcpkg Vulkan loader, minos 14.0, rpath @executa
 lib/libMoltenVK.dylib          # MoltenVK 1.4.2 for --api vulkan (min macOS 12.0)
 lib/MoltenVK_icd.json          # library_path ./libMoltenVK.dylib
 T850.sh, T850.command          # launcher script and double-clickable wrapper
+T850Launcher.app/              # native SwiftUI launcher (arm64, minos 14.0, ad-hoc signed;
+                               # Contents/Resources/scenes.json + AppIcon.icns)
 config.json                    # default macOS runtime config (Metal, scene 7)
 DownloadCloudAssets.py         # Steam Deck cloud downloader (portable stdlib Python)
 .assets-version                # content hash of the packaged tracked assets
@@ -177,8 +193,9 @@ an archive mismatch, extracts `libMoltenVK.dylib` and verifies its SHA-256
 (`aef00b13bcc808adf15b85bef9ae67393d92be7ed5dfe41cad16fa809e4a4c5f`), so a
 local package and a CI package ship the same file. `VerifyMacRelease.sh`
 requires `LICENSE`, `licenses/vulkan-loader.txt` and `licenses/moltenvk.txt`
-(non-empty); `ValidateReleasePackages.ps1` requires the same entries in the
-macOS zip. The iOS zips are unchanged: the other platform packages (Windows,
+(non-empty) and the launcher bundle entries (`T850Launcher.app/Contents/MacOS/T850Launcher`,
+`Contents/Info.plist`, `Contents/Resources/scenes.json`, `Contents/Resources/AppIcon.icns`);
+`ValidateReleasePackages.ps1` requires the same entries in the macOS zip. The iOS zips are unchanged: the other platform packages (Windows,
 Web, Android, Steam Deck) do not carry the repository `LICENSE`, so the iOS
 zips do not either.
 
@@ -191,22 +208,40 @@ directory (`~/Library/Application Support/T850/DayScene` by default, or
 `cwd`. Logs, dumps (`dumps_metal_*`), `config.json`, the cloud stamp
 (`Assets/.t850-cloud-assets.json`), and shader/mesh caches therefore never
 modify the package folder, which may be read-only. Launcher options:
-`--editor`, `--data-dir DIR`, `--no-download` (offline), `--reset-config`;
+`--editor`, `--data-dir DIR`, `--no-download` (offline), `--download-only`
+(stage assets and print the downloader's progress, then exit; used by the
+app's Download Assets button), `--reset-config`;
 remaining arguments pass to the executable (`--game-selftest`, `--scene`,
-`--sceneFile`, ...). `VerifyMacRelease.sh` proves this by running
-`env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=<tmp> ./DayScene
---game-selftest --unattended` and the launcher from a `chmod a-w` extraction.
+`--sceneFile`, ...). `T850Launcher.app` is the native SwiftUI launcher: next
+to `T850.sh` it is in package (run-only) mode and starts `T850.sh` for RUN,
+EDITOR and Download Assets; inside the source tree the launcher app itself is
+built by `BuildMacLauncher.sh` and its BUILD/REBUILD buttons call
+`BuildMacRelease.sh` / `BuildIOS.sh --simulator-only`; it runs scenes or the
+iPhone Simulator through `scripts/ios/RunIOSSimulator.sh`. Its settings
+live in its own UserDefaults, never in `config.json`; it works from read-only
+folders, with spaces in paths, offline and without models. `--selftest` and
+`--print-command` run headless. `VerifyMacRelease.sh` proves the layout by
+running `env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=<tmp> ./DayScene
+--game-selftest --unattended`, checking `T850Launcher.app`'s signature/files
+and running `T850Launcher --selftest` and `--print-command`, and the
+`T850.sh` launcher from a `chmod a-w` extraction.
 
 ### Non-notarised distribution (Gatekeeper)
 
-Release packages are ad-hoc signed, not Developer ID signed or notarised. On
-another Mac, unzip the folder and allow the blocked item in **System Settings
-→ Privacy & Security** with **Open Anyway**. Do not disable Gatekeeper.
-Terminal users can instead remove the download quarantine attribute once with
-`xattr -dr com.apple.quarantine T850-macOS-arm64-Release` (or `xattr -d
-com.apple.quarantine DayScene T8ditor T850.sh lib/*.dylib`), then run
-`./T850.sh`. Verify signatures with `codesign --verify --strict DayScene
-T8ditor lib/*.dylib`.
+Release packages are ad-hoc signed, not Developer ID signed or notarised. On another Mac, unzip the folder and allow the blocked item in **System Settings → Privacy & Security** with **Open Anyway**. Do not disable Gatekeeper. Terminal users can instead remove the download quarantine attribute once with `xattr -dr com.apple.quarantine T850-macOS-arm64-Release` (or `xattr -d com.apple.quarantine DayScene T8ditor T850.sh T850Launcher.app lib/*.dylib`), then run `./T850.sh` (or open `T850Launcher.app` again).
+
+A browser-downloaded zip is quarantine-marked. macOS may then start
+`T850Launcher.app` from a temporary read-only copy every time (app
+translocation), even when the app sits correctly next to `T850.sh`; moving it
+back does not help. The launcher resolves the original folder with
+`SecTranslocateIsTranslocatedURL` and `SecTranslocateCreateOriginalPathForURL`
+(`Security.framework`, loaded with `dlsym`; absence is handled) and uses
+`T850.sh` from there. If no `T850.sh` can be found it shows the same steps as
+the paragraph above (it never removes the mark itself and never runs `xattr`).
+`DayScene` and `T8ditor` are marked too; if macOS blocks one when the launcher
+starts it, the launcher shows the same steps with the signal or exit code and last output
+lines. Verify signatures with `codesign --verify --strict DayScene T8ditor lib/*.dylib`
+and `codesign --verify --deep --strict T850Launcher.app`.
 
 Future notarisation requires a Developer ID Application certificate,
 `codesign --options runtime --timestamp`, `xcrun notarytool submit --wait`, and
@@ -225,7 +260,8 @@ bash T850/scripts/ios/SmokeTestIOS.sh \
   --setup-timeout 900 --launch-timeout 420 --timeout 600
 ```
 
-`BuildIOS.sh` configures and builds both targets from their own build
+`BuildIOS.sh` configures and builds both targets (`--simulator-only` skips the
+device target and its zip) from their own build
 directories with the selected Xcode (CI pins 27.3 exactly; local builds accept
 27.3 or newer) and iOS 17.0 minimum:
 `iphoneos`/`arm64` (`bin/iOS/Release/DayScene.app`) and

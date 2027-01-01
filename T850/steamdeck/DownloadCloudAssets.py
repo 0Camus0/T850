@@ -34,8 +34,10 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import signal
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -48,6 +50,16 @@ STAMP_NAME = ".t850-cloud-assets.json"
 READ_TIMEOUT = 60
 MANIFEST_TIMEOUT = 30
 DEFAULT_FRESH_SECONDS = 300
+CANCELLED = threading.Event()
+
+
+class DownloadCancelled(Exception):
+    pass
+
+
+def handle_sigterm(signum, frame):
+    CANCELLED.set()
+    raise SystemExit(128 + signum)
 
 
 def log(message):
@@ -164,10 +176,14 @@ def download_one(asset_root, entry):
         request = urllib.request.Request(url, headers=REQUEST_HEADERS)
         with urllib.request.urlopen(request, timeout=READ_TIMEOUT) as response, tmp.open("wb") as out:
             while True:
+                if CANCELLED.is_set():
+                    raise DownloadCancelled("download cancelled")
                 chunk = response.read(1024 * 1024)
                 if not chunk:
                     break
                 out.write(chunk)
+        if CANCELLED.is_set():
+            raise DownloadCancelled("download cancelled")
         actual = tmp.stat().st_size
         if entry["size"] > 0 and actual != entry["size"]:
             raise RuntimeError(f"size {actual} != expected {entry['size']}")
@@ -175,7 +191,7 @@ def download_one(asset_root, entry):
             raise RuntimeError("sha256 mismatch")
         tmp.replace(target)
         return entry["path"]
-    except Exception:
+    except BaseException:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
@@ -220,6 +236,7 @@ def write_stamp(asset_root, manifests, ready, total, entries):
 
 
 def main():
+    signal.signal(signal.SIGTERM, handle_sigterm)
     parser = argparse.ArgumentParser(description="Download T850 cloud assets for the Steam Deck / Linux runtime.")
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]), help="T850 root directory")
     parser.add_argument("--model-manifest-url", default=DEFAULT_MODEL_MANIFEST_URL)

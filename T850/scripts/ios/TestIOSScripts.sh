@@ -12,6 +12,11 @@ for script in "${SCRIPT_DIR}"/*.sh "${SOURCE_ROOT}/scripts/macos"/*.sh; do
 done
 bash "${SOURCE_ROOT}/scripts/ios/SmokeTestIOS.sh" --help >/dev/null
 bash "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh" --help >/dev/null
+BUILD_IOS_HELP="$(bash "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh" --help)"
+grep -Fq -- "--simulator-only" <<< "${BUILD_IOS_HELP}" || {
+  echo "FAIL BuildIOS.sh --help does not document --simulator-only" >&2; exit 1; }
+grep -Fq -- "with --simulator-only only the Simulator one" <<< "${BUILD_IOS_HELP}" || {
+  echo "FAIL BuildIOS.sh --help does not describe --clean with --simulator-only" >&2; exit 1; }
 
 # build.yml passes --app relative to the repository root.
 REPO_ROOT="$(cd -- "${SOURCE_ROOT}/.." && pwd)"
@@ -97,7 +102,12 @@ unset _zip_i _zip_try _old_zip_failures _new_zip_failures _ONLY_SIBLING ZIP_TEST
 # fixture and records every call, so these cases never touch a real
 # Simulator. It delegates non-simctl calls (SDK versions) to the real xcrun.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/t850-ios-scripts.XXXXXX")"
-trap 'rm -rf "${WORK}"' EXIT
+cleanup_ios() {
+  if [[ -n "${WORK}" && "${WORK}" == */t850-ios-scripts.* ]]; then
+    rm -rf "${WORK}"
+  fi
+}
+trap cleanup_ios EXIT
 FAKE_BIN="${WORK}/bin"
 FAKE_APP="${WORK}/DayScene.app"
 FAKE_DEVICES_FILE="${WORK}/devices.txt"
@@ -329,7 +339,10 @@ fi
 run_smoke_case() {
   local _name="$1" _devices="$2" _expect="$3"; shift 3
   : > "${FAKE_XCRUN_LOG}"
-  rm -rf "${WORK}/container" "${WORK}/crash" "${WORK}/failart"
+  rm -rf "${WORK}/container" "${WORK}/crash"
+  if [[ "${KEEP_FAILART:-0}" != "1" ]]; then
+    rm -rf "${WORK}/failart"
+  fi
   mkdir -p "${WORK}/container" "${WORK}/crash" "${WORK}/failart"
   local _rc=0
   FAKE_DEVICES_FILE="${_devices}" FAKE_INSTALL_FAIL="${FAKE_INSTALL_FAIL:-}" \
@@ -601,6 +614,14 @@ assert_contains "${WORK}/out.log" "MetalCompletion" "crash report"
 assert_contains "${WORK}/out.log" "Last 40 lines of the app's own log" "crash report"
 [[ -f "${WORK}/failart/T850.log" ]] || { echo "FAIL crash report: own log not copied to failure artifacts" >&2; cat "${WORK}/out.log" >&2; exit 1; }
 ls "${WORK}/failart"/DayScene-*.ips >/dev/null 2>&1 || { echo "FAIL crash report: report not copied to failure artifacts" >&2; ls -la "${WORK}/failart" >&2; exit 1; }
+
+# A foreign file in an existing T850_IOS_SMOKE_ARTIFACTS folder survives a failure run;
+# only the script's own files are replaced.
+printf 'keep me\n' > "${WORK}/failart/user-notes.txt"
+KEEP_FAILART=1 FAKE_SELFTEST_OWNLOG=fail run_smoke_case "failure artifacts keep foreign files" "${DEV_A}" nonzero
+[[ -f "${WORK}/failart/user-notes.txt" ]] && [[ "$(cat "${WORK}/failart/user-notes.txt")" == "keep me" ]] || {
+  echo "FAIL failure artifacts: foreign file in T850_IOS_SMOKE_ARTIFACTS was removed" >&2; ls -la "${WORK}/failart" >&2; exit 1; }
+[[ -f "${WORK}/failart/T850.log" ]] || { echo "FAIL failure artifacts: own log missing after foreign-file case" >&2; exit 1; }
 FAKE_CRASH_KIND=selftest run_smoke_case "selftest crash report fails" "${DEV_A}" nonzero
 assert_contains "${WORK}/out.log" "Simulator --game-selftest: a new DayScene crash report appeared" "selftest crash"
 assert_contains "${WORK}/out.log" "Crashed thread: index 1" "selftest crash"
@@ -672,4 +693,300 @@ if command -v xcrun >/dev/null 2>&1; then
   printf 'ok - real simctl list parses %s/%s device lines\n' "${PARSED_LINES}" "${TOTAL_LINES}"
 fi
 
-echo "PASS iOS script syntax, relative --app path, simctl time limits, fake-xcrun device selection and real-list parsing"
+# --- RunIOSSimulator.sh: booted-first, never a second Simulator, left booted --
+RUN_SIM="${SOURCE_ROOT}/scripts/ios/RunIOSSimulator.sh"
+grep -Fq -- "--device NAME_OR_UDID" < <(bash "${RUN_SIM}" --help) || {
+  echo "FAIL RunIOSSimulator.sh --help does not document --device" >&2; exit 1; }
+grep -Fq -- "--no-open" < <(bash "${RUN_SIM}" --help) || {
+  echo "FAIL RunIOSSimulator.sh --help does not document --no-open" >&2; exit 1; }
+
+run_sim_case() {
+  local _name="$1" _devices="$2" _expect="$3"; shift 3
+  : > "${FAKE_XCRUN_LOG}"
+  rm -rf "${WORK}/sim-container"
+  mkdir -p "${WORK}/sim-container"
+  local _rc=0
+  FAKE_DEVICES_FILE="${_devices}" FAKE_CONTAINER_DIR="${WORK}/sim-container" \
+    PATH="${FAKE_BIN}:${PATH}" env -u CI bash "${RUN_SIM}" \
+    --app "${FAKE_APP}" --no-open --setup-timeout 30 "$@" \
+    > "${WORK}/sim-out.log" 2>&1 || _rc=$?
+  if [[ "${_expect}" == "0" && "${_rc}" -ne 0 ]]; then
+    printf 'FAIL %s: expected exit 0, got %s:\n' "${_name}" "${_rc}"; cat "${WORK}/sim-out.log" >&2; exit 1
+  fi
+  if [[ "${_expect}" == "nonzero" && "${_rc}" -eq 0 ]]; then
+    printf 'FAIL %s: expected nonzero exit:\n' "${_name}"; cat "${WORK}/sim-out.log" >&2; exit 1
+  fi
+  printf 'ok - %s (exit %s)\n' "${_name}" "${_rc}"
+}
+
+run_sim_case "RunIOSimulator uses booted iPhone, no boot/shutdown" "${DEV_A}" 0 \
+  -- --scene 4 --logLevel info
+assert_contains "${WORK}/sim-out.log" "Using already booted Simulator device 'iPhone 17' (${U17})" "RunIOSimulator booted"
+assert_xcrun_has "^simctl install ${U17} " "RunIOSimulator booted"
+assert_xcrun_has "^simctl launch --terminate-running-process ${U17} com.t850.dayscene --scene 4 --logLevel info" "RunIOSimulator launch args"
+assert_xcrun_lacks '^simctl boot ' "RunIOSimulator booted"
+assert_xcrun_lacks '^simctl shutdown ' "RunIOSimulator booted"
+
+run_sim_case "RunIOSimulator boots iPhone 17e when none booted and leaves it booted" "${DEV_B}" 0 \
+  -- --scene 4
+assert_contains "${WORK}/sim-out.log" "booting it and leaving it booted" "RunIOSimulator boots"
+assert_xcrun_has "^simctl boot ${U17E}\$" "RunIOSimulator boots"
+assert_xcrun_has "^simctl bootstatus ${U17E} -b\$" "RunIOSimulator boots"
+assert_xcrun_has "^simctl launch --terminate-running-process ${U17E} com.t850.dayscene --scene 4" "RunIOSimulator boots"
+assert_xcrun_lacks '^simctl shutdown ' "RunIOSimulator boots"
+
+DEV_SIM_OTHER="${WORK}/devices-sim-other.txt"
+write_devices "${DEV_SIM_OTHER}" \
+  "    iPhone 18 Pro (${U18}) (Shutdown) " \
+  "    iPhone 17 (${U17}) (Booted) "
+run_sim_case "RunIOSimulator --device not booted while another booted stops" "${DEV_SIM_OTHER}" nonzero \
+  --device "iPhone 18 Pro" -- --scene 4
+assert_contains "${WORK}/sim-out.log" "not booting a second Simulator" "RunIOSimulator never second"
+assert_xcrun_lacks '^simctl boot ' "RunIOSimulator never second"
+
+run_sim_case "RunIOSimulator --device booted is used without boot/shutdown" "${DEV_SIM_OTHER}" 0 \
+  --device "iPhone 17" -- --scene 4
+assert_xcrun_has "^simctl launch --terminate-running-process ${U17} " "RunIOSimulator device booted"
+assert_xcrun_lacks '^simctl boot ' "RunIOSimulator device booted"
+assert_xcrun_lacks '^simctl shutdown ' "RunIOSimulator device booted"
+
+run_sim_case "RunIOSimulator --device boots only when none booted" "${DEV_B}" 0 \
+  --device "iPhone 17e" -- --scene 4
+assert_xcrun_has "^simctl boot ${U17E}\$" "RunIOSimulator device boot"
+assert_xcrun_lacks '^simctl shutdown ' "RunIOSimulator device boot"
+
+# --- t850_remove_dir refusal tests (throwaway copy + fake rm) ---------------
+REMOVE_ROOT="${WORK}/Repo"
+REMOVE_T850="${REMOVE_ROOT}/T850"
+REMOVE_CI="${REMOVE_T850}/scripts/macos/ci_env.sh"
+mkdir -p "${REMOVE_T850}/scripts/macos" "${REMOVE_T850}/Framework" "${REMOVE_T850}/Framework With Space" "${REMOVE_T850}/build/good" "${REMOVE_T850}/build/good folder" "${REMOVE_T850}/nested"
+cp "${SOURCE_ROOT}/scripts/macos/ci_env.sh" "${REMOVE_CI}"
+printf 'tracked\n' > "${REMOVE_T850}/Framework/Tracked.cpp"
+printf 'tracked\n' > "${REMOVE_T850}/Framework With Space/Tracked Space.txt"
+git -C "${REMOVE_ROOT}" init -q
+git -C "${REMOVE_ROOT}" add T850/Framework/Tracked.cpp "T850/Framework With Space/Tracked Space.txt" T850/scripts/macos/ci_env.sh
+git -C "${REMOVE_ROOT}" -c user.name=T850 -c user.email=t850@example.invalid -c commit.gpgsign=false commit -q -m init
+git -C "${REMOVE_T850}/nested" init -q
+printf 'nested\n' > "${REMOVE_T850}/nested/Tracked.txt"
+git -C "${REMOVE_T850}/nested" add Tracked.txt
+REMOVE_WT="${WORK}/remove-dir-worktree"
+git -C "${REMOVE_ROOT}" worktree add -q --detach "${REMOVE_WT}" HEAD
+REMOVE_LINK="${WORK}/remove-dir-source-link"
+ln -s "${REMOVE_T850}" "${REMOVE_LINK}"
+REMOVE_TRACKED_LINK="${WORK}/remove-dir-framework-link"
+ln -s "${REMOVE_T850}/Framework" "${REMOVE_TRACKED_LINK}"
+mkdir -p "${REMOVE_T850}/subfile" "${REMOVE_ROOT}/.git/modules"
+git -C "${REMOVE_T850}/subfile" init -q --separate-git-dir="${REMOVE_ROOT}/.git/modules/subfile"
+printf 'sub\n' > "${REMOVE_T850}/subfile/Tracked.txt"
+git -C "${REMOVE_T850}/subfile" add Tracked.txt
+REMOVE_HOME="${WORK}/remove-dir-home"
+mkdir -p "${REMOVE_HOME}"
+FAKE_RM_BIN="${WORK}/fake-rm-bin"
+mkdir -p "${FAKE_RM_BIN}"
+cat > "${FAKE_RM_BIN}/rm" <<'SH'
+#!/bin/sh
+printf 'FAKE-RM %s\n' "$*" >> "${FAKE_RM_LOG:?}"
+exit 0
+SH
+chmod +x "${FAKE_RM_BIN}/rm"
+FAKE_RM_LOG="${WORK}/fake-rm.log"
+remove_refusal_in() {
+  local _name="$1" _path="$2" _ci="$3" _out="" _rc=0
+  : > "${FAKE_RM_LOG}"
+  _out="$(HOME="${REMOVE_HOME}" PATH="${FAKE_RM_BIN}:${PATH}" FAKE_RM_LOG="${FAKE_RM_LOG}" \
+    bash -c 'set -euo pipefail; source "$1"; t850_remove_dir "$2"' _ "${_ci}" "${_path}" 2>&1)" || _rc=$?
+  if [[ "${_rc}" -eq 0 || "${_out}" != *"t850_remove_dir: refusing"* || -s "${FAKE_RM_LOG}" ]]; then
+    echo "FAIL t850_remove_dir refuse '${_name}' rc=${_rc} out=${_out} rm=$(cat "${FAKE_RM_LOG}")" >&2; exit 1
+  fi
+  printf 'ok - t850_remove_dir refuses %s\n' "${_name}"
+}
+remove_refusal() { remove_refusal_in "$1" "$2" "${REMOVE_CI}"; }
+remove_refusal "empty" ""
+remove_refusal "/" "/"
+remove_refusal "." "."
+remove_refusal ".." ".."
+remove_refusal "source root" "${REMOVE_T850}"
+remove_refusal "source root with slash" "${REMOVE_T850}/"
+remove_refusal "source root link" "${REMOVE_LINK}"
+remove_refusal "source root link with slash" "${REMOVE_LINK}/"
+remove_refusal "path with .." "${REMOVE_T850}/../T850"
+remove_refusal "repository root" "${REMOVE_ROOT}"
+remove_refusal "parent of repository" "$(dirname -- "${REMOVE_ROOT}")"
+remove_refusal "home" "${REMOVE_HOME}"
+remove_refusal "T850/Framework" "${REMOVE_T850}/Framework"
+remove_refusal "nested repo path" "${REMOVE_T850}/nested"
+remove_refusal_in "worktree T850" "${REMOVE_WT}/T850" "${REMOVE_WT}/T850/scripts/macos/ci_env.sh"
+remove_refusal_in "worktree tracked folder" "${REMOVE_WT}/T850/Framework" "${REMOVE_WT}/T850/scripts/macos/ci_env.sh"
+remove_refusal "double slash in path" "${REMOVE_ROOT}//T850"
+remove_refusal "dot component in path" "${REMOVE_ROOT}/./T850"
+remove_refusal "trailing dot in path" "${REMOVE_T850}/."
+remove_refusal "link to tracked folder" "${REMOVE_TRACKED_LINK}"
+remove_refusal "tracked folder with space" "${REMOVE_T850}/Framework With Space"
+remove_refusal "repository .git" "${REMOVE_ROOT}/.git"
+remove_refusal ".git/objects" "${REMOVE_ROOT}/.git/objects"
+remove_refusal "nested repo .git" "${REMOVE_T850}/nested/.git"
+remove_refusal "submodule-like .git file" "${REMOVE_T850}/subfile/.git"
+remove_refusal "worktree .git file" "${REMOVE_WT}/.git"
+COMMON_GIT_DIR="$(git -C "${REMOVE_WT}" rev-parse --git-common-dir)"
+case "${COMMON_GIT_DIR}" in /*) ;; *) COMMON_GIT_DIR="${REMOVE_WT}/${COMMON_GIT_DIR}" ;; esac
+remove_refusal "linked worktree common git dir" "${COMMON_GIT_DIR}/objects"
+if [[ -d "${WORK}/repo/t850" ]]; then
+  remove_refusal "source root other case" "${WORK}/repo/t850"
+  remove_refusal "repository root upper case" "${WORK}/REPO"
+  remove_refusal "tracked folder other case" "${WORK}/repo/T850/framework"
+else
+  printf 'skip - filesystem is case-sensitive: upper/lower case path refusals\n'
+fi
+HOME_UPPER="$(printf '%s' "${REMOVE_HOME}" | tr '[:lower:]' '[:upper:]')"
+if [[ -d "${HOME_UPPER}" ]]; then
+  remove_refusal "home other case" "${HOME_UPPER}"
+else
+  printf 'skip - filesystem is case-sensitive: home case refusal\n'
+fi
+for _still in "${REMOVE_T850}" "${REMOVE_T850}/Framework" "${REMOVE_T850}/nested" \
+    "${REMOVE_LINK}" "${REMOVE_TRACKED_LINK}" "${REMOVE_WT}/T850/Framework" "${REMOVE_HOME}"; do
+  [[ -e "${_still}" ]] || { echo "FAIL t850_remove_dir removed ${_still} on refusal" >&2; exit 1; }
+done
+bash -c 'set -euo pipefail; source "$1"; t850_remove_dir "$2"' _ "${REMOVE_CI}" "${REMOVE_T850}/build/good" >/dev/null
+[[ ! -e "${REMOVE_T850}/build/good" ]] || { echo "FAIL t850_remove_dir did not remove good folder" >&2; exit 1; }
+bash -c 'set -euo pipefail; source "$1"; t850_remove_dir "$2"' _ "${REMOVE_CI}" "${REMOVE_T850}/build/good folder" >/dev/null
+[[ ! -e "${REMOVE_T850}/build/good folder" ]] || { echo "FAIL t850_remove_dir did not remove good folder with space" >&2; exit 1; }
+GOOD_MKTEMP="$(mktemp -d "${TMPDIR:-/tmp}/t850-remove-dir.XXXXXX")"
+bash -c 'set -euo pipefail; source "$1"; t850_remove_dir "$2"' _ "${REMOVE_CI}" "${GOOD_MKTEMP}" >/dev/null
+[[ ! -e "${GOOD_MKTEMP}" ]] || { echo "FAIL t850_remove_dir did not remove mktemp dir" >&2; exit 1; }
+printf 'ok - t850_remove_dir removes good build and mktemp folders\n'
+: > "${FAKE_RM_LOG}"
+for _empty_opt in --simulator-build-dir --device-build-dir --output-dir; do
+  _opt_rc=0
+  _opt_out="$(HOME="${REMOVE_HOME}" PATH="${FAKE_RM_BIN}:${PATH}" FAKE_RM_LOG="${FAKE_RM_LOG}" \
+    bash "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh" "${_empty_opt}" "" --clean 2>&1)" || _opt_rc=$?
+  [[ "${_opt_rc}" -ne 0 && "${_opt_out}" == *"${_empty_opt} must not be empty."* && ! -s "${FAKE_RM_LOG}" ]] || {
+    echo "FAIL BuildIOS.sh ${_empty_opt} empty option: rc=${_opt_rc} out=${_opt_out} rm=$(cat "${FAKE_RM_LOG}")" >&2; exit 1; }
+done
+printf 'ok - BuildIOS.sh rejects empty folder options before any rm\n'
+
+# --- BuildIOS.sh --simulator-only with fake tools (skips device build) ------
+IBUILD_BIN="${WORK}/fake-build-bin"
+IBUILD_XCODE="${WORK}/fake-build-xcode/Contents/Developer"
+IBUILD_TREE="${WORK}/fake-ios-tree"
+IBUILD_ROOT="${IBUILD_TREE}/T850"
+mkdir -p "${IBUILD_BIN}" "${IBUILD_XCODE}" "${IBUILD_ROOT}/scripts/ios" "${IBUILD_ROOT}/scripts/macos" "${IBUILD_ROOT}/cmake/ios"
+cp "${SOURCE_ROOT}/scripts/ios/BuildIOS.sh" "${IBUILD_ROOT}/scripts/ios/BuildIOS.sh"
+cp "${SOURCE_ROOT}/scripts/macos/ci_env.sh" "${IBUILD_ROOT}/scripts/macos/ci_env.sh"
+printf '#!/bin/sh\nexit 0\n' > "${IBUILD_ROOT}/scripts/ios/PrepareVcpkg.sh"
+chmod +x "${IBUILD_ROOT}/scripts/ios/PrepareVcpkg.sh"
+printf '{"fake":"ios"}\n' > "${IBUILD_ROOT}/cmake/ios/config.json"
+cat > "${IBUILD_BIN}/xcodebuild" <<'SH'
+#!/usr/bin/env bash
+printf 'Xcode 27.3\nBuild version FAKE\n'
+SH
+cat > "${IBUILD_BIN}/xcrun" <<'SH'
+#!/usr/bin/env bash
+if [[ "$*" == *"--show-sdk-version"* ]]; then printf '27.3\n'; exit 0; fi
+if [[ "$*" == *"--show-sdk-path"* ]]; then printf '/fake/sdk\n'; exit 0; fi
+printf '27.3\n'
+SH
+cat > "${IBUILD_BIN}/cmake" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${FAKE_CMAKE_LOG:?}"
+if [[ "${1:-}" == "--version" ]]; then printf 'cmake version 4.1.2\n'; exit 0; fi
+if [[ "${1:-}" == "--build" ]]; then exit 0; fi
+src=""; build=""; sysroot=""; config=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -S) src="$2"; shift 2 ;;
+    -B) build="$2"; shift 2 ;;
+    -DCMAKE_OSX_SYSROOT=*) sysroot="${1#*=}"; shift ;;
+    -DCMAKE_BUILD_TYPE=*) config="${1#*=}"; shift ;;
+    *) shift ;;
+  esac
+done
+mkdir -p "${build}"
+if [[ "${sysroot}" == "iphonesimulator" ]]; then
+  app="${src}/bin/iOS-Simulator/${config}/DayScene.app"
+else
+  app="${src}/bin/iOS/${config}/DayScene.app"
+fi
+mkdir -p "${app}/Shaders" "${app}/Models" "${app}/Fonts" "${app}/Textures" "${app}/Scenes" "${app}/Layouts"
+printf '#!/bin/sh\nexit 0\n' > "${app}/DayScene"; chmod +x "${app}/DayScene"
+printf '<plist version="1.0"></plist>\n' > "${app}/Info.plist"
+cp "${src}/cmake/ios/config.json" "${app}/config.json"
+SH
+for tool in ninja git plutil codesign strings; do printf '#!/usr/bin/env bash\nexit 0\n' > "${IBUILD_BIN}/${tool}"; done
+cat > "${IBUILD_BIN}/vtool" <<'SH'
+#!/usr/bin/env bash
+if [[ "$*" == *"iOS-Simulator"* ]]; then printf 'platform IOSSIMULATOR\n'; else printf 'platform IOS\n'; fi
+printf 'minos 17.0\n'
+SH
+cat > "${IBUILD_BIN}/otool" <<'SH'
+#!/usr/bin/env bash
+printf '%s:\n' "${1:-fake}"
+SH
+chmod +x "${IBUILD_BIN}/xcodebuild" "${IBUILD_BIN}/xcrun" "${IBUILD_BIN}/cmake" "${IBUILD_BIN}/vtool" "${IBUILD_BIN}/otool" "${IBUILD_BIN}"/ninja "${IBUILD_BIN}"/git "${IBUILD_BIN}"/plutil "${IBUILD_BIN}"/codesign "${IBUILD_BIN}"/strings
+
+FAKE_CMAKE_LOG="${WORK}/fake-cmake.log" T850_XCODE_DEVELOPER_DIR="${IBUILD_XCODE}" \
+  HOME="${WORK}/fake-home" PATH="${IBUILD_BIN}:/usr/bin:/bin:/usr/sbin:/sbin" \
+  bash "${IBUILD_ROOT}/scripts/ios/BuildIOS.sh" --simulator-only --configuration Release --jobs 1 \
+  --simulator-build-dir "${WORK}/fake-sim-build" --device-build-dir "${WORK}/fake-dev-build" \
+  --output-dir "${WORK}/fake-sim-out" > "${WORK}/fake-build-sim.log" 2>&1 || {
+  cat "${WORK}/fake-build-sim.log" >&2; echo "FAIL BuildIOS.sh --simulator-only failed" >&2; exit 1; }
+grep -Fq -- "-DCMAKE_OSX_SYSROOT=iphonesimulator" "${WORK}/fake-cmake.log" || {
+  echo "FAIL --simulator-only did not configure simulator" >&2; cat "${WORK}/fake-cmake.log" >&2; exit 1; }
+if grep -Fq -- "-DCMAKE_OSX_SYSROOT=iphoneos" "${WORK}/fake-cmake.log"; then
+  echo "FAIL --simulator-only also configured device build" >&2; cat "${WORK}/fake-cmake.log" >&2; exit 1
+fi
+[[ ! -d "${WORK}/fake-dev-build" ]] || { echo "FAIL --simulator-only created device build dir" >&2; exit 1; }
+[[ -f "${WORK}/fake-sim-out/T850-iOS-Simulator-Release.zip" ]] || { echo "FAIL --simulator-only simulator zip missing" >&2; exit 1; }
+[[ ! -e "${WORK}/fake-sim-out/T850-iOS-Device-Release-unsigned.zip" ]] || { echo "FAIL --simulator-only device zip created" >&2; exit 1; }
+grep -Fq "Built and packaged iOS Simulator Release" "${WORK}/fake-build-sim.log" || {
+  echo "FAIL --simulator-only final log line missing" >&2; cat "${WORK}/fake-build-sim.log" >&2; exit 1; }
+
+FAKE_CMAKE_LOG="${WORK}/fake-cmake-both.log" T850_XCODE_DEVELOPER_DIR="${IBUILD_XCODE}" \
+  HOME="${WORK}/fake-home" PATH="${IBUILD_BIN}:/usr/bin:/bin:/usr/sbin:/sbin" \
+  bash "${IBUILD_ROOT}/scripts/ios/BuildIOS.sh" --configuration Release --jobs 1 \
+  --simulator-build-dir "${WORK}/fake-both-sim-build" --device-build-dir "${WORK}/fake-both-dev-build" \
+  --output-dir "${WORK}/fake-both-out" > "${WORK}/fake-build-both.log" 2>&1 || {
+  cat "${WORK}/fake-build-both.log" >&2; echo "FAIL BuildIOS.sh default both failed" >&2; exit 1; }
+grep -Fq -- "-DCMAKE_OSX_SYSROOT=iphoneos" "${WORK}/fake-cmake-both.log" || {
+  echo "FAIL default BuildIOS.sh did not build device" >&2; exit 1; }
+grep -Fq -- "-DCMAKE_OSX_SYSROOT=iphonesimulator" "${WORK}/fake-cmake-both.log" || {
+  echo "FAIL default BuildIOS.sh did not build simulator" >&2; exit 1; }
+[[ -f "${WORK}/fake-both-out/T850-iOS-Device-Release-unsigned.zip" ]] || { echo "FAIL default BuildIOS.sh device zip missing" >&2; exit 1; }
+[[ -f "${WORK}/fake-both-out/T850-iOS-Simulator-Release.zip" ]] || { echo "FAIL default BuildIOS.sh simulator zip missing" >&2; exit 1; }
+printf 'ok - BuildIOS.sh --simulator-only skips device; default builds both\n'
+
+# Debug names include Debug, keep the Release zips, and --clean uses t850_remove_dir.
+mkdir -p "${WORK}/fake-debug-out" "${WORK}/fake-debug-sim-build" "${WORK}/fake-debug-dev-build"
+printf 'release-sim-sentinel\n' > "${WORK}/fake-debug-out/T850-iOS-Simulator-Release.zip"
+printf 'release-dev-sentinel\n' > "${WORK}/fake-debug-out/T850-iOS-Device-Release-unsigned.zip"
+printf 'stale\n' > "${WORK}/fake-debug-sim-build/stale.txt"
+printf 'stale\n' > "${WORK}/fake-debug-dev-build/stale.txt"
+FAKE_CMAKE_LOG="${WORK}/fake-cmake-debug-sim.log" T850_XCODE_DEVELOPER_DIR="${IBUILD_XCODE}" \
+  HOME="${WORK}/fake-home" PATH="${IBUILD_BIN}:/usr/bin:/bin:/usr/sbin:/sbin" \
+  bash "${IBUILD_ROOT}/scripts/ios/BuildIOS.sh" --simulator-only --configuration Debug --clean --jobs 1 \
+  --simulator-build-dir "${WORK}/fake-debug-sim-build" --device-build-dir "${WORK}/fake-debug-dev-build" \
+  --output-dir "${WORK}/fake-debug-out" > "${WORK}/fake-build-debug-sim.log" 2>&1 || {
+  cat "${WORK}/fake-build-debug-sim.log" >&2; echo "FAIL BuildIOS.sh Debug simulator-only failed" >&2; exit 1; }
+[[ -f "${WORK}/fake-debug-out/T850-iOS-Simulator-Debug.zip" ]] || { echo "FAIL Debug simulator zip missing" >&2; exit 1; }
+[[ ! -e "${WORK}/fake-debug-out/T850-iOS-Device-Debug-unsigned.zip" ]] || { echo "FAIL Debug simulator-only device zip created" >&2; exit 1; }
+[[ ! -e "${WORK}/fake-debug-sim-build/stale.txt" ]] || { echo "FAIL --clean did not clear simulator build dir" >&2; exit 1; }
+[[ -f "${WORK}/fake-debug-dev-build/stale.txt" ]] || { echo "FAIL --clean with --simulator-only cleared device build dir" >&2; exit 1; }
+[[ "$(cat "${WORK}/fake-debug-out/T850-iOS-Simulator-Release.zip")" == "release-sim-sentinel" ]] || {
+  echo "FAIL Debug simulator build overwrote Release simulator zip" >&2; exit 1; }
+[[ "$(cat "${WORK}/fake-debug-out/T850-iOS-Device-Release-unsigned.zip")" == "release-dev-sentinel" ]] || {
+  echo "FAIL Debug simulator build overwrote Release device zip" >&2; exit 1; }
+grep -Fq "Built and packaged iOS Simulator Debug" "${WORK}/fake-build-debug-sim.log" || {
+  echo "FAIL Debug simulator final log line missing" >&2; cat "${WORK}/fake-build-debug-sim.log" >&2; exit 1; }
+
+FAKE_CMAKE_LOG="${WORK}/fake-cmake-debug-both.log" T850_XCODE_DEVELOPER_DIR="${IBUILD_XCODE}" \
+  HOME="${WORK}/fake-home" PATH="${IBUILD_BIN}:/usr/bin:/bin:/usr/sbin:/sbin" \
+  bash "${IBUILD_ROOT}/scripts/ios/BuildIOS.sh" --configuration Debug --jobs 1 \
+  --simulator-build-dir "${WORK}/fake-debug-both-sim" --device-build-dir "${WORK}/fake-debug-both-dev" \
+  --output-dir "${WORK}/fake-debug-both-out" > "${WORK}/fake-build-debug-both.log" 2>&1 || {
+  cat "${WORK}/fake-build-debug-both.log" >&2; echo "FAIL BuildIOS.sh Debug both failed" >&2; exit 1; }
+[[ -f "${WORK}/fake-debug-both-out/T850-iOS-Simulator-Debug.zip" ]] || { echo "FAIL Debug both simulator zip missing" >&2; exit 1; }
+[[ -f "${WORK}/fake-debug-both-out/T850-iOS-Device-Debug-unsigned.zip" ]] || { echo "FAIL Debug both device zip missing" >&2; exit 1; }
+[[ ! -e "${WORK}/fake-debug-both-out/T850-iOS-Simulator-Release.zip" ]] || { echo "FAIL Debug both wrote Release simulator zip" >&2; exit 1; }
+printf 'ok - BuildIOS.sh Debug zip names include Debug and keep Release zips\n'
+
+echo "PASS iOS script syntax, relative --app path, simctl time limits, fake-xcrun device selection, real-list parsing, RunIOSimulator, BuildIOS --simulator-only/Debug names and t850_remove_dir"

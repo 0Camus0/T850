@@ -52,7 +52,7 @@ RUNTIME_DIR="${SOURCE_ROOT}/bin/macOS/${CONFIG}"
 STAGE_NAME="T850-macOS-arm64-Release"
 STAGE_PARENT="${SOURCE_ROOT}/build/macos-package"
 STAGE="${STAGE_PARENT}/${STAGE_NAME}"
-rm -rf "${STAGE_PARENT}"
+t850_remove_dir "${STAGE_PARENT}"
 mkdir -p "${STAGE}/lib" "${STAGE}/Assets" "$(dirname -- "${OUTPUT}")"
 
 cp "${RUNTIME_DIR}/DayScene" "${STAGE}/DayScene"
@@ -188,6 +188,15 @@ cp "${SCRIPT_DIR}/config_macos.json" "${STAGE}/config.json"
 cp "${SOURCE_ROOT}/steamdeck/DownloadCloudAssets.py" "${STAGE}/DownloadCloudAssets.py"
 chmod 755 "${STAGE}/T850.sh" "${STAGE}/T850.command" "${STAGE}/DownloadCloudAssets.py"
 
+# --- Native macOS launcher app (SwiftUI, built by BuildMacLauncher.sh)
+bash "${SCRIPT_DIR}/BuildMacLauncher.sh"
+LAUNCHER_APP="${SOURCE_ROOT}/bin/macOS/Launcher/T850Launcher.app"
+[[ -d "${LAUNCHER_APP}" ]] || t850_die "Missing ${LAUNCHER_APP}; BuildMacLauncher.sh did not produce it."
+cp -R "${LAUNCHER_APP}" "${STAGE}/T850Launcher.app"
+chmod -R u+w "${STAGE}/T850Launcher.app"
+codesign --force --deep --sign - "${STAGE}/T850Launcher.app" >/dev/null
+codesign --verify --deep --strict "${STAGE}/T850Launcher.app" || t850_die "codesign verification failed for T850Launcher.app."
+
 # --- Ad-hoc sign every Mach-O (no identity required)
 for dylib in "${STAGE}/lib/"*.dylib; do
   codesign --force --deep --sign - "${dylib}"
@@ -200,6 +209,6 @@ done
 
 rm -f "${OUTPUT}"
 (cd "${STAGE_PARENT}" && zip -qry -X "${OUTPUT}" "${STAGE_NAME}")
-rm -rf "${STAGE_PARENT}"
+t850_remove_dir "${STAGE_PARENT}"
 [[ -s "${OUTPUT}" ]] || t850_die "Package was not created: ${OUTPUT}"
 t850_log "Created ${OUTPUT} ($(du -h "${OUTPUT}" | awk '{print $1}'), sha256 $(shasum -a 256 "${OUTPUT}" | awk '{print $1}'))"

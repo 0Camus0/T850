@@ -366,7 +366,11 @@ the scenes' `CreateAssets`): scene 2 (Quake3Mock) and scene 3
 content. Scene 4 (SceneTemplate) is blank without a scene file: it requires
 an explicit `--sceneFile` or hosted scene document
 (`SceneTemplate::InitVars` errors when the path is empty and `CreateAssets`
-returns early). Use real content for gates:
+returns early). The macOS launcher defaults scene 2 to
+`Scenes/Q3/q3dm6_mod_3.t8scene` and scene 4 to
+`Scenes/Q3/q3dm6_mod_3_jolt.t8scene`, the same defaults as the Windows launcher
+(the shared `scripts/scenes.json` catalog); `Scenes/HeightmapExample.t8scene`
+stays selectable from the scene-file list. Use real content for gates:
 
 GPU programs (DayScene, T8ditor, and validation scripts that drive them) go
 through the crash-safe wrapper `T850/scripts/macos/run-safe.sh <seconds>
@@ -494,6 +498,84 @@ export VK_DRIVER_FILES="$HOME/.local/opt/MoltenVK/MoltenVK/dynamic/dylib/macOS/M
 `--benchmarkMatrix` still schedules D3D11/D3D12 runs; on macOS those requests
 map to the Vulkan fallback, not Metal.
 
+## macOS launcher (`T850Launcher.app`)
+
+`T850Launcher.app` is a native SwiftUI launcher (arm64, macOS 14.0, no
+third-party code, no Python in the window). Sources live in
+`T850/macos/launcher/`; build it with `BuildMacLauncher.sh` (uses `swiftc` from
+the same Xcode/SDK selection as the other scripts, its `Info.plist`, an
+`AppIcon.icns` generated from `Resources/logo.png`, the shared
+`scripts/scenes.json` catalog bundled as a resource, and an ad-hoc signature):
+
+```bash
+bash T850/scripts/macos/BuildMacLauncher.sh
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --selftest
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --print-command
+```
+
+One app, two modes chosen from where it lies:
+
+- **Package mode** (next to `T850.sh` in `T850-macOS-arm64-Release/`): run
+  only. Graphics API Metal/Vulkan (MoltenVK), Metal shader flow auto/metal/
+  spirv, post-process compute/raster, scene 0–8 from `scripts/scenes.json`
+  (scene 2 `Scenes/Q3/q3dm6_mod_3.t8scene`, scene 4
+  `Scenes/Q3/q3dm6_mod_3_jolt.t8scene`, `HeightmapExample.t8scene` selectable;
+  a missing Quake file/model shows a note and Download Assets next to the
+  control), model, scene file, width/height presets, fullscreen, culling,
+  scene-1 benchmark (single/matrix, 90 s), snapshot section, log level/log
+  file, telemetry, Download Assets (progress and cancel), copyable command
+  line, RUN and EDITOR. RUN/EDITOR/Download Assets start `T850.sh` (Download
+  Assets uses `T850.sh --download-only`) so the writable data directory,
+  tracked asset staging and cloud downloader stay in one implementation.
+- **Source mode** (inside the source tree, e.g.
+  `T850/bin/macOS/Launcher/T850Launcher.app`): adds platform macOS or iPhone
+  Simulator, Debug/Release, BUILD, REBUILD, CANCEL and a live build output
+  panel. Platform and Configuration are locked while a build runs and the
+  result names the platform/configuration that was built. BUILD/REBUILD call
+  `BuildMacRelease.sh` (macOS) or `BuildIOS.sh --simulator-only`
+  (Simulator; `--clean` for REBUILD) from the source root; CANCEL stops the
+  build process group, and the output panel follows new lines (scrolling to the
+  end unless the user scrolled up). RUN on macOS starts
+  `bin/macOS/<Config>/DayScene` in that directory and says "Build first (click
+  BUILD)" when the runtime folder or executable is missing; RUN on iPhone
+  Simulator calls
+  `scripts/ios/RunIOSSimulator.sh --app bin/iOS-Simulator/<Config>/DayScene.app
+  -- <args>` (uses an already booted Simulator, otherwise boots iPhone 17e
+  first and leaves it booted; never a second one) and RUN waits while that
+  start runs. If a clicked DayScene/Editor exits with an error the launcher
+  shows the exit code and last output lines; a signal death is named (for
+  example `DayScene crashed (SIGABRT, signal 6)`), and a quick exit without
+  output or SIGKILL (137, direct or through `T850.sh`) also shows the
+  Gatekeeper steps below. All launched-program monitors stay tracked. The
+  status line, run message, download progress and command line stay between
+  the scroll area and the buttons, always visible. Simulator-only
+  restrictions: Metal only, shader flow auto/metal, no size/fullscreen,
+  benchmark/telemetry hidden and no EDITOR (T8ditor is not built for iOS).
+  Download Assets calls `steamdeck/DownloadCloudAssets.py --root <T850>` with
+  the same progress/cancel panel. Closing the window while a build or download
+  runs asks once, then stops the whole process group before quitting. The
+  window opens at 920 x 820 (or the content size, clamped to the screen) as a
+  single window.
+- **Translocation / unknown location**: settings live in the app's own
+  `UserDefaults` (never `config.json`); the app works from a read-only folder,
+  with spaces in paths, offline and without models. A quarantined app may be
+  started by macOS from a temporary read-only copy every time; the launcher
+  resolves the original folder with `SecTranslocateIsTranslocatedURL` /
+  `SecTranslocateCreateOriginalPathForURL` (`Security.framework`, loaded with
+  `dlsym`, absence handled) and finds `T850.sh` there. If it cannot, it shows
+  the Gatekeeper steps from
+  [CI and release packaging](../development/ci.md#non-notarised-distribution-gatekeeper)
+  (Open Anyway, or `xattr -dr com.apple.quarantine T850-macOS-arm64-Release`;
+  it never removes the mark itself).
+- `--selftest` checks every control-to-argument mapping in both modes/
+  platforms, quoting, missing files, translocation resolution, settings
+  persistence, scene 4's default, read-only/no-model cases, live build output
+  and process-group cancel; `--print-command` prints the exact command for the
+  detected mode (with optional overrides such as `--editor`, `--scene N`,
+  `--platform simulator`, `--configuration Debug`). Both run in
+  `TestMacScripts.sh` and the macOS CI job; `TestMacScripts.sh` also runs
+  `scripts/validation/check_scene_catalog.py`.
+
 ## Inputs and options
 
 All DayScene flags are unchanged; see
@@ -619,11 +701,13 @@ All scripts source `T850/scripts/macos/ci_env.sh` (run from the repository root 
 | `SetupMacToolchain.sh` | No options. `T850_MAC_TOOLCHAIN_PREFIX`, `T850_MAC_TOOLCHAIN_BIN`, `T850_MAC_TOOLCHAIN_DOWNLOAD` as above. |
 | `PrepareVcpkg.sh` | `--no-bootstrap` (verify/clone the pinned vcpkg revision without bootstrapping the binary). Used by both macOS and iOS (`T850/scripts/ios/PrepareVcpkg.sh` delegates here). |
 | `BuildMacRelease.sh` | `--configuration NAME` (or `--config`, default `Release`), `--build-dir DIR` (default `T850/build/macos-release`; relative paths resolve against `T850/`), `--jobs N`, `--deployment-target VER`, `--clean`. `--jobs` defaults to `T850_BUILD_JOBS` (default 3; must be a positive integer), is capped to 3 when `GITHUB_ACTIONS` is set, and is passed as `CMAKE_BUILD_PARALLEL_LEVEL`/`VCPKG_MAX_CONCURRENCY`. `--deployment-target` defaults to `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0). Builds DayScene + T8ditor with `T850_PLATFORM_MACOS=ON`, `T850_BUILD_EDITOR=ON`. |
+| `BuildMacLauncher.sh` | `--output PATH` (default `T850/bin/macOS/Launcher/T850Launcher.app`), `--configuration Release` (default) or `Debug`. Compiles `T850/macos/launcher/*.swift` with `swiftc` for arm64 macOS 14.0, adds `Info.plist`, `Resources/scenes.json` and `AppIcon.icns`, and ad-hoc signs the app. An existing output bundle is replaced only when its `CFBundleIdentifier` is the launcher's (`com.t850.launcher`); another app is refused without deleting its `Contents`. |
+| `TestMacScripts.sh` | No options. Syntax-checks macOS/iOS scripts, runs the `T850.sh` fixture (including `--download-only` and Finder-`PATH`/`env -i` checks with fake Homebrew dirs), the Xcode-selection cases, `check_scene_catalog.py`, builds `T850Launcher.app` with `BuildMacLauncher.sh` (including `--output /`, source-root, empty and other-bundle refusals), runs `t850_remove_dir` refusal cases in a throwaway repo copy with a fake `rm`, tests `DownloadCloudAssets.py` SIGTERM cleanup, and runs `--selftest` / `--print-command` in read-only package, source-tree and translocation fixtures (spaces in paths), rejecting an unknown `--scene` id. |
 | `TestMacRelease.sh` | `--configuration NAME` (default `Release`), `--expected-pass 78`, `--day-scene PATH` (default `T850/bin/macOS/<Config>/DayScene`). Runs `--game-selftest --unattended` through `run-safe.sh` when the crash helper is available (builds it with `BuildCrashStack.sh` if missing, else warns and runs directly), requires exactly `--expected-pass` PASS lines and 0 FAIL, then runs `check_shader_limits.py` and `check_sampler_registers.py`. |
-| `PackageMacRelease.sh` | `--configuration NAME` (default `Release`), `--output PATH` (default `T850/artifacts/macos/T850-macOS-arm64-Release.zip`; relative paths resolve against the repository root), `--skip-moltenvk` (do not bundle `libMoltenVK.dylib`, `MoltenVK_icd.json` or `licenses/moltenvk.txt`; the package then has only the Vulkan loader and no MoltenVK fallback, so `VerifyMacRelease.sh`, which requires those three entries, will not accept it). |
+| `PackageMacRelease.sh` | `--configuration NAME` (default `Release`), `--output PATH` (default `T850/artifacts/macos/T850-macOS-arm64-Release.zip`; relative paths resolve against the repository root), `--skip-moltenvk` (do not bundle `libMoltenVK.dylib`, `MoltenVK_icd.json` or `licenses/moltenvk.txt`; the package then has only the Vulkan loader and no MoltenVK fallback, so `VerifyMacRelease.sh`, which requires those three entries, will not accept it). Runs `BuildMacLauncher.sh` and includes `T850Launcher.app` in the staged package. |
 | `VerifyMacRelease.sh` | `--package PATH` (required; relative paths resolve against the repository root). Reads `T850_MACOS_DEPLOYMENT_TARGET` (default 14.0) as the expected `minos`; executables and bundled `libvulkan.*.dylib` must equal it, other Mach-O files must be no newer. |
 | `BuildCrashStack.sh` | No options except `-h`/`--help`. Always builds `T850/build/metal-port/crashstack-macos.dylib` (minimum `T850_MACOS_DEPLOYMENT_TARGET`, default 14.0) and `crashstack-iossim.dylib` (minimum `T850_IOS_DEPLOYMENT_TARGET`, default 17.0). |
-| `T850.sh` (packaged launcher) | `--editor`, `--data-dir DIR` (default `$HOME/Library/Application Support/T850/DayScene` or `T850_MACOS_DATA_DIR`), `--no-download`/`--skip-assets`/`--offline`, `--reset-config`, `-h`/`--help`, `--` then App arguments. |
+| `T850.sh` (packaged launcher) | `--editor`, `--data-dir DIR` (default `$HOME/Library/Application Support/T850/DayScene` or `T850_MACOS_DATA_DIR`), `--no-download`/`--skip-assets`/`--offline`, `--download-only`/`--assets-only` (stage assets and print downloader progress, then exit without launching), `--reset-config`, `-h`/`--help`, `--` then App arguments. |
 
 Shared helpers in `ci_env.sh`: `T850_XCODE_DEVELOPER_DIR` selects an Xcode
 `Contents/Developer` directory (otherwise `/Applications/Xcode_27.3.app/Contents/Developer`,
@@ -637,7 +721,17 @@ version; the selection code uses the literal `27.3`, so setting this variable
 does not select another Xcode). `T850_XCODE_APP_DIR` overrides the `/Applications`
 Xcode search root for the script tests (default `/Applications`). `T850_IOS_DEPLOYMENT_TARGET` (default 17.0)
 pins the iOS Simulator crash helper and is used by the iOS scripts and iOS doc.
-`~/.local/bin` is prepended to `PATH` when present.
+Folder deletions of paths that come from options or environment variables use
+`t850_remove_dir` in `ci_env.sh`, which refuses empty, relative or `..` paths,
+`/`, home, the repository root, `T850/`, their parents, folders containing
+git-tracked files, and `.git`/git metadata folders, comparing resolved
+real-case paths (tests run those refusals in a throwaway repo copy with a
+fake `rm`). `~/.local/bin` is prepended to `PATH` when present. `/opt/homebrew/bin` and
+`/usr/local/bin` are appended at the end of `PATH` when they exist, so a
+Finder-started `T850Launcher.app` (minimal `PATH`) can find Homebrew CMake,
+Ninja and Python; the same rule is in `T850.sh` and the launcher's child
+environment, and `T850_EXTRA_PATH_DIRS` (colon-separated) overrides the two
+directories in script tests.
 
 The package targets **macOS 14.0** (`CMAKE_OSX_DEPLOYMENT_TARGET=14.0`,
 overlay triplet `VCPKG_OSX_DEPLOYMENT_TARGET=14.0`, verified with `vtool`:
@@ -652,7 +746,9 @@ executables and bundled `libvulkan` to have `minos` equal to
 `T850_MACOS_DEPLOYMENT_TARGET`; raise the triplet too if you package for a newer
 minimum than 14.0.
 `T850-macOS-arm64-Release.zip` extracts to `T850-macOS-arm64-Release/`
-containing `DayScene`, `T8ditor`, `lib/libvulkan.1.4.341.dylib`,
+containing `DayScene`, `T8ditor`, `T850Launcher.app` (SwiftUI launcher: arm64,
+minos 14.0, ad-hoc signed, `Contents/Resources/scenes.json` and
+`AppIcon.icns`), `lib/libvulkan.1.4.341.dylib`,
 `lib/libMoltenVK.dylib`, `lib/MoltenVK_icd.json`, `T850.sh`, `T850.command`,
 `config.json`, `DownloadCloudAssets.py`, `.assets-version`, `LICENSE`,
 `licenses/vulkan-loader.txt`, `licenses/moltenvk.txt`, tracked
@@ -669,17 +765,28 @@ starts DayScene/T8ditor with that directory as cwd, so logs, dumps,
 `config.json`, shader/mesh caches and the cloud stamp never touch the package
 folder (the package was verified from a read-only extraction). Launcher
 options: `--editor`, `--data-dir DIR`, `--no-download` (offline; aliases
-`--skip-assets` and `--offline`), `--reset-config`; other arguments pass through
-(`--game-selftest`, `--scene`, `--sceneFile`, ...). The launcher passes
-`T850_CLOUD_DOWNLOAD_THREADS` (default 4) and `T850_CLOUD_FRESH_SECONDS`
-(default 300) to `DownloadCloudAssets.py` and sets `VK_DRIVER_FILES` to the
-bundled MoltenVK ICD.
+`--skip-assets` and `--offline`), `--download-only`, `--reset-config`; other
+arguments pass through (`--game-selftest`, `--scene`, `--sceneFile`, ...).
+The launcher passes `T850_CLOUD_DOWNLOAD_THREADS` (default 4) and
+`T850_CLOUD_FRESH_SECONDS` (default 300) to `DownloadCloudAssets.py` and sets
+`VK_DRIVER_FILES` to the bundled MoltenVK ICD.
 
 The package is ad-hoc signed and not notarized, so macOS blocks its first
 start after a download from the internet. Allow it in **System Settings →
-Privacy & Security** with **Open Anyway**. A Developer ID Application
-certificate and notarization would remove this step. Do not disable
-Gatekeeper. Tagged releases publish `T850-macOS-arm64-Release.zip`; see
+Privacy & Security** with **Open Anyway**. Terminal users can instead remove
+the download quarantine attribute once with
+`xattr -dr com.apple.quarantine T850-macOS-arm64-Release` (or `xattr -d
+com.apple.quarantine DayScene T8ditor T850.sh T850Launcher.app lib/*.dylib`),
+then run `./T850.sh` (or open `T850Launcher.app` again). Do not disable
+Gatekeeper. A browser-downloaded zip may make macOS start `T850Launcher.app`
+from a temporary read-only copy every time (translocation), even when it is
+next to `T850.sh`; the launcher resolves the original folder through
+`SecTranslocateIsTranslocatedURL`/`SecTranslocateCreateOriginalPathForURL`
+and runs `T850.sh` from there. If it cannot find `T850.sh`, or `DayScene`/
+`T8ditor` is blocked when the launcher starts it, it shows the same steps (it
+never removes the mark itself). A Developer ID Application certificate and
+notarization would remove this step. Tagged releases publish
+`T850-macOS-arm64-Release.zip`; see
 [CI and release packaging](../development/ci.md) for runner pins, resource
 measurements, skip semantics and release validation.
 
@@ -696,6 +803,7 @@ measurements, skip semantics and release validation.
 | Scene 8 PBF solver fails / black water on `--api vulkan` | Former MoltenVK argument-buffer MSL struct/member naming collision, fixed 2026-12-31 by the shared SPIR-V type-name rename when `VK_KHR_portability_subset` is enabled; check the startup `VK_KHR_portability_subset enabled` log line. |
 | `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with `run-safe.sh <seconds>` or combine with `--profileGpu`. |
 | `[LinuxFramework] WARNING: requested window WxH, got AxB` | The actual drawable differs from the requested size (normal macOS window clamped to the visible screen, or fullscreen/iOS native drawable). On macOS use `--offscreen` for an exact-size hidden window; read `[LinuxFramework] Metal runtime ready (WxH)` for the size actually rendered. |
+| `T850Launcher.app` cannot find `T850.sh`, or a launched DayScene/T8ditor exits at once or with SIGKILL | Gatekeeper/quarantine (possibly app translocation): allow the blocked item in **System Settings → Privacy & Security** with **Open Anyway**, or run `xattr -dr com.apple.quarantine T850-macOS-arm64-Release`. The launcher resolves a translocated app's original folder with `SecTranslocate...` and shows these same steps with exit code and last output lines when it cannot. Other signal deaths are named with the signal (for example `DayScene crashed (SIGABRT, signal 6)`). |
 
 ## Known limitations
 

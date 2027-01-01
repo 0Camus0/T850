@@ -32,6 +32,7 @@ done
 t850_require_tools unzip otool vtool codesign strings python3
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/t850-macos-verify.XXXXXX")"
+TMP_DIR="$(cd -- "${TMP_DIR}" && pwd)"
 cleanup() {
   chmod -R u+w "${TMP_DIR}" 2>/dev/null || true
   rm -rf "${TMP_DIR}"
@@ -44,15 +45,21 @@ PKG="${TMP_DIR}/T850-macOS-arm64-Release"
 for required in DayScene T8ditor T850.sh T850.command config.json DownloadCloudAssets.py \
     LICENSE licenses/vulkan-loader.txt licenses/moltenvk.txt \
     lib/libMoltenVK.dylib lib/MoltenVK_icd.json Assets/model-cloud-manifest.json \
-    Assets/Shaders Assets/Models Assets/Fonts Assets/Textures Assets/Scenes Assets/Layouts; do
+    Assets/Shaders Assets/Models Assets/Fonts Assets/Textures Assets/Scenes Assets/Layouts \
+    T850Launcher.app/Contents/MacOS/T850Launcher T850Launcher.app/Contents/Info.plist \
+    T850Launcher.app/Contents/Resources/scenes.json T850Launcher.app/Contents/Resources/AppIcon.icns; do
   [[ -e "${PKG}/${required}" ]] || t850_die "Package is missing ${required}."
 done
 for license in LICENSE licenses/vulkan-loader.txt licenses/moltenvk.txt; do
   [[ -s "${PKG}/${license}" ]] || t850_die "Package license file is empty: ${license}."
 done
 [[ -x "${PKG}/DayScene" && -x "${PKG}/T8ditor" && -x "${PKG}/T850.sh" ]] || t850_die "Package executables are not executable."
+[[ -x "${PKG}/T850Launcher.app/Contents/MacOS/T850Launcher" ]] || t850_die "Package launcher executable is not executable."
+plutil -lint "${PKG}/T850Launcher.app/Contents/Info.plist" >/dev/null || t850_die "T850Launcher Info.plist failed plutil -lint."
+codesign --verify --deep --strict "${PKG}/T850Launcher.app" || t850_die "codesign --verify --deep failed for T850Launcher.app."
+[[ -s "${PKG}/T850Launcher.app/Contents/Resources/scenes.json" ]] || t850_die "T850Launcher scenes.json resource is empty."
 
-MACHOS=("${PKG}/DayScene" "${PKG}/T8ditor")
+MACHOS=("${PKG}/DayScene" "${PKG}/T8ditor" "${PKG}/T850Launcher.app/Contents/MacOS/T850Launcher")
 for dylib in "${PKG}/lib/"*.dylib; do
   if [[ -f "${dylib}" ]]; then
     MACHOS+=("${dylib}")
@@ -88,7 +95,7 @@ for macho in "${MACHOS[@]}"; do
     while IFS= read -r rp; do
       [[ -n "${rp}" ]] || continue
       case "${rp}" in
-        @executable_path/lib|@loader_path|@loader_path/lib|@executable_path) ;;
+        @executable_path/lib|@loader_path|@loader_path/lib|@executable_path|/usr/lib/swift) ;;
         *) t850_die "${name} has a non-relocatable LC_RPATH: ${rp}" ;;
       esac
     done <<< "${RPATHS}"
@@ -108,7 +115,7 @@ for macho in "${MACHOS[@]}"; do
       split(value, v, "."); split(max, m, ".");
       if (v[1]*1000 + v[2] > m[1]*1000 + m[2]) exit 1
     }' || t850_die "${name} has minos ${minos} newer than ${DEPLOY}."
-    if [[ "${name}" == "DayScene" || "${name}" == "T8ditor" || "${name}" == lib/libvulkan.*.dylib ]]; then
+    if [[ "${name}" == "DayScene" || "${name}" == "T8ditor" || "${name}" == lib/libvulkan.*.dylib || "${name}" == "T850Launcher.app/Contents/MacOS/T850Launcher" ]]; then
       awk -v value="${minos}" -v want="${DEPLOY}" 'BEGIN {
         split(value, v, "."); split(want, m, ".");
         if (v[1]*1000 + v[2] != m[1]*1000 + m[2]) exit 1
@@ -116,8 +123,10 @@ for macho in "${MACHOS[@]}"; do
     fi
   done < <(printf '%s\n' "${BUILD_INFO}" | awk '/minos /{print $2}')
 
-  # No absolute home/build/vcpkg paths in strings.
-  if strings -a "${macho}" | grep -E '/Users/|/opt/homebrew|/private/var/folders/|Librerias/vcpkg|T850/build/' >"${TMP_DIR}/forbidden.txt"; then
+  # No absolute home/build/vcpkg paths in strings (the launcher may name the
+  # two Homebrew PATH directories it appends at runtime).
+  if strings -a "${macho}" | grep -E '/Users/|/opt/homebrew|/private/var/folders/|Librerias/vcpkg|T850/build/' \
+    | grep -vE '^(/opt/homebrew/bin|/usr/local/bin)(:(/opt/homebrew/bin|/usr/local/bin))*$' >"${TMP_DIR}/forbidden.txt"; then
     head -10 "${TMP_DIR}/forbidden.txt" >&2
     t850_die "${name} contains absolute build/Homebrew paths in strings."
   fi
@@ -143,6 +152,28 @@ fi
 TEST_HOME="${TMP_DIR}/home"
 mkdir -p "${TEST_HOME}"
 chmod -R a-w "${PKG}"
+PACKAGE_FILES_BEFORE="$(cd "${PKG}" && find . -print | LC_ALL=C sort)"
+
+# Native launcher: headless selftest and print-command from the read-only package.
+LAUNCHER="${PKG}/T850Launcher.app/Contents/MacOS/T850Launcher"
+LAUNCHER_LOG="${TMP_DIR}/launcher-selftest.log"
+RC=0
+env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${TEST_HOME}" \
+  T850_LAUNCHER_PREFS_SUITE="com.t850.launcher.verify" \
+  "${LAUNCHER}" --selftest >"${LAUNCHER_LOG}" 2>&1 || RC=$?
+[[ "${RC}" -eq 0 ]] || { cat "${LAUNCHER_LOG}" >&2; t850_die "Packaged T850Launcher --selftest exited ${RC}."; }
+grep -Fq 'PASS launcher selftest' "${LAUNCHER_LOG}" || { cat "${LAUNCHER_LOG}" >&2; t850_die "Packaged T850Launcher --selftest did not report PASS."; }
+PRINT_CMD="$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${TEST_HOME}" \
+  T850_LAUNCHER_PREFS_SUITE="com.t850.launcher.verify.print" \
+  "${LAUNCHER}" --print-command 2>"${TMP_DIR}/launcher-print.err")" || {
+  cat "${TMP_DIR}/launcher-print.err" >&2
+  t850_die "Packaged T850Launcher --print-command failed."
+}
+[[ "${PRINT_CMD}" == *"${PKG}/T850.sh"* ]] || t850_die "T850Launcher --print-command did not use the package T850.sh: ${PRINT_CMD}"
+[[ "${PRINT_CMD}" == *"T850.sh' --api metal "* || "${PRINT_CMD}" == *"T850.sh --api metal "* ]] || t850_die "Unexpected T850Launcher --print-command output: ${PRINT_CMD}"
+[[ "${PRINT_CMD}" == *" --scene 7 "* ]] || t850_die "T850Launcher --print-command did not use the default scene: ${PRINT_CMD}"
+t850_log "launcher selftest and print-command from read-only package: OK"
+
 LOG="${TMP_DIR}/direct-selftest.log"
 RC=0
 (cd "${PKG}" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="${TEST_HOME}" \
@@ -171,4 +202,6 @@ DATA_DIR="${LAUNCHER_HOME}/Library/Application Support/T850/DayScene"
   t850_die "Launcher self-test failed: exit=${RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}."
 }
 t850_log "launcher self-test from read-only package: exit=${RC} PASS=${PASS_COUNT} FAIL=${FAIL_COUNT}, data dir ${DATA_DIR}"
+PACKAGE_FILES_AFTER="$(cd "${PKG}" && find . -print | LC_ALL=C sort)"
+[[ "${PACKAGE_FILES_BEFORE}" == "${PACKAGE_FILES_AFTER}" ]] || t850_die "Running the package wrote files into the read-only package folder."
 t850_log "PASS macOS package verification: ${PACKAGE}"

@@ -359,6 +359,19 @@ From the repository root, build DayScene and T8ditor:
 bash T850/scripts/macos/BuildMacRelease.sh --configuration Release
 ```
 
+Build the native macOS launcher (`T850Launcher.app`, SwiftUI):
+
+```bash
+bash T850/scripts/macos/BuildMacLauncher.sh
+```
+
+Inside the source tree the app runs and builds: it starts `DayScene`/`T8ditor` from `T850/bin/macOS/<Config>/`, builds with `BuildMacRelease.sh` or `BuildIOS.sh --simulator-only` (macOS or iPhone Simulator, Release or Debug), runs the Simulator through `scripts/ios/RunIOSSimulator.sh` (uses an already booted Simulator, never a second), and downloads cloud assets. In the Release zip it sits next to `T850.sh` and runs only: it starts `T850.sh` for RUN, EDITOR and Download Assets, with Metal/Vulkan, Metal shader flow, scenes 0–8 from the shared `scripts/scenes.json` catalog (scene 4 defaults to `Scenes/Q3/q3dm6_mod_3_jolt.t8scene`, `HeightmapExample.t8scene` stays selectable), snapshot, logging, and the exact command line with Copy. Its settings live in its own preferences, never in `config.json`, and it works from read-only folders, offline and without models. Headless checks:
+
+```bash
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --selftest
+T850/bin/macOS/Launcher/T850Launcher.app/Contents/MacOS/T850Launcher --print-command
+```
+
 From the repository root, start DayScene in a window:
 
 ```bash
@@ -388,7 +401,7 @@ cd ../../../..
 bash T850/scripts/macos/TestMacRelease.sh --configuration Release --expected-pass 78
 ```
 
-The Release zip is `T850-macOS-arm64-Release.zip`; it is ad-hoc signed, not notarised, and its bundled `T850.sh` copies assets into a writable data directory. See [macOS build and run](documentation/platform/macos.md) and the [macOS build/run skill](.github/skills/t850-macos-build-run/SKILL.md).
+The Release zip is `T850-macOS-arm64-Release.zip`; it is ad-hoc signed, not notarised, and contains `T850Launcher.app` plus `T850.sh` (which copies assets into a writable data directory). A browser-downloaded zip is quarantine-marked: allow the blocked item in **System Settings → Privacy & Security** with **Open Anyway** (or `xattr -dr com.apple.quarantine T850-macOS-arm64-Release`), then open `T850Launcher.app` or run `./T850.sh`. macOS may start the app from a temporary read-only copy (translocation); the launcher resolves the original folder and uses `T850.sh` from there, and if it cannot find it shows those same steps. `DayScene`/`T8ditor` are marked too; if macOS blocks one, the launcher shows those steps with the exit code and last output. See [macOS build and run](documentation/platform/macos.md) and the [macOS build/run skill](.github/skills/t850-macos-build-run/SKILL.md).
 
 ## iPhone and iOS Simulator
 
@@ -452,7 +465,7 @@ Downloads validate size/SHA-256 when present and atomically replace missing/inva
 - Steam Deck SteamRT Release (DayScene and T8ditor) and tarball package;
 - Emscripten Release/Wasm, prepared WebGPU shaders, cloud catalog and portable web ZIP;
 - WebGPU compute and device-loss recovery in native x64 and ARM64 Edge;
-- macOS arm64 Release (DayScene and T8ditor), 78-PASS self-test, shader audits, `T850-macOS-arm64-Release.zip`, and package verification;
+- macOS arm64 Release (DayScene and T8ditor), native `T850Launcher.app` build/selftest/print-command, `TestMacScripts.sh` (including the shared scene catalog check), 78-PASS self-test, shader audits, `T850-macOS-arm64-Release.zip`, and package verification;
 - iOS device and Simulator Release apps, bundle validation, `T850-iOS-Simulator-Release.zip`, `T850-iOS-Device-Release-unsigned.zip`, and the bounded Simulator smoke test.
 
 A `v*` tag creates a GitHub Release containing three Windows ZIPs (each includes
@@ -469,7 +482,7 @@ unsigned tagged APKs.
 - T8ditor does not use WebGPU; it supports D3D11, D3D12, OpenGL and Vulkan on Windows, Metal or Vulkan on macOS, and Vulkan on Steam Deck/Linux with `--with-editor`. T8ditor is not built for iOS.
 - Browser packages require HTTP serving, Node.js 20+, WebGPU, and internet access for cloud-hosted heavyweight assets. The browser launcher lists eight scenes (0–7); scene 8 is not in its catalog. Physical phone/tablet browser runs and hardware GPU browser validation are not covered by CI.
 - Android and Steam Deck builds/package checks run in CI. Android device runs cover a phone with Adreno 840 and a tablet with Mali-G720; Steam Deck OLED runs cover the SteamRT build, 78/78 wrapper self-tests and Backyard water. Other Android devices and GPUs are not tested.
-- macOS builds are arm64 (Apple Silicon) only and target macOS 14.0 or newer; Intel Macs are not supported. The macOS package is ad-hoc signed and not notarised.
+- macOS builds are arm64 (Apple Silicon) only and target macOS 14.0 or newer; Intel Macs are not supported. The macOS package is ad-hoc signed and not notarised; allow it with **Open Anyway** or `xattr -dr com.apple.quarantine T850-macOS-arm64-Release` (do not disable Gatekeeper).
 - iOS builds are arm64 only and target iOS 17.0 or newer. The device bundle is ad-hoc signed as `...-unsigned.zip` and has never run on a physical iPhone or iPad; Simulator runs cover the iPhone 17 Simulator. iPad Split View is not supported, and the bundle copies all asset directories.
 - Fast in-memory Play, gameplay hot reload, visual state-machine graph authoring, and cross-scene persistent gameplay entities are not implemented.
 - Minecraft water currently uses a static atlas frame; transparent sorting and voxel lighting propagation remain future work. Fluid simulation exists in the Backyard hosts only.
@@ -490,8 +503,9 @@ T850/
   T8ditor/                     Editor executable
   Assets/                      Authored and downloaded runtime resources
   scripts/                     Build, launcher, asset, dump, comparison tools
-  scripts/macos/               macOS build, test and package scripts
-  scripts/ios/                 iOS device/Simulator build and smoke-test scripts
+  scripts/macos/               macOS build, test, package and launcher build scripts
+  scripts/ios/                 iOS device/Simulator build, run and smoke-test scripts
+  macos/launcher/              Native macOS launcher sources (SwiftUI + Info.plist)
   web/                         Browser launcher, loopback server and deployment tools
   android/                     Gradle/NativeActivity project
   steamdeck/                   SteamRT build/run/package/launcher scripts

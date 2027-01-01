@@ -68,7 +68,9 @@ FOUND_CRASH_FILE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --app) APP="$2"; shift 2 ;;
+    --app)
+      [[ -n "${2:-}" ]] || t850_die "--app must not be empty."
+      APP="$2"; shift 2 ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --launch-timeout) LAUNCH_TIMEOUT="$2"; shift 2 ;;
     --setup-timeout) SETUP_TIMEOUT="$2"; shift 2 ;;
@@ -281,8 +283,14 @@ print_own_log_tail() {
 collect_failure_artifacts() {
   [[ "${FAILURE_COLLECTED}" == "1" ]] && return 0
   FAILURE_COLLECTED=1
-  rm -rf "${FAILURE_DIR}"
+  # Delete only the files this script writes, so pointing T850_IOS_SMOKE_ARTIFACTS
+  # at an existing folder of the user does not remove foreign files.
   mkdir -p "${FAILURE_DIR}" || return 0
+  rm -f "${FAILURE_DIR}/T850.log" "${FAILURE_DIR}/game-selftest-console.log" \
+    "${FAILURE_DIR}/scene4-console.log" "${FAILURE_DIR}/failure-reason.txt"
+  for _known_report in "${FAILURE_DIR}"/DayScene-*.ips; do
+    [[ -f "${_known_report}" ]] && rm -f "${_known_report}"
+  done
   [[ -n "${SELFTEST_LOG}" && -f "${SELFTEST_LOG}" ]] && cp "${SELFTEST_LOG}" "${FAILURE_DIR}/game-selftest-console.log" || true
   [[ -n "${SCENE_LOG}" && -f "${SCENE_LOG}" ]] && cp "${SCENE_LOG}" "${FAILURE_DIR}/scene4-console.log" || true
   [[ -n "${OWN_LOG}" && -f "${OWN_LOG}" ]] && cp "${OWN_LOG}" "${FAILURE_DIR}/T850.log" || true

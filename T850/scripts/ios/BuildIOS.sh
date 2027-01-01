@@ -6,7 +6,7 @@
 #
 # Usage: BuildIOS.sh [--configuration Release] [--jobs N]
 #                    [--device-build-dir DIR] [--simulator-build-dir DIR]
-#                    [--output-dir DIR]
+#                    [--output-dir DIR] [--simulator-only] [--clean]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,15 +19,25 @@ DEVICE_BUILD_DIR="${SOURCE_ROOT}/build/ios-release"
 SIM_BUILD_DIR="${SOURCE_ROOT}/build/ios-simulator-release"
 OUTPUT_DIR="${REPO_ROOT}/T850/artifacts/ios"
 DEPLOYMENT_TARGET="${T850_IOS_DEPLOYMENT_TARGET}"
+CLEAN=0
+SIMULATOR_ONLY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --configuration|--config) CONFIG="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
-    --device-build-dir) DEVICE_BUILD_DIR="$2"; shift 2 ;;
-    --simulator-build-dir) SIM_BUILD_DIR="$2"; shift 2 ;;
-    --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
+    --device-build-dir)
+      [[ -n "${2:-}" ]] || t850_die "--device-build-dir must not be empty."
+      DEVICE_BUILD_DIR="$2"; shift 2 ;;
+    --simulator-build-dir)
+      [[ -n "${2:-}" ]] || t850_die "--simulator-build-dir must not be empty."
+      SIM_BUILD_DIR="$2"; shift 2 ;;
+    --output-dir)
+      [[ -n "${2:-}" ]] || t850_die "--output-dir must not be empty."
+      OUTPUT_DIR="$2"; shift 2 ;;
     --deployment-target) DEPLOYMENT_TARGET="$2"; shift 2 ;;
+    --simulator-only) SIMULATOR_ONLY=1; shift ;;
+    --clean) CLEAN=1; shift ;;
     -h|--help)
       cat <<'USAGE'
 Usage: BuildIOS.sh [options]
@@ -36,6 +46,8 @@ Usage: BuildIOS.sh [options]
   --device-build-dir DIR     Device build dir (default T850/build/ios-release)
   --simulator-build-dir DIR  Simulator build dir (default T850/build/ios-simulator-release)
   --output-dir DIR           Zip output dir (default T850/artifacts/ios)
+  --simulator-only           Build and package the Simulator app only (skip device)
+  --clean                    Remove build directories first (with --simulator-only only the Simulator one)
 USAGE
       exit 0
       ;;
@@ -90,7 +102,13 @@ configure_and_build() {
   cmake --build "${build_dir}" --target DayScene --parallel "${JOBS}"
 }
 
-configure_and_build iphoneos "${DEVICE_BUILD_DIR}" "device"
+if [[ "${CLEAN}" == "1" ]]; then
+  t850_remove_dir "${SIM_BUILD_DIR}"
+  if [[ "${SIMULATOR_ONLY}" != "1" ]]; then t850_remove_dir "${DEVICE_BUILD_DIR}"; fi
+fi
+if [[ "${SIMULATOR_ONLY}" != "1" ]]; then
+  configure_and_build iphoneos "${DEVICE_BUILD_DIR}" "device"
+fi
 configure_and_build iphonesimulator "${SIM_BUILD_DIR}" "simulator"
 
 DEVICE_APP="${SOURCE_ROOT}/bin/iOS/${CONFIG}/DayScene.app"
@@ -132,17 +150,27 @@ validate_bundle() {
   t850_log "validated ${label}: ${app} (vtool platform=${expected_platform} minos=${DEPLOYMENT_TARGET}, plutil OK, codesign OK)"
 }
 
-validate_bundle "${DEVICE_APP}" "IOS" "iOS device"
+if [[ "${SIMULATOR_ONLY}" != "1" ]]; then
+  validate_bundle "${DEVICE_APP}" "IOS" "iOS device"
+fi
 validate_bundle "${SIM_APP}" "IOSSIMULATOR" "iOS Simulator"
 
 mkdir -p "${OUTPUT_DIR}"
-SIM_ZIP="${OUTPUT_DIR}/T850-iOS-Simulator-Release.zip"
-DEVICE_ZIP="${OUTPUT_DIR}/T850-iOS-Device-Release-unsigned.zip"
-rm -f "${SIM_ZIP}" "${DEVICE_ZIP}"
+if [[ "${CONFIG}" == "Release" ]]; then
+  SIM_ZIP="${OUTPUT_DIR}/T850-iOS-Simulator-Release.zip"
+  DEVICE_ZIP="${OUTPUT_DIR}/T850-iOS-Device-Release-unsigned.zip"
+else
+  SIM_ZIP="${OUTPUT_DIR}/T850-iOS-Simulator-${CONFIG}.zip"
+  DEVICE_ZIP="${OUTPUT_DIR}/T850-iOS-Device-${CONFIG}-unsigned.zip"
+fi
+rm -f "${SIM_ZIP}"
+if [[ "${SIMULATOR_ONLY}" != "1" ]]; then rm -f "${DEVICE_ZIP}"; fi
 
 # Zip the bundles from their bin directory so entries are DayScene.app/...
 (cd "$(dirname -- "${SIM_APP}")" && zip -qry -X "${SIM_ZIP}" "$(basename -- "${SIM_APP}")")
-(cd "$(dirname -- "${DEVICE_APP}")" && zip -qry -X "${DEVICE_ZIP}" "$(basename -- "${DEVICE_APP}")")
+if [[ "${SIMULATOR_ONLY}" != "1" ]]; then
+  (cd "$(dirname -- "${DEVICE_APP}")" && zip -qry -X "${DEVICE_ZIP}" "$(basename -- "${DEVICE_APP}")")
+fi
 
 # Whole-line match for files, line-prefix match for folders (trailing /).
 # Pure bash, no pipe: a `printf ... | grep -q` pipeline under pipefail can
@@ -165,7 +193,9 @@ zip_entry_present() {
   return 1
 }
 
-for zip_file in "${SIM_ZIP}" "${DEVICE_ZIP}"; do
+ZIP_FILES=("${SIM_ZIP}")
+if [[ "${SIMULATOR_ONLY}" != "1" ]]; then ZIP_FILES+=("${DEVICE_ZIP}"); fi
+for zip_file in "${ZIP_FILES[@]}"; do
   [[ -s "${zip_file}" ]] || t850_die "iOS package was not created: ${zip_file}"
   entries="$(unzip -Z1 "${zip_file}")"
   for required in 'DayScene.app/DayScene' 'DayScene.app/Info.plist' 'DayScene.app/config.json' \
@@ -176,4 +206,8 @@ for zip_file in "${SIM_ZIP}" "${DEVICE_ZIP}"; do
   done
   t850_log "packaged $(basename -- "${zip_file}"): $(du -h "${zip_file}" | awk '{print $1}')"
 done
-t850_log "Built and packaged iOS Release: ${SIM_ZIP}, ${DEVICE_ZIP}"
+if [[ "${SIMULATOR_ONLY}" == "1" ]]; then
+  t850_log "Built and packaged iOS Simulator ${CONFIG}: ${SIM_ZIP}"
+else
+  t850_log "Built and packaged iOS ${CONFIG}: ${SIM_ZIP}, ${DEVICE_ZIP}"
+fi

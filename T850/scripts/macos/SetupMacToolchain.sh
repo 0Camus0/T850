@@ -27,8 +27,8 @@ BIN_DIR="${T850_MAC_TOOLCHAIN_BIN:-$HOME/.local/bin}"
 DOWNLOAD_DIR="${T850_MAC_TOOLCHAIN_DOWNLOAD:-}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SOURCE_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd)"
-REPO_ROOT="$(cd -- "${SOURCE_ROOT}/.." && pwd)"
+# shellcheck source=ci_env.sh
+source "${SCRIPT_DIR}/ci_env.sh"
 
 log() { printf '[T850 macos] %s\n' "$*"; }
 
@@ -53,7 +53,7 @@ mkdir -p "${PREFIX}" "${BIN_DIR}"
 
 if [[ -z "${DOWNLOAD_DIR}" ]]; then
   DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/t850-macos-toolchain.XXXXXX")"
-  trap 'rm -rf "${DOWNLOAD_DIR}"' EXIT
+  trap 't850_remove_dir "${DOWNLOAD_DIR}" || true' EXIT
 fi
 mkdir -p "${DOWNLOAD_DIR}"
 
@@ -69,7 +69,8 @@ fetch() { # fetch <url> <file>
 if [[ ! -x "${PREFIX}/CMake.app/Contents/bin/cmake" ]]; then
   archive="${DOWNLOAD_DIR}/cmake-${CMAKE_VERSION}-macos-universal.tar.gz"
   fetch "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-macos-universal.tar.gz" "${archive}"
-  rm -rf "${DOWNLOAD_DIR}/cmake-extract" "${PREFIX}/CMake.app"
+  t850_remove_dir "${DOWNLOAD_DIR}/cmake-extract"
+  t850_remove_dir "${PREFIX}/CMake.app"
   mkdir -p "${DOWNLOAD_DIR}/cmake-extract"
   tar xzf "${archive}" -C "${DOWNLOAD_DIR}/cmake-extract"
   cp -R "${DOWNLOAD_DIR}/cmake-extract/cmake-${CMAKE_VERSION}-macos-universal/CMake.app" "${PREFIX}/CMake.app"
@@ -82,7 +83,7 @@ done
 if [[ ! -x "${BIN_DIR}/ninja" ]]; then
   archive="${DOWNLOAD_DIR}/ninja-${NINJA_VERSION}-mac.zip"
   fetch "https://github.com/ninja-build/ninja/releases/download/v${NINJA_VERSION}/ninja-mac.zip" "${archive}"
-  rm -rf "${DOWNLOAD_DIR}/ninja-extract"
+  t850_remove_dir "${DOWNLOAD_DIR}/ninja-extract"
   mkdir -p "${DOWNLOAD_DIR}/ninja-extract"
   unzip -q "${archive}" -d "${DOWNLOAD_DIR}/ninja-extract"
   install -m 755 "${DOWNLOAD_DIR}/ninja-extract/ninja" "${BIN_DIR}/ninja"
@@ -93,7 +94,7 @@ fi
 if [[ ! -x "${PREFIX}/pkgconf/bin/pkgconf" ]]; then
   archive="${DOWNLOAD_DIR}/pkgconf-${PKGCONF_VERSION}.tar.xz"
   fetch "https://github.com/pkgconf/pkgconf/releases/download/pkgconf-${PKGCONF_VERSION}/pkgconf-${PKGCONF_VERSION}.tar.xz" "${archive}"
-  rm -rf "${DOWNLOAD_DIR}/pkgconf-${PKGCONF_VERSION}"
+  t850_remove_dir "${DOWNLOAD_DIR}/pkgconf-${PKGCONF_VERSION}"
   tar xJf "${archive}" -C "${DOWNLOAD_DIR}"
   (
     cd "${DOWNLOAD_DIR}/pkgconf-${PKGCONF_VERSION}"
@@ -113,7 +114,7 @@ MOLTENVK_ICD="${PREFIX}/MoltenVK/MoltenVK/dynamic/dylib/macOS/MoltenVK_icd.json"
 if [[ ! -f "${MOLTENVK_ICD}" ]]; then
   archive="${DOWNLOAD_DIR}/MoltenVK-${MOLTENVK_VERSION}-macos.tar"
   fetch "https://github.com/KhronosGroup/MoltenVK/releases/download/v${MOLTENVK_VERSION}/MoltenVK-macos.tar" "${archive}"
-  rm -rf "${PREFIX}/MoltenVK"
+  t850_remove_dir "${PREFIX}/MoltenVK"
   member="MoltenVK-${MOLTENVK_VERSION}"
   tar xf "${archive}" -C "${DOWNLOAD_DIR}"
   if [[ -d "${DOWNLOAD_DIR}/${member}/MoltenVK" ]]; then
@@ -123,7 +124,8 @@ if [[ ! -f "${MOLTENVK_ICD}" ]]; then
     mkdir -p "${PREFIX}/MoltenVK"
     cp -R "${DOWNLOAD_DIR}/MoltenVK/." "${PREFIX}/MoltenVK/"
   fi
-  rm -rf "${DOWNLOAD_DIR}/${member}" "${DOWNLOAD_DIR}/MoltenVK"
+  t850_remove_dir "${DOWNLOAD_DIR}/${member}"
+  t850_remove_dir "${DOWNLOAD_DIR}/MoltenVK"
 fi
 
 # --- vcpkg (pinned submodule) ---------------------------------------------

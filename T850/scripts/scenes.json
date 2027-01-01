@@ -1,0 +1,13 @@
+{
+  "scenes": [
+    { "id": 0, "name": "Sandbox" },
+    { "id": 1, "name": "Day" },
+    { "id": 2, "name": "Quake3 Mock", "sceneFile": "Scenes/Q3/q3dm6_mod_3.t8scene" },
+    { "id": 3, "name": "Ragdoll Editor" },
+    { "id": 4, "name": "Scene Template", "sceneFile": "Scenes/Q3/q3dm6_mod_3_jolt.t8scene" },
+    { "id": 5, "name": "Voxel Streaming" },
+    { "id": 6, "name": "Minecraft" },
+    { "id": 7, "name": "Backyard" },
+    { "id": 8, "name": "Backyard 8 (PBF)", "web": false }
+  ]
+}

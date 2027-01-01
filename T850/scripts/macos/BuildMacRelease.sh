@@ -22,7 +22,9 @@ CLEAN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --configuration|--config) CONFIG="$2"; shift 2 ;;
-    --build-dir) BUILD_DIR="$2"; shift 2 ;;
+    --build-dir)
+      [[ -n "${2:-}" ]] || t850_die "--build-dir must not be empty."
+      BUILD_DIR="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
     --deployment-target) DEPLOYMENT_TARGET="$2"; shift 2 ;;
     --clean) CLEAN=1; shift ;;
@@ -71,7 +73,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL="${JOBS}"
 PREFIX_FLAGS="-ffile-prefix-map=${SOURCE_ROOT}=. -fdebug-prefix-map=${SOURCE_ROOT}=. -ffile-prefix-map=${REPO_ROOT}=. -fdebug-prefix-map=${REPO_ROOT}=. -fdebug-prefix-map=${BUILD_DIR}=."
 
 if [[ "${CLEAN}" == "1" ]]; then
-  rm -rf "${BUILD_DIR}"
+  t850_remove_dir "${BUILD_DIR}"
 fi
 mkdir -p "${BUILD_DIR}"
 

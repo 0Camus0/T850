@@ -192,7 +192,7 @@ For each target file:
 3. otherwise file must be non-empty;
 4. if `sha256` is present, SHA-256 must match case-insensitively.
 
-Invalid files are treated as missing. Downloads use `<target>.download`, validate the temporary file, then move it into place. Failed temporary files are removed.
+Invalid files are treated as missing. Downloads use `<target>.download`, validate the temporary file, then move it into place. Failed temporary files are removed. `steamdeck/DownloadCloudAssets.py` turns SIGTERM into a normal exit so its temporary `.download` file is removed on cancel too.
 
 Downloads use a runspace pool. `-MaxThreads` defaults to 7 and is clamped to at least 1 and no more than the number of pending files.
 

@@ -146,11 +146,12 @@ plus `full` share the `android` override fields and apply only when
 Precedence: CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
 `deck.defaultQuality` (`quality`, the default). An invalid name exits 1 — do not
 fall back silently. The levels differ by particle radius (quality 0.13 m,
-balanced 0.145 m, fast 0.16 m) and `restDensityScale` (quality 0.8742, balanced
-0.8981, fast 0.904) at a shared 6 iterations / 2 substeps / 1/30 s step;
+balanced 0.145 m, fast 0.16 m), `restDensityScale` (quality 0.8742, balanced
+0.8981, fast 0.904) and `maxStepsPerFrame` (2, versus 3 in the base) at a
+shared 6 iterations / 2 substeps / 1/30 s step;
 smoothing, thickness, anisotropy and whitewater stay at desktop base values
 because those settings cost or gain nothing measurable. `full` (0.13 m,
-`restDensityScale` 0.907, 1/60 s step) is the desktop reference. The Deck step
+`restDensityScale` 0.907, `maxStepsPerFrame` 3, 1/60 s step) is the desktop reference. The Deck step
 is 1/30 s with two substeps: each substep is twice the base 1/120 s substep and
 compresses the pool, so the lower per-level `restDensityScale` restores the lake
 height (-0.044 m) without adding frame time.

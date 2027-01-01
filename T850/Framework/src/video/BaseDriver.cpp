@@ -913,6 +913,11 @@ namespace t850 {
 
   void BaseDriver::PublishPendingFrameSlotWaitTelemetry() {
     if (!m_hasPendingFrameSlotWaitTelemetry) return;
+    // The early slot wait runs between telemetry frames, and an offscreen benchmark fast path
+    // (or a host with no telemetry frame at all) calls BeginFrame before any frame/token is
+    // active; RecordScope would silently discard the sample. Keep it pending until a detailed
+    // telemetry frame is active, then record it once.
+    if (!RuntimeTelemetry::IsFrameActive()) return;
     const double elapsedMs = m_pendingFrameSlotWaitMs;
     m_pendingFrameSlotWaitMs = 0.0;
     m_hasPendingFrameSlotWaitTelemetry = false;

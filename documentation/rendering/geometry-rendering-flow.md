@@ -59,10 +59,11 @@ flowchart LR
 
 ## High-level runtime flow
 
-Frame slot waits: on D3D12, Vulkan and Metal the framework calls
-`BaseDriver::WaitForFrameSlot()` before `ProcessInput()`, and `BeginFrame()` reuses
-that wait so the CPU wait for the GPU is not added to input latency and a frame
-waits at most once. Vulkan and D3D12 keep three swapchain images but queue two
+Frame slot waits: the Win32 and Linux frameworks call
+`BaseDriver::WaitForFrameSlot()` before `ProcessInput()` for D3D12, Vulkan and
+Metal (Android Vulkan waits in `BeginFrame()`; WebGPU uses the no-op default),
+and `BeginFrame()` reuses that wait so the CPU wait for the GPU is not added to
+input latency and a frame waits at most once. Vulkan and D3D12 keep three swapchain images but queue two
 frames by default (`T850_VULKAN_FRAMES` / `T850_D3D12_FRAMES=1|2|3`), like Metal
 with `T850_METAL_FRAMES=1|2|3`; `BaseDriver::FramesInFlight()` reports the queued
 count. On Vulkan the 2-frame default makes scene 7 differ slightly from `=3` and

@@ -396,6 +396,9 @@ namespace t850 {
     std::array<std::unique_ptr<ComputePipeline>, kSortedKernelCount> m_sortedPipelines;
     bool m_useSortedPipelines = false;
     bool m_sortedArraysValid = false;  // last substep finished on the sorted path
+    // A sorted post dispatch failed at runtime; anisotropy/whitewater use the grid kernels
+    // from then on until CreatePipelines runs again (re-seed/init).
+    bool m_sortedPostFallback = false;
     uint32_t m_sortedFinalIndex = 0;   // m_sortedPositions index holding the final sort
     std::unique_ptr<ComputeBuffer> m_sortCounts;     // uint[bins]
     std::unique_ptr<ComputeBuffer> m_sortStart;      // uint[bins]

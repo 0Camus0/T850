@@ -213,17 +213,21 @@ name and bypasses the fallback.
 
 ### Verification notes
 
-Verified on the Release build (2026-12-30): `--game-selftest
+Verified on the Release build (2026-12-30, before the later mesh-shader
+`SV_Depth`/`NO_ALPHA_TEST` changes to `FS_Mesh`): `--game-selftest
 --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7 self-tests
 PASS; `check_shader_limits.py` (tracked manifest and batch/meta) and
 `check_sampler_registers.py` PASS; native audit 0 failed/0 missing. Scenes 0–8 with
 `--shaderFlow metal` under `MTL_DEBUG_LAYER=1` (`--regressionFixedDt`)
-exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; scenes 0–6
-and seeded scene 7 dumps are byte-identical to the earlier native-Metal
-build (except scene 7's random AO noise), scene 8 is within normal
-run-to-run variation, and other RTs stay within the run-to-run `rand()`
+exit 0 with 0 `[ERROR]` and `source=native` counts unchanged; at that date
+scenes 0–6 and seeded scene 7 dumps were byte-identical to the earlier
+native-Metal build (except scene 7's random AO noise), scene 8 was within normal
+run-to-run variation, and other RTs stayed within the run-to-run `rand()`
 noise variation (the same build produces two noise sequence positions on
-Mac). Scenes 2 (Quake3Mock) and 4 (SceneTemplate) with real scene files
+Mac). The later `FS_Mesh` depth-output and `NO_ALPHA_TEST` changes alter scenes
+1/2 and seeded scene 7 by small deterministic pixel counts; the combined tree
+is no longer byte-identical to the pre-mesh-shader-change Metal build. Scenes 2
+(Quake3Mock) and 4 (SceneTemplate) with real scene files
 (`Scenes/Q3/q3dm6_mod_3.t8scene`, `Scenes/HeightmapExample.t8scene`)
 without `--sceneProfile` dump byte-identical to the forced Windows-profile
 dumps (frame 30 and 300). Scene 1/6/7 with `--shaderFlow spirv` exit 0 with
@@ -233,9 +237,13 @@ logs `border=edge`; with the same AO noise position its shadow delta is
 6), with GBuffer and ShadowMap identical. `--target ios` on the Mac renders
 with the 32 B/px layout and packed emissive COLOR4 (`targets/ios` shaders,
 `shaders=target`); `--api vulkan` with the default `macos` target is
-unchanged. The same source built and run on Linux (Steam Deck, Vulkan):
-scenes 0–7 dumps are bit-identical to earlier Deck runs, the Quake start
-position is fixed, and `--game-selftest` reports 78 PASS.
+unchanged. At that date the same source built and run on Linux (Steam Deck,
+Vulkan): scenes 0–7 dumps were bit-identical to earlier Deck runs, the Quake
+start position was fixed, and `--game-selftest` reported 78 PASS. With the
+final default `T850_VULKAN_FRAMES=2`, scene 7 differs from `=3`/pre-two-frame
+runs (ball water level one frame earlier, see `T850_VULKAN_FRAMES` above); the
+packed pressure solver also adds small RADV rounding differences even at `=3`
+(see [Backyard water simulation](../scenes/backyard-water-simulation.md)).
 
 Offscreen/window-size and T8ditor verification (2026-12-31, Release, Apple M5):
 normal 1920x1080 Metal and Vulkan runs log `hidden=0`, one
@@ -368,8 +376,10 @@ differs from it).
 On macOS, `--unattended` sets `SDL_HINT_MAC_BACKGROUND_APP=1` and
 `SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0` before `SDL_Init`, so DayScene and
 automatic T8ditor modes (`--dump-frame`, self-tests, `--tutorial-step`) start
-without a Dock icon and do not take focus, while a run without `--unattended`
-still comes to the front with a Dock icon.
+without a Dock icon and do not take focus. `run-safe.sh` exports the same two
+hints by default for every wrapped run; set `T850_FOREGROUND=1` before
+`run-safe.sh` (or run the binary directly) for a run without `--unattended` to
+come to the front with a Dock icon.
 
 ```bash
 cd bin/macOS/Release
@@ -459,6 +469,7 @@ macOS-specific environment variables and switches:
 | `VK_DRIVER_FILES` (or `VK_ICD_FILENAMES`) | Only for `--api vulkan`: points the Vulkan Loader at `MoltenVK_icd.json`. |
 | `MTL_DEBUG_LAYER=1` | Metal API validation for native Metal runs. |
 | `T850_LOCKED=1` | Set when already inside `/private/tmp/t850-gpu.lock`, or before `run-safe.sh` for a non-GPU self-compiled program: skips the GPU queue and keeps the crash helper. |
+| `T850_FOREGROUND=1` | Before `run-safe.sh`: do not export the background/focus hints (`SDL_MAC_BACKGROUND_APP=1`, `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0`), so the program starts as a normal foreground app with a Dock icon. |
 | `T850_METAL_FRAMES=1\|2\|3` | Number of frames in flight (default 2), for measurements. |
 | `T850_VULKAN_FRAMES=1\|2\|3` | Queued frames in flight for `--api vulkan` (default 2; three swapchain images stay). Invalid values log an error and use 2; out-of-range values clamp to 1..3 and log an error. Use `=3` for byte-identical scene 7 Vulkan pictures to pre-two-frame builds; the default 2 puts the ball's water level one frame earlier (6 % pixels, 0.09 % >8/255, like Metal); other scenes 0, 1, 2, 5, 6 are identical with 2 or 3. |
 | `T850_METAL_LOG_RINGS=1` | Log the largest use of the constant and argument rings every 30 frames (level `info`). |

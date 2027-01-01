@@ -175,9 +175,15 @@ applies.
 
 The cross-platform Metal work (pipeline targets, named GBuffer layouts,
 target shaders, sampler-register binding) leaves the Linux/Steam Deck Vulkan
-path unchanged. The same source built and run on Linux (Steam Deck, Vulkan)
-produces scene 0–7 dumps that are bit-identical to earlier Deck runs, fixes
-the Quake start position, and passes `--game-selftest` (78 PASS).
+path unchanged. At that date the same source built and run on Linux (Steam
+Deck, Vulkan) produced scene 0–7 dumps bit-identical to earlier Deck runs,
+fixed the Quake start position, and passed `--game-selftest` (78 PASS). With
+the final default `T850_VULKAN_FRAMES=2`, scene 7 differs from
+`T850_VULKAN_FRAMES=3`/pre-two-frame runs (the ball's water level arrives one
+frame earlier, see Frame pacing above), and the packed pressure solver adds
+small RADV rounding differences from earlier Deck runs even at `=3` (see
+[Backyard water simulation](../scenes/backyard-water-simulation.md)); scenes
+0–6 are unchanged by the frame count.
 
 ## Scene 8 (Backyard8) Steam Deck quality levels
 
@@ -190,17 +196,19 @@ device probe reports a Steam Deck. `full` selects the unmodified base profile
 name:
 
 ```bash
-./steamdeck/T850.sh --game-mode --scene 8 -- --backyard8-quality fast --unattended --log-level info
+./steamdeck/T850.sh --game-mode --scene 8 -- --backyard8-quality fast --unattended --logLevel info
 ```
 
 Precedence is CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
 `deck.defaultQuality` (`quality`, the default). An invalid name exits 1 instead
 of falling back silently. The levels differ by particle radius (quality 0.13 m,
-balanced 0.145 m, fast 0.16 m) and `restDensityScale` (0.8742, 0.8981, 0.904) at
-a shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
-anisotropy and whitewater stay at desktop base values because those settings
-cost or gain nothing measurable. The base profile (`full`) uses 1/60 s steps
-with `restDensityScale` 0.907. `restDensityScale` is an optional level key:
+balanced 0.145 m, fast 0.16 m), `restDensityScale` (0.8742, 0.8981, 0.904) and
+`maxStepsPerFrame` (2, versus 3 in the base profile) at a shared
+6 iterations / 2 substeps / 1/30 s step; smoothing, thickness, anisotropy and
+whitewater stay at desktop base values because those settings cost or gain
+nothing measurable. The base profile (`full`) uses 1/60 s steps with
+`restDensityScale` 0.907 and `maxStepsPerFrame` 3. `restDensityScale` is an
+optional level key:
 absent keeps the solver value, and a present value must be finite and in (0, 2].
 
 | Level | Spacing (m) | `restDensityScale` | Lake 1800 frames (m) | 1280x720 water frame time (ms) |

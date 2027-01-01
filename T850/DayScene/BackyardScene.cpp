@@ -118,6 +118,7 @@ int BackyardScene::s_spawnOnStart = 0;
 bool BackyardScene::s_hudHidden = false;
 uint32_t BackyardScene::s_spawnSeed = 0;
 int BackyardScene::s_massAuditFrames = 0;
+int BackyardScene::s_restartTestFrames = 0;
 int BackyardScene::s_ballProbeFrames = 0;
 bool BackyardScene::s_pickTest = false;
 bool BackyardScene::s_padTest = false;
@@ -137,6 +138,9 @@ BackyardScene::BackyardScene(const char* descriptorPath, const char* renderGraph
 
 void BackyardScene::InitVars() {
   m_deltaSeconds = 0.0f;
+  m_pendingRebuildFluid = false;
+  m_restartTestFrame = 0;
+  m_restartTestToggle = 0;
   m_assetsCreated = false;
   m_primitiveIndices.clear();
   m_instances.clear();
@@ -511,6 +515,7 @@ void BackyardScene::DestroyAssets() {
   // resources but before those flags are set. Every member Destroy/Shutdown is idempotent
   // and safe on a half-built object.
   EndBallDrag();
+  m_pendingRebuildFluid = false;
   if (pFramework && pFramework->pVideoDriver) {
     m_fluid.Shutdown(pFramework->pVideoDriver);
   }
@@ -1246,7 +1251,18 @@ void BackyardScene::ResetSimulation() {
               sphere.y, sphere.radius, sphere.densityRatio, w.SphereMassKg());
 }
 
+void BackyardScene::RequestFluidRebuild() {
+  if (!UsesVofFluid() || !pFramework || !pFramework->pVideoDriver) return;
+  m_pendingRebuildFluid = true;
+}
+
 void BackyardScene::OnUpdate(float deltaSeconds) {
+  // Carry out GUI requests at the start of the update, before anything of this frame is
+  // recorded. RebuildFluid flushes the GPU before destroying the old surface/solver.
+  if (m_pendingRebuildFluid) {
+    m_pendingRebuildFluid = false;
+    RebuildFluid();
+  }
   m_deltaSeconds = deltaSeconds;
   // The authored camera is 16:9; a resized window or an upright phone would stretch the view, so
   // the projection follows the render target (as in MinecraftScene).
@@ -2250,6 +2266,16 @@ void BackyardScene::DrawGameplayGui(t850::DevGuiContext&) {
   // Called every frame just before DrawDevGui, which only runs while the runtime GUI is open.
   m_runtimeGuiOpen = m_devGuiDrawnThisFrame;
   m_devGuiDrawnThisFrame = false;
+  // --backyard-restart-test N: request a restart from the GUI phase every N frames. The
+  // request is queued and carried out at the start of the next OnUpdate, like the GUI button.
+  if (UsesVofFluid() && s_restartTestFrames > 0) {
+    ++m_restartTestFrame;
+    if (m_restartTestFrame % s_restartTestFrames == 0) {
+      T8_LOG_INFO("[Backyard][restart-test] frame %d: requesting VOF solver rebuild from the "
+                  "GUI phase (deferred)", m_restartTestFrame);
+      RequestFluidRebuild();
+    }
+  }
   // Hidden on request (--backyard-no-hud) so the water fills the frame unobstructed.
   if (s_hudHidden) return;
   DrawGrabCrosshair();
@@ -2831,7 +2857,7 @@ void BackyardScene::DrawDevGui(t850::DevGuiContext& gui) {
     if (gui.Button("Reseed solver"))
       ResetSimulation();
     if (gui.Button("Rebuild grid"))
-      RebuildFluid();
+      RequestFluidRebuild();
   }
 
   if (gui.BeginSection("Debug view")) {
@@ -3104,7 +3130,7 @@ void BackyardScene::DrawDevGui(t850::DevGuiContext& gui) {
   gui.Text("Values apply live. Grid size changes rebuild the solver.");
   if (gui.Button("Reset water settings")) {
     w = t850::WaterTunables{};
-    RebuildFluid();
+    RequestFluidRebuild();
   }
 
   gui.EndPanel();

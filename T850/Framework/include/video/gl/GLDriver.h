@@ -138,6 +138,7 @@ namespace t850 {
       uint32_t maxTextureUnits = 16u;
       uint32_t maxImageUnits = 8u;
       uint32_t maxStorageBlocks = 8u;
+      uint32_t maxStorageBindings = 8u;
       uint32_t uniformBufferAlignment = 256u;
       bool initialized = false;
     };
@@ -146,6 +147,12 @@ namespace t850 {
     // minimum is 4, so this is not floored at the BaseDriver default of 8.
     uint32_t MaxComputeStorageBuffersPerStage() const override {
       return ComputeLimitsCached().maxStorageBlocks;
+    }
+    // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS (cached above): the valid SSBO binding
+    // points are 0 .. count-1; a kernel binding index must be below this, independent
+    // of how many SSBO blocks the stage declares.
+    uint32_t MaxComputeStorageBufferBindings() const override {
+      return ComputeLimitsCached().maxStorageBindings;
     }
 #endif
 	void SetCullFace(FaceCulling state) override;

@@ -384,6 +384,8 @@ namespace t850 {
     VulkanRT* rt = new VulkanRT;
     rt->AllowUnorderedAccess = allowStorage;
     if (rt->LoadRT(nrt, cf, df, w, h, genMips)) return rt;
+    // LoadAPIRT can fail after creating some attachments/passes; release them before delete.
+    rt->DestroyAPIRT();
     delete rt;
     return nullptr;
   }

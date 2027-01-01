@@ -539,7 +539,8 @@ installs the Simulator bundle, runs `xcrun simctl launch --console
 down a device it booted. Every step that acts on the device has a time limit
 and setup, boot and launch log their duration: 90 s for the self-test
 (`--launch-timeout`), 120 s for the scene (`--timeout`) and 300 s each for
-boot, boot wait and install (`--setup-timeout`). CI passes 420, 600 and 900 s
+CI shared-cache preparation, boot, boot wait and install (`--setup-timeout`).
+CI passes 420, 600 and 900 s
 because a hosted machine can need many minutes for a first boot, and with `CI`
 set the script first runs `simctl runtime dyld_shared_cache update --all`. The
 self-test launch is repeated once only if it hit its limit without printing a

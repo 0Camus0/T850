@@ -79,6 +79,11 @@ private:
   bool LoadFluidConfig();
   bool InitPbf();
   bool ReinitializePbf();
+  // Queue a PBF re-seed for the start of the next OnUpdate. GUI/quick-action callers use
+  // this instead of reinitializing in place while the current frame is already recorded.
+  bool RequestPbfRestart();
+  // True when the pending WhitewaterSettings() differs from the live solver's buffer layout.
+  bool WhitewaterLayoutWouldResize() const;
   void BuildSettings(t850::PbfSettings& out) const;
   void BuildParticleDesc();
   void RegisterParticleSystem();
@@ -142,6 +147,9 @@ private:
   bool m_settlePending = false;   // a resting pool was seeded: settle it before the next frame
   // Seeding sliders re-seed on release, not every frame of a drag (-1 = no pending re-seed).
   float m_reseedDelay = -1.0f;
+  bool m_pendingRestart = false;
+  bool m_pendingWhitewaterApply = false;
+  bool m_pendingWhitewaterResize = false;
   bool m_anisotropyErrorLogged = false;
   bool m_whitewaterErrorLogged = false;
   // Names and settings of the solver's whitewater; call before PbfFluid::TryInitialize.

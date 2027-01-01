@@ -338,6 +338,9 @@ int DaySceneMain(int arg, char** args) try {
     if (std::string_view(args[i]) == "--backyard-ball-probe" && i + 1 < arg) {
       BackyardScene::SetBallProbeFrames(std::stoi(args[++i]));
     }
+    if (std::string_view(args[i]) == "--backyard-restart-test" && i + 1 < arg) {
+      BackyardScene::SetRestartTestFrames(std::stoi(args[++i]));
+    }
     if (std::string_view(args[i]) == "--backyard-pick-test") {
       backyardPickTest = true;
       BackyardScene::SetPickTest(true);

@@ -53,11 +53,13 @@ CompleteFrame(Present or SubmitNoPresent)
 ```
 
 `BaseDriver::WaitForFrameSlot()` is empty by default and implemented by D3D12,
-Vulkan and Metal. The platform framework calls it once per frame before
-`ProcessInput()` (Win32Framework and LinuxFramework); `BeginFrame()` calls the
+Vulkan and Metal. The Win32Framework and LinuxFramework loops call it once per
+frame before `ProcessInput()` (Android Vulkan and WebGPU have no early call;
+Android waits in `BeginFrame()`); `BeginFrame()` calls the
 same function and the frame waits at most once. Its duration is telemetry scope
-`gpu.frame_slot_wait` (buffered and published at the next `BeginFrame`, because
-the early call runs outside the telemetry frame).
+`gpu.frame_slot_wait` (buffered and published at the next `BeginFrame` with an
+active telemetry frame, because the early call runs outside the telemetry
+frame; a sample with no active frame stays pending).
 
 On Vulkan the opt-in GPU timestamp profiler calls `EndFrame()` immediately before `vkEndCommandBuffer` inside `CompleteFrame`, in both the present and `SubmitNoPresent` branches and after the pre-present overlay callback. `ClearWithColor` must not end that frame.
 

@@ -663,6 +663,9 @@ bool VulkanDriver::ConsumeComputeReadback(int ticket, void* destination, size_t 
     if (!slotWaitedSince) return false;
     // A waited slot is accepted even while it is the current frame's slot: BeginFrame already
     // waited for this slot's previous submission before resetting its fence.
+    // VMA AUTO + HOST_ACCESS_RANDOM only requires HOST_VISIBLE (it prefers HOST_CACHED, which
+    // is not necessarily HOST_COHERENT); invalidate before reading the GPU-written lines.
+    vmaInvalidateAllocation(m_allocator, slot.allocation, 0, byteCount);
     std::memcpy(destination, slot.mapped, byteCount);
     slot.pending = false;
     return true;

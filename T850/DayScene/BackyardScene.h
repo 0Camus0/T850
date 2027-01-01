@@ -38,6 +38,10 @@ public:
   // The GUI can change the solver grid, which means new 3D textures. Virtual so a
   // subclass can run a different solver (see Backyard8Scene).
   virtual bool RebuildFluid();
+  // Queue a VOF solver rebuild for the start of the next OnUpdate. GUI/draw-phase callers
+  // must not rebuild in place: the current frame's command buffer may already reference the
+  // surface texture resources RebuildFluid destroys.
+  void RequestFluidRebuild();
   // False when the scene runs another solver; the VOF rebuild then does nothing.
   virtual bool UsesVofFluid() const { return true; }
   // False for starts that own the opening shot (the Backyard8 water/lake dam break), so the
@@ -84,6 +88,9 @@ public:
   // Test hook (--backyard-pad-test): drives the gamepad grab and the pad quick actions with a
   // synthetic InputManager, so the Deck path is covered without hardware.
   static void SetPadTest(bool enabled) { s_padTest = enabled; }
+  // Test hook (--backyard-restart-test N): request a restart from the GUI phase every N frames.
+  // Scene 8 alternates Restart still / falling ball; scene 7 rebuilds the VOF solver.
+  static void SetRestartTestFrames(int frames) { s_restartTestFrames = frames > 0 ? frames : 0; }
 #ifdef OS_ANDROID
   // Touch controls on a tablet: two sticks plus a jump button, fed straight from AInputEvent so
   // the layout zones consume their touches and the rest of the screen stays a look/pick surface.
@@ -344,6 +351,9 @@ protected:
   int m_appliedGridHeight = 0;
   int m_appliedGridDepth = 0;
   float m_appliedCellSize = 0.0f;
+  bool m_pendingRebuildFluid = false;
+  int m_restartTestFrame = 0;
+  int m_restartTestToggle = 0;
   // Cell size being dragged in the GUI; committed (and the grid rebuilt) on release.
   float m_gridEditCell = -1.0f;
   // Last wind heading the GUI showed, in degrees counter-clockwise from +X. Sticky so that
@@ -367,6 +377,7 @@ protected:
   static bool s_hudHidden;
   static uint32_t s_spawnSeed;
   static int s_massAuditFrames;
+  static int s_restartTestFrames;
   struct CameraOverride {
     float x = 0.0f, y = 0.0f, z = 0.0f, pitch = 0.0f, yaw = 0.0f;
   };

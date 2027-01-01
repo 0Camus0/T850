@@ -117,10 +117,13 @@ Scopes are engine-wide and must use identical names on all five backends.
 Anything not on this list needs justification before it is added.
 
 `gpu.frame_slot_wait` is the early `BaseDriver::WaitForFrameSlot()` wait that
-D3D12, Vulkan and Metal run before the framework reads input. It runs between
-telemetry frames, so the driver buffers its duration and publishes it into the
-next frame at `BeginFrame`; `gpu.gpu_wait` still wraps the wait inside
-`BeginFrame` and reads about zero when the early wait already served the frame.
+the Win32 and Linux frameworks call for D3D12, Vulkan and Metal before reading
+input (Android Vulkan waits in `BeginFrame()`; WebGPU has no early wait). It
+runs between telemetry frames, so the driver buffers its duration and publishes
+it into the next `BeginFrame` with an active telemetry frame, keeping it pending
+across non-detailed frames and the offscreen benchmark fast path; `gpu.gpu_wait`
+still wraps the wait inside `BeginFrame` and reads about zero when the early
+wait already served the frame.
 
 The unchanged-shadow cache publishes a counter, not a scope: `render.pass.shadow_kept`
 counts skipped shadow-depth passes per frame (1 for scene 8's static sun pass, 4 for

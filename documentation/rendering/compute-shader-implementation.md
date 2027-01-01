@@ -199,11 +199,13 @@ never recycled, because it must present.
 - **Per-stage storage binding counts are a capability.** `BaseDriver::SupportsComputeStorageBindings(readOnlyBuffers, readWriteBuffers, storageTextures)`
   reports whether one compute stage can bind that combination at once. D3D11/SM5 allows 128
   SRV slots and 8 UAV slots (read-write structured buffers and typed storage textures share the
-  UAV slots); D3D12 uses the same conservative SM5 floors; Metal uses the 31-buffer/31-texture
-  floor of its lowest target family; Vulkan queries the physical device's per-stage storage
-  buffer/image limits; GL uses `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS` and `GL_MAX_IMAGE_UNITS`;
-  WebGPU queries the device's `maxStorageBuffersPerShaderStage` and
-  `maxStorageTexturesPerShaderStage`. `SupportsComputeThreadGroup(x, y, z)` checks the
+  UAV slots); D3D12 uses the same conservative SM5 floors; Metal uses the 30-storage-buffer /
+  31-texture floor of its lowest target family (the constant buffer takes one of Metal's 31
+  buffer slots); Vulkan queries the physical device's per-stage storage buffer/image limits;
+  GL uses `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`
+  (`MaxComputeStorageBufferBindings()`, checked against the highest manifest SSBO binding
+  index) and `GL_MAX_IMAGE_UNITS`; WebGPU queries the device's
+  `maxStorageBuffersPerShaderStage` and `maxStorageTexturesPerShaderStage`. `SupportsComputeThreadGroup(x, y, z)` checks the
   per-group invocation and dimension limits (Vulkan `maxComputeWorkGroupInvocations`/`Size`,
   WebGPU `maxComputeInvocationsPerWorkgroup`/`maxComputeWorkgroupSize*`, GL
   `GL_MAX_COMPUTE_WORK_GROUP_*`, D3D11/D3D12 CS 5.0 and Metal's device minimum). The packed
@@ -282,10 +284,13 @@ never recycled, because it must present.
   `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
   patience (which also covers D3D12's 3 back-buffer slots when the queued frame
   count is 1) and log a visible warning when they switch to the blocking read.
-  D3D12, Vulkan and Metal call `BaseDriver::WaitForFrameSlot()` before the
-  framework reads input and `BeginFrame` uses the same wait, so the CPU wait for
-  the GPU is not added to input latency and a frame waits at most once; its own
-  telemetry scope is `gpu.frame_slot_wait` (see [Debug and diagnostics](../debug/diagnostics.md)).
+  On Win32 and Linux the framework calls `BaseDriver::WaitForFrameSlot()` for
+  D3D12, Vulkan and Metal before reading input (Android Vulkan waits in
+  `BeginFrame`, WebGPU uses the no-op default) and `BeginFrame` uses the same
+  wait, so the CPU wait for the GPU is not added to input latency and a frame
+  waits at most once; its own telemetry scope is `gpu.frame_slot_wait` (kept
+  pending until a telemetry-detailed frame is active; see
+  [Debug and diagnostics](../debug/diagnostics.md)).
 - **WebGPU readback has no frame slots.** Each request copies into its own
   `CopyDst | MapRead` staging buffer and starts `MapAsync`; `Consume` polls the future
   with a zero timeout and destroys the staging buffer once it has copied the data out.
@@ -722,8 +727,11 @@ dynamic read-only storage buffers (the sorted solve/velocity kernels still
 use five read-only buffers and are covered by the existing limit gate). They
 run on the sorted arrays only when the last substep finished on the sorted
 path (`PbfFluid::HasSortedPostState()`); after a grid-fallback substep,
-particle-buffer rebuild or shutdown the grid anisotropy/whitewater/diffuse
-path runs unchanged and rebuilds the grid.
+particle-buffer rebuild or shutdown, or a runtime rejection of a sorted post
+dispatch (logged once; the grid post kernels take over until pipelines are
+rebuilt), the grid anisotropy/whitewater/diffuse path runs unchanged and
+rebuilds the grid. A GL device with only 8 `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`
+points stays on the grid path too (sorted whitewater uses SSBO binding 8).
 The `SortBlocks` serial scan is
 intentional: it is the whole per-frame block-prefix pass (one short
 single-group dispatch over at most 2048 block sums), and a parallel rewrite
@@ -734,8 +742,9 @@ The sorted path is enabled (and is the default) in
 `PbfFluid::CreatePipelines` only when all fourteen pipelines exist and the
 driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
 `MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits,
-`SupportsComputeStorageBindings()` and the 64x1x1 / 256x1x1
-`SupportsComputeThreadGroup()` shapes cover every sorted kernel; the limits are
+`SupportsComputeStorageBindings()`, `MaxComputeStorageBufferBindings()` (the
+highest SSBO binding index must fit the binding-point count) and the 64x1x1 /
+256x1x1 `SupportsComputeThreadGroup()` shapes cover every sorted kernel; the limits are
 checked against the manifest bindings before any sorted pipeline is created, so
 a device with only 4 dynamic storage buffers (WebGPU's default) skips the sorted
 path without a failed pipeline layout. Each kernel chain (including the

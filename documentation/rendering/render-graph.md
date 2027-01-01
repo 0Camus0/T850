@@ -954,7 +954,7 @@ from this run are local ignored outputs under `bin/x64/Release` and
 - `clear_depth` exists in the descriptor but is not directly used by the current clear call.
 - State restoration is explicit. If a pass sets blend/depth/cull without `post_state`, later passes inherit that state.
 - `@environment_map` is documented in comments as a possible built-in source, but current execution uses `bind_environment_map`.
-- Pass skip logic for shadows/SSAO depends on specific pass names; the unchanged-shadow cache recognizes `shadow_depth` passes and legacy all-mesh `SHADOW_MAP_PASS` passes instead. Its key hashes texture pointer identity, not texture contents, and it only handles plain graphics mesh passes. It assumes shadow-target contents persist across frames while no pass writes them, including when no clear/push/pop is recorded.
+- Pass skip logic for shadows/SSAO depends on specific pass names; the unchanged-shadow cache recognizes `shadow_depth` passes and legacy all-mesh `SHADOW_MAP_PASS` passes instead. Its two-part key is an exact byte vector compared byte-for-byte (not a hash): it includes mesh texture pointers, the RT handle/format/size, and camera/light/mesh/material/bone inputs, but not texture contents; it only handles plain graphics mesh passes. It assumes shadow-target contents persist across frames while no pass writes them, including when no clear/push/pop is recorded.
 - `push=false`/`pop=false` continuation passes require careful ordering and can leave a target current longer than expected.
 - D3D11/GL mip generation on pop is implemented, but D3D12/Vulkan mip generation is not equivalent in this path.
 - `RenderGraph::Execute()` needs a contiguous `PrimitiveInst` array; editor code copies visible objects into one before executing.

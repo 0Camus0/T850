@@ -275,7 +275,7 @@ flowchart TD
   ImGuiSystem --> Loading["LoadingProgress renderer"]
 ```
 
-GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API. The opt-in `GpuTimestampProfiler` owns completion-qualified whole-frame and pass batches; on Vulkan it ends the frame in `CompleteFrame` immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback. Frame-bound compute readbacks retire only when their frame slot is waited for again (strict slot-waited rule on D3D12, Vulkan and Metal, never an earlier fence-status poll and never waiting in `Consume`); Vulkan and D3D12 release pending readback staging buffers in `DestroyDriver()` after the GPU is idle. `BaseDriver::FramesInFlight()` returns the configured queued-frame count (Vulkan/D3D12 `T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES` default 2 beside three swapchain images, Metal `T850_METAL_FRAMES`, WebGPU 3/6, immediate 1) and is the base for caller patience. `BaseDriver::WaitForFrameSlot()` is called once per frame before input and by `BeginFrame`; its early wait is telemetry scope `gpu.frame_slot_wait` (buffered and published at the next `BeginFrame`). On Vulkan the default `T850_VULKAN_FRAMES=2` puts scene 7's ball water level one frame earlier than `=3`/pre-change (like Metal; 6 % pixels, 0.09 % >8/255), so scene 7 Vulkan pictures compare byte-for-byte only with `T850_VULKAN_FRAMES=3`; scenes 0, 1, 2, 5, 6 are identical with 2 or 3 (all six with 3).
+GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API. The opt-in `GpuTimestampProfiler` owns completion-qualified whole-frame and pass batches; on Vulkan it ends the frame in `CompleteFrame` immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback. Frame-bound compute readbacks retire only when their frame slot is waited for again (strict slot-waited rule on D3D12, Vulkan and Metal, never an earlier fence-status poll and never waiting in `Consume`); Vulkan and D3D12 release pending readback staging buffers in `DestroyDriver()` after the GPU is idle. `BaseDriver::FramesInFlight()` returns the configured queued-frame count (Vulkan/D3D12 `T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES` default 2 beside three swapchain images, Metal `T850_METAL_FRAMES`, WebGPU 3/6, immediate 1) and is the base for caller patience. `BaseDriver::WaitForFrameSlot()` is called before input by the Win32/Linux loops for D3D12/Vulkan/Metal and by `BeginFrame` (Android Vulkan waits in `BeginFrame`; WebGPU uses the no-op default); its early wait is telemetry scope `gpu.frame_slot_wait` (buffered and published at the next `BeginFrame` with an active telemetry frame, kept pending otherwise). On Vulkan the default `T850_VULKAN_FRAMES=2` puts scene 7's ball water level one frame earlier than `=3`/pre-change (like Metal; 6 % pixels, 0.09 % >8/255), so scene 7 Vulkan pictures compare byte-for-byte only with `T850_VULKAN_FRAMES=3`; scenes 0, 1, 2, 5, 6 are identical with 2 or 3 (all six with 3).
 
 Key documents:
 
@@ -369,7 +369,7 @@ Key documents:
 flowchart LR
   PbfFluid["PbfFluid::Step / StepSorted / ComputeAnisotropy / ComputeWhitewater"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (29 PBF kernels)"]
   Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl (solver, anisotropy/whitewater/diffuse, post-cull sync) + CS_PbfUnsort.*"]
-  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout / SupportsComputeStorageBindings / SupportsComputeThreadGroup"]
+  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout / MaxComputeStorageBufferBindings / SupportsComputeStorageBindings / SupportsComputeThreadGroup"]
   Limits --> Gate{"All 14 kernels fit limits before creation + pipelines exist + 64/256 threadgroups?"}
   Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity) + post-cull Sync + sorted Anisotropy/Whitewater/Diffuse on the same sorted arrays (no grid clear/build)"]
   Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity) + grid Anisotropy/Whitewater/Diffuse"]
@@ -390,13 +390,19 @@ and final `Velocities` by original id, bind no `GridBuffer`, and run only
 while `HasSortedPostState()` holds (the last substep finished sorted and the
 sorted capacity still matches the particle count); `CS_PbfSortedSync` refreshes
 `SortedPositions` from the culled `Positions` after `CS_PbfCull`, and a
-grid-fallback substep or particle-buffer rebuild sends the next
-anisotropy/whitewater call back to the grid path. Widest sorted bindings are
+grid-fallback substep, particle-buffer rebuild or runtime rejection of a sorted
+post dispatch (logged once, sticky until `CreatePipelines` runs again) sends the
+anisotropy/whitewater calls back to the grid path. Widest sorted bindings are
 sorted whitewater (4 UAVs + 4 read-only buffers = 8 storage buffers, 4 dynamic
 read-only) and sorted solve/velocity (5 read-only buffers); changing a driver
 limit (`MaxComputeUAVs`, `MaxComputeStorageBuffersPerStage`, WebGPU's
-dynamic-storage-buffer override, `SupportsComputeStorageBindings`,
-`SupportsComputeThreadGroup`) touches the sorted enablement gate. WebGPU
+dynamic-storage-buffer override, `MaxComputeStorageBufferBindings` (GL
+`GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`, checked against the highest SSBO
+binding index), `SupportsComputeStorageBindings`, `SupportsComputeThreadGroup`)
+touches the sorted enablement gate. Scene 8 GUI/quick-action restarts store a
+pending request and re-seed at the start of the next `OnUpdate` after
+`FlushGPUResources()` (scene 7 defers GUI VOF rebuilds the same way), so no
+recorded frame command buffer references a destroyed surface RT. WebGPU
 compute pipeline creation uses a validation error scope
 (`WebGPUContext::Push/PopValidationErrorScope`) so a failed pipeline returns
 null without poisoning `WebGPUContext::Health`, and the grid fallback still

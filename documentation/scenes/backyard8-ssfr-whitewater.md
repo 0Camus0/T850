@@ -117,7 +117,10 @@ so `ComputeAnisotropy` and `ComputeWhitewater` skip the grid clear/build; `CS_Pb
 refreshes `SortedPositions` from the culled `Positions` after `CS_PbfCull` so retired
 particles carry `w = 0` for that frame's post passes. The grid kernels (`CS_PbfAnisotropy`,
 `CS_PbfWhitewater`, `CS_PbfDiffuse`) remain unchanged and run when the sorted path is
-unavailable or the last substep fell back to the grid. Sorted whitewater/diffuse bind four
+unavailable, the last substep fell back to the grid, or a sorted post dispatch is
+rejected at runtime (logged once; the grid post kernels take over, and a
+GL device whose `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS` is 8 disables the sorted
+path at the capability gate because sorted whitewater binds SSBO index 8). Sorted whitewater/diffuse bind four
 read-only buffers (the same limit as WebGPU's default four dynamic storage buffers), and
 sorted whitewater binds four read-write buffers (8 storage buffers total, D3D11's 8 UAV /
 8 storage floor). See [compute shader implementation](../rendering/compute-shader-implementation.md#sorted-pbf-neighbour-path-scene-8).
@@ -276,7 +279,7 @@ and the checkers and the full gate again after `3399fc6`; the table shows that f
 |---|---|
 | Linux build (`cmake --build build/linux --target DayScene`) | **pass** (exit 0; binary `T850/bin/SteamDeck/Release/DayScene`) |
 | `DayScene --unattended --game-selftest` | **pass**: 78 PASS, 0 FAIL, exit 0 |
-| `scripts/validation/check_fluid_constants.py` | **pass** (exit 0): 15 cbuffer names, 46 kernels, 51 `constant_count`s, 3 struct/kernel cross-checks; independent mutations (manifest count, swapped C++ members, HLSL packing) all fail it with exit 1 |
+| `scripts/validation/check_fluid_constants.py` | **pass** (exit 0): 15 cbuffer names, 63 kernels, 68 `constant_count`s, 4 struct/kernel cross-checks; independent mutations (manifest count, swapped C++ members, HLSL packing) all fail it with exit 1 |
 | `scripts/validation/check_gl_twins.py` | **pass** (exit 0): every twin matches its HLSL and the registered bindings |
 | GL twin reproducibility | **pass**: regenerating the twins with the pinned SPIRV-Cross reproduces them byte-for-byte (`git diff` empty) |
 | GL twins at runtime | **not run**: the native Linux build is Vulkan-only, so the twins are validated statically only (§5.3) |

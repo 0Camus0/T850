@@ -157,6 +157,7 @@ namespace {
     uint32_t dynamicStorageBuffers = 0;
     uint32_t readOnlyBuffers = 0;
     uint32_t storageTextures = 0;
+    uint32_t maxStorageBindingIndex = 0;   // highest SSBO binding point used
   };
 
   KernelBindingCounts CountKernelBindings(const ComputeKernelDefinition& kernel) {
@@ -165,10 +166,12 @@ namespace {
       if (binding.type == ComputeBindingType::ReadWriteBuffer) {
         ++counts.uavs;
         ++counts.storageBuffers;
+        counts.maxStorageBindingIndex = (std::max)(counts.maxStorageBindingIndex, binding.bindingIndex);
       } else if (binding.type == ComputeBindingType::ReadOnlyBuffer) {
         ++counts.readOnlyBuffers;
         ++counts.storageBuffers;
         ++counts.dynamicStorageBuffers;
+        counts.maxStorageBindingIndex = (std::max)(counts.maxStorageBindingIndex, binding.bindingIndex);
       } else if (binding.type == ComputeBindingType::ReadWriteTexture) {
         ++counts.storageTextures;
       }
@@ -181,14 +184,20 @@ namespace {
                         uint32_t maxDynamicStorage) {
     const bool storageBindingsFit = driver->SupportsComputeStorageBindings(
       counts.readOnlyBuffers, counts.uavs, counts.storageTextures);
+    const uint32_t maxStorageBindingPoints = driver->MaxComputeStorageBufferBindings();
+    const bool bindingIndexFits = counts.storageBuffers == 0 ||
+      counts.maxStorageBindingIndex < maxStorageBindingPoints;
     if (counts.uavs <= maxUAVs && counts.storageBuffers <= maxStorage &&
-        counts.dynamicStorageBuffers <= maxDynamicStorage && storageBindingsFit)
+        counts.dynamicStorageBuffers <= maxDynamicStorage && storageBindingsFit &&
+        bindingIndexFits)
       return true;
     T8_LOG_INFO("[PBF] Kernel '%s' exceeds driver compute limits: needs %u UAVs / "
-                "%u storage buffers / %u dynamic storage buffers / %u storage textures "
-                "(driver: %u / %u / %u, storage bindings %s)",
+                "%u storage buffers / %u dynamic storage buffers / %u storage textures / "
+                "max SSBO binding %u "
+                "(driver: %u / %u / %u / %u binding points, storage bindings %s)",
                 source, counts.uavs, counts.storageBuffers, counts.dynamicStorageBuffers,
-                counts.storageTextures, maxUAVs, maxStorage, maxDynamicStorage,
+                counts.storageTextures, counts.maxStorageBindingIndex, maxUAVs, maxStorage,
+                maxDynamicStorage, maxStorageBindingPoints,
                 storageBindingsFit ? "supported" : "unsupported");
     return false;
   }
@@ -339,6 +348,8 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
     const uint32_t maxUAVs = driver->MaxComputeUAVs();
     const uint32_t maxStorage = driver->MaxComputeStorageBuffersPerStage();
     const uint32_t maxDynamicStorage = driver->MaxComputeDynamicStorageBuffersPerPipelineLayout();
+    const uint32_t maxStorageBindings = driver->MaxComputeStorageBufferBindings();
+    m_sortedPostFallback = false;
     bool limitsCover = true;
     if (!driver->SupportsComputeThreadGroup(64, 1, 1) ||
         !driver->SupportsComputeThreadGroup(256, 1, 1)) {
@@ -356,14 +367,18 @@ bool PbfFluid::CreatePipelines(BaseDriver* driver) {
       const KernelBindingCounts counts = CountKernelBindings(*kernel);
       const bool storageBindingsFit = driver->SupportsComputeStorageBindings(
         counts.readOnlyBuffers, counts.uavs, counts.storageTextures);
+      const bool bindingIndexFits = counts.storageBuffers == 0 ||
+        counts.maxStorageBindingIndex < maxStorageBindings;
       if (counts.uavs > maxUAVs || counts.storageBuffers > maxStorage ||
-          counts.dynamicStorageBuffers > maxDynamicStorage || !storageBindingsFit) {
+          counts.dynamicStorageBuffers > maxDynamicStorage || !storageBindingsFit ||
+          !bindingIndexFits) {
         T8_LOG_INFO("[PBF] Sorted path disabled: %s needs %u UAVs / %u storage buffers / "
-                    "%u dynamic storage buffers / %u storage textures (driver: %u / %u / %u, "
-                    "storage bindings %s)",
+                    "%u dynamic storage buffers / %u storage textures / max SSBO binding %u "
+                    "(driver: %u / %u / %u / %u binding points, storage bindings %s)",
                     kSortedSources[i], counts.uavs, counts.storageBuffers,
-                    counts.dynamicStorageBuffers, counts.storageTextures, maxUAVs, maxStorage,
-                    maxDynamicStorage, storageBindingsFit ? "supported" : "unsupported");
+                    counts.dynamicStorageBuffers, counts.storageTextures,
+                    counts.maxStorageBindingIndex, maxUAVs, maxStorage, maxDynamicStorage,
+                    maxStorageBindings, storageBindingsFit ? "supported" : "unsupported");
         limitsCover = false;
       }
     }
@@ -1075,7 +1090,7 @@ PbfWhitewaterLayout PbfFluid::WhitewaterLayout() const {
 
 bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
   if (!m_ready || !driver || m_particleCount == 0 || !m_whitewaterSettings.enabled) return false;
-  const bool useSorted = HasSortedPostState() &&
+  bool useSorted = !m_sortedPostFallback && HasSortedPostState() &&
       m_sortedPipelines[kSortedSortedWhitewater] && m_sortedPipelines[kSortedSortedDiffuse];
   if (!m_fieldsPipeline || !m_whitewater || !m_diffuse || !m_diffuseCounter ||
       !m_causticField || !m_wetness)
@@ -1157,6 +1172,8 @@ bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
                   DivUp(m_wetWidth * m_wetHeight, kThreads), 1, 1)) return false;
   }
   // 2. Potentials, carried foam/air, emission, deck wetting.
+  bool whitewaterStepDone = false;
+  bool diffuseStepDone = false;
   if (useSorted) {
     const std::vector<ComputeBindingDesc> bindings = {
       {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
@@ -1169,24 +1186,11 @@ bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
       {ComputeBindingType::ReadWriteBuffer, 2, m_diffuseCounter.get()},
       {ComputeBindingType::ReadWriteBuffer, 3, m_wetness.get()},
     };
-    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedWhitewater], "sorted-whitewater",
-                  bindings, DivUp(m_particleCount, kThreads), 1, 1)) return false;
-  } else {
-    const std::vector<ComputeBindingDesc> bindings = {
-      {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
-      {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
-      {ComputeBindingType::ReadOnlyBuffer, 1, m_velocities.get()},
-      {ComputeBindingType::ReadOnlyBuffer, 2, m_grid.get()},
-      {ComputeBindingType::ReadWriteBuffer, 0, m_whitewater.get()},
-      {ComputeBindingType::ReadWriteBuffer, 1, m_diffuse.get()},
-      {ComputeBindingType::ReadWriteBuffer, 2, m_diffuseCounter.get()},
-      {ComputeBindingType::ReadWriteBuffer, 3, m_wetness.get()},
-    };
-    if (!Dispatch(driver, *m_whitewaterPipeline, "whitewater", bindings,
-                  DivUp(m_particleCount, kThreads), 1, 1)) return false;
+    whitewaterStepDone = Dispatch(driver, *m_sortedPipelines[kSortedSortedWhitewater],
+                                  "sorted-whitewater", bindings,
+                                  DivUp(m_particleCount, kThreads), 1, 1);
   }
-  // 3. Secondary particles: classify, move, land.
-  if (useSorted) {
+  if (useSorted && whitewaterStepDone) {
     const std::vector<ComputeBindingDesc> bindings = {
       {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
       {ComputeBindingType::ReadOnlyBuffer, 0, m_sortStart.get()},
@@ -1196,19 +1200,50 @@ bool PbfFluid::ComputeWhitewater(BaseDriver* driver, float frameSeconds) {
       {ComputeBindingType::ReadWriteBuffer, 0, m_diffuse.get()},
       {ComputeBindingType::ReadWriteBuffer, 1, m_wetness.get()},
     };
-    if (!Dispatch(driver, *m_sortedPipelines[kSortedSortedDiffuse], "sorted-whitewater-diffuse",
-                  bindings, DivUp(m_diffuseCapacity, kThreads), 1, 1)) return false;
-  } else {
-    const std::vector<ComputeBindingDesc> bindings = {
-      {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
-      {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
-      {ComputeBindingType::ReadOnlyBuffer, 1, m_velocities.get()},
-      {ComputeBindingType::ReadOnlyBuffer, 2, m_grid.get()},
-      {ComputeBindingType::ReadWriteBuffer, 0, m_diffuse.get()},
-      {ComputeBindingType::ReadWriteBuffer, 1, m_wetness.get()},
-    };
-    if (!Dispatch(driver, *m_diffusePipeline, "whitewater-diffuse", bindings,
-                  DivUp(m_diffuseCapacity, kThreads), 1, 1)) return false;
+    diffuseStepDone = Dispatch(driver, *m_sortedPipelines[kSortedSortedDiffuse],
+                               "sorted-whitewater-diffuse", bindings,
+                               DivUp(m_diffuseCapacity, kThreads), 1, 1);
+  }
+  if (useSorted && (!whitewaterStepDone || !diffuseStepDone)) {
+    // Runtime rejection of a sorted post kernel (backend limits, GL binding point, ...):
+    // keep the foam/wetness/caustic updates alive with the grid post kernels and stop
+    // retrying the failing sorted path until the pipelines are rebuilt.
+    m_sortedPostFallback = true;
+    useSorted = false;
+    T8_LOG_ERROR("[PBF] Sorted whitewater dispatch failed on %s; falling back to the grid "
+                 "post kernels", driver->ApiTag());
+    if (!m_whitewaterPipeline || !m_diffusePipeline) return false;
+  }
+  if (!useSorted) {
+    if (!m_gridFromPositions && !RebuildGridFromPositions(driver)) return false;
+    if (!whitewaterStepDone) {
+      // 2. Potentials, carried foam/air, emission, deck wetting (grid path).
+      const std::vector<ComputeBindingDesc> bindings = {
+        {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
+        {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 1, m_velocities.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 2, m_grid.get()},
+        {ComputeBindingType::ReadWriteBuffer, 0, m_whitewater.get()},
+        {ComputeBindingType::ReadWriteBuffer, 1, m_diffuse.get()},
+        {ComputeBindingType::ReadWriteBuffer, 2, m_diffuseCounter.get()},
+        {ComputeBindingType::ReadWriteBuffer, 3, m_wetness.get()},
+      };
+      if (!Dispatch(driver, *m_whitewaterPipeline, "whitewater", bindings,
+                    DivUp(m_particleCount, kThreads), 1, 1)) return false;
+    }
+    if (!diffuseStepDone) {
+      // 3. Secondary particles: classify, move, land (grid path).
+      const std::vector<ComputeBindingDesc> bindings = {
+        {ComputeBindingType::Constants32, 0, nullptr, words.data(), wordCount},
+        {ComputeBindingType::ReadOnlyBuffer, 0, m_positions.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 1, m_velocities.get()},
+        {ComputeBindingType::ReadOnlyBuffer, 2, m_grid.get()},
+        {ComputeBindingType::ReadWriteBuffer, 0, m_diffuse.get()},
+        {ComputeBindingType::ReadWriteBuffer, 1, m_wetness.get()},
+      };
+      if (!Dispatch(driver, *m_diffusePipeline, "whitewater-diffuse", bindings,
+                    DivUp(m_diffuseCapacity, kThreads), 1, 1)) return false;
+    }
   }
   // 4. Caustic focus field of the simulated surface (column heights from the last Step).
   upload(1);
@@ -1257,7 +1292,8 @@ bool PbfFluid::RebuildGridFromPositions(BaseDriver* driver) {
 bool PbfFluid::ComputeAnisotropy(BaseDriver* driver) {
   if (!m_ready || !driver || m_particleCount == 0 || !m_anisotropy)
     return false;
-  const bool useSorted = HasSortedPostState() && m_sortedPipelines[kSortedSortedAnisotropy];
+  bool useSorted = !m_sortedPostFallback && HasSortedPostState() &&
+      m_sortedPipelines[kSortedSortedAnisotropy];
   if (!useSorted && !m_anisotropyPipeline) return false;
   const uint32_t particleGroups = DivUp(m_particleCount, kThreads);
   if (!useSorted && !RebuildGridFromPositions(driver)) return false;
@@ -1290,8 +1326,13 @@ bool PbfFluid::ComputeAnisotropy(BaseDriver* driver) {
       {ComputeBindingType::ReadOnlyBuffer, 3, m_velocities.get()},
       {ComputeBindingType::ReadWriteBuffer, 0, m_anisotropy.get()},
     };
-    return Dispatch(driver, *m_sortedPipelines[kSortedSortedAnisotropy], "sorted-anisotropy",
-                    bindings, particleGroups, 1, 1);
+    if (Dispatch(driver, *m_sortedPipelines[kSortedSortedAnisotropy], "sorted-anisotropy",
+                 bindings, particleGroups, 1, 1))
+      return true;
+    m_sortedPostFallback = true;
+    T8_LOG_ERROR("[PBF] Sorted anisotropy dispatch failed on %s; falling back to the grid "
+                 "post kernel", driver->ApiTag());
+    if (!m_anisotropyPipeline || !RebuildGridFromPositions(driver)) return false;
   }
   const std::vector<ComputeBindingDesc> bindings = {
     {ComputeBindingType::Constants32, 0, nullptr, words.data(), static_cast<uint32_t>(words.size())},
@@ -1733,6 +1774,7 @@ void PbfFluid::Shutdown(BaseDriver* driver) {
   for (auto& pipeline : m_sortedPipelines) pipeline.reset();
   m_useSortedPipelines = false;
   m_sortedArraysValid = false;
+  m_sortedPostFallback = false;
   m_sortedFinalIndex = 0;
   m_sortCounts.reset();
   m_sortStart.reset();

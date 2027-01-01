@@ -441,6 +441,11 @@ namespace t850 {
     // WebGPU overrides this from the device. Other backends have no separate limit, so
     // their per-stage storage-buffer limit above is the only restriction.
     virtual uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const { return 0xFFFFFFFFu; }
+    // Number of SSBO binding points (valid binding indices are 0 .. count-1). Backends
+    // whose compute bindings use the shader's binding point directly (OpenGL:
+    // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) override this from the device; the default
+    // leaves callers on the existing count-based checks for APIs without a binding-point cap.
+    virtual uint32_t MaxComputeStorageBufferBindings() const { return 0xFFFFFFFFu; }
     // Whether one compute stage can bind this many storage resources at once: read-only
     // structured buffers, read-write structured buffers and read-write storage textures.
     // Backends with small per-stage limits (WebGPU defaults: 8 storage buffers, 4 storage

@@ -258,7 +258,9 @@ outputs (`Anisotropy`, `Whitewater`, whitewater's secondary ring and wetness).
 `ComputeAnisotropy`/`ComputeWhitewater` therefore skip the fixed-capacity grid
 clear/build while `HasSortedPostState()` holds (last substep sorted and sorted
 capacity still matches the particle count); after a grid-fallback substep,
-particle-buffer rebuild or shutdown they use the unchanged grid kernels and
+particle-buffer rebuild, shutdown, or a runtime rejection of a sorted post
+dispatch (logged once; `m_sortedPostFallback` sends later frames to the grid
+until `CreatePipelines` runs again) they use the unchanged grid kernels and
 rebuild the grid. The old grid `CS_PbfAnisotropy`/`CS_PbfWhitewater`/
 `CS_PbfDiffuse` kernels stay in the manifest and are created alongside the
 sorted set.
@@ -275,10 +277,14 @@ creating any sorted pipeline, and enables the sorted path only when
 sorted whitewater kernel's 4 UAVs fit), `MaxComputeStorageBuffersPerStage()`
 (8 floor; sorted whitewater's 8 storage buffers fit D3D11/D3D12 and the
 BaseDriver/Metal floor exactly), `MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
-`SupportsComputeStorageBindings()` and `SupportsComputeThreadGroup(64,1,1)`
-/ `SupportsComputeThreadGroup(256,1,1)` cover every sorted kernel, and the
+`SupportsComputeStorageBindings()`, `MaxComputeStorageBufferBindings()`
+(the highest SSBO binding index must be below the binding-point count) and
+`SupportsComputeThreadGroup(64,1,1)` / `SupportsComputeThreadGroup(256,1,1)`
+cover every sorted kernel, and the
 reflected binding layout and threadgroup sizes match. Overrides: GL reports
-`GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`,
+`GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS` and `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`
+(sorted whitewater binds SSBO index 8, so a device with only 8 binding points
+stays on the grid kernels),
 Vulkan reports the physical device's
 `maxPerStageDescriptorStorageBuffers`, WebGPU reports the device's
 `maxStorageBuffersPerShaderStage` and

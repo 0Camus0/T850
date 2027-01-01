@@ -84,11 +84,14 @@ flowchart TD
 ```
 
 `LinuxFramework::UpdateApplication()` uses the same order: `WaitForFrameSlot()`
-before `ProcessInput()`. The early wait (D3D12, Vulkan, Metal; empty default on
-other backends) keeps the CPU wait for the GPU out of input latency;
+before `ProcessInput()` (the Win32 and Linux loops are the only early callers;
+`AndroidFramework` and `WebFramework` have none, so Android Vulkan waits in
+`BeginFrame()` after input and WebGPU uses the no-op default). The early wait
+(D3D12, Vulkan, Metal) keeps the CPU wait for the GPU out of input latency;
 `BaseDriver::BeginFrame()` calls the same function when the platform did not, so
 a frame waits at most once. Its telemetry is `gpu.frame_slot_wait` (buffered by
-the driver and published into the next frame at `BeginFrame`).
+the driver and published at the next `BeginFrame` with an active telemetry
+frame; a sample with no active frame stays pending).
 
 The app itself usually calls draw from inside `OnUpdate()`. Runtime `App::OnUpdate()` calls `OnDraw()` after update/input. Editor `EditorApp::OnUpdate()` also calls `OnDraw()` at the end.
 

@@ -1378,6 +1378,20 @@ namespace t850 {
         }
       }
     }
+    // An active (unended) resource upload batch: the GPU is idle after FlushGPUResources, so
+    // release its command buffer and staging allocations too (EndResourceUploadBatch never ran).
+    if (m_uploadBatchCmd || !m_uploadBatchBuffers.empty() || m_uploadBatchDepth > 0) {
+      T8_LOG_ERROR("[Vulkan] DestroyDriver: releasing an active upload batch (depth=%d, staging=%zu)",
+                   m_uploadBatchDepth, m_uploadBatchBuffers.size());
+      if (m_uploadBatchCmd)
+        vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &m_uploadBatchCmd);
+      m_uploadBatchCmd = VK_NULL_HANDLE;
+      for (const DeferredBuffer& buffer : m_uploadBatchBuffers)
+        vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
+      m_uploadBatchBuffers.clear();
+      m_uploadBatchDepth = 0;
+      m_uploadBatchCommandCount = 0;
+    }
     for (PendingUploadBatch& batch : m_pendingUploadBatches) {
       if (batch.commandBuffer)
         vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &batch.commandBuffer);
@@ -1675,12 +1689,12 @@ namespace t850 {
 
     for (auto iterator = m_pendingUploadBatches.begin();
          iterator != m_pendingUploadBatches.end();) {
-      if (vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
+      if (iterator->fence && vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
         ++iterator;
         continue;
       }
       vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &iterator->commandBuffer);
-      vkDestroyFence(m_device, iterator->fence, nullptr);
+      if (iterator->fence) vkDestroyFence(m_device, iterator->fence, nullptr);
       for (const DeferredBuffer& buffer : iterator->buffers)
         vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
       iterator = m_pendingUploadBatches.erase(iterator);
@@ -1813,12 +1827,12 @@ namespace t850 {
 
     for (auto iterator = m_pendingUploadBatches.begin();
          iterator != m_pendingUploadBatches.end();) {
-      if (vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
+      if (iterator->fence && vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
         ++iterator;
         continue;
       }
       vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &iterator->commandBuffer);
-      vkDestroyFence(m_device, iterator->fence, nullptr);
+      if (iterator->fence) vkDestroyFence(m_device, iterator->fence, nullptr);
       for (const DeferredBuffer& buffer : iterator->buffers)
         vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
       iterator = m_pendingUploadBatches.erase(iterator);
@@ -1829,18 +1843,30 @@ namespace t850 {
 
       VkFence fence = VK_NULL_HANDLE;
       VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-      vkCreateFence(m_device, &fenceInfo, nullptr, &fence);
+      if (vkCreateFence(m_device, &fenceInfo, nullptr, &fence) != VK_SUCCESS)
+        fence = VK_NULL_HANDLE;
 
       VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
       submitInfo.commandBufferCount = 1;
       submitInfo.pCommandBuffers = &m_uploadBatchCmd;
-      vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
-      PendingUploadBatch pending;
-      pending.commandBuffer = m_uploadBatchCmd;
-      pending.fence = fence;
-      pending.buffers = std::move(m_uploadBatchBuffers);
-      m_pendingUploadBatches.push_back(std::move(pending));
-      T8_LOG_INFO("[Vulkan] Resource upload batch submitted: %u copy operation(s)", m_uploadBatchCommandCount);
+      if (fence) {
+        vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
+        PendingUploadBatch pending;
+        pending.commandBuffer = m_uploadBatchCmd;
+        pending.fence = fence;
+        pending.buffers = std::move(m_uploadBatchBuffers);
+        m_pendingUploadBatches.push_back(std::move(pending));
+        T8_LOG_INFO("[Vulkan] Resource upload batch submitted: %u copy operation(s)", m_uploadBatchCommandCount);
+      } else {
+        // No fence to wait on: submit, wait idle and release the batch now instead of
+        // queueing a pending entry with an invalid null fence.
+        T8_LOG_ERROR("[Vulkan] Upload batch fence creation failed; submitting and waiting idle");
+        vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+        vkQueueWaitIdle(m_graphicsQueue);
+        vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &m_uploadBatchCmd);
+        for (const DeferredBuffer& buffer : m_uploadBatchBuffers)
+          vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
+      }
       m_uploadBatchCmd = VK_NULL_HANDLE;
     }
     m_uploadBatchBuffers.clear();
@@ -2531,73 +2557,89 @@ namespace t850 {
     VmaAllocationCreateInfo allocCI = {};
     allocCI.usage = VMA_MEMORY_USAGE_AUTO;
     allocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer stagingBuf;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &bufInfo, &allocCI, &stagingBuf, &stagingAlloc, &stagingAllocInfo);
-    vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTColorFloat staging");
+    {
+      VkBuffer stagingBuf = VK_NULL_HANDLE;
+      VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+      VmaAllocationInfo stagingAllocInfo = {};
+      if (vmaCreateBuffer(m_allocator, &bufInfo, &allocCI, &stagingBuf, &stagingAlloc,
+                          &stagingAllocInfo) != VK_SUCCESS || !stagingAllocInfo.pMappedData) {
+        T8_LOG_ERROR("[Vulkan] SaveScreenshot staging allocation failed (%llu bytes)",
+                     static_cast<unsigned long long>(bufSize));
+        if (stagingBuf) vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTColorFloat staging");
 
-    // Record copy command
-    VkCommandBuffer copyCmd;
-    VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    cmdAlloc.commandPool = m_transientCommandPool;
-    cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cmdAlloc.commandBufferCount = 1;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
+      // Record copy command
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
+      VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+      cmdAlloc.commandPool = m_transientCommandPool;
+      cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+      cmdAlloc.commandBufferCount = 1;
+      VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginInfo) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] SaveScreenshot copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
 
+      // Transition swapchain image to TRANSFER_SRC (image is in COLOR_ATTACHMENT after render pass)
+      TransitionImageLayout(copyCmd, srcImage,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+      VkBufferImageCopy region = {};
+      region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      region.imageSubresource.layerCount = 1;
+      region.imageExtent = { w, h, 1 };
+      vkCmdCopyImageToBuffer(copyCmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             stagingBuf, 1, &region);
+
+      // Transition back to COLOR_ATTACHMENT (we restart the render pass next)
+      TransitionImageLayout(copyCmd, srcImage,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+      vkEndCommandBuffer(copyCmd);
+      VkSubmitInfo copySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+      copySubmit.commandBufferCount = 1;
+      copySubmit.pCommandBuffers = &copyCmd;
+      vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
+      vkQueueWaitIdle(m_graphicsQueue);
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bufSize);
+
+      // Read pixels and write PPM
+      const uint8_t* pixels = (const uint8_t*)stagingAllocInfo.pMappedData;
+      std::vector<uint8_t> rgb(w * h * 3);
+      for (uint32_t i = 0; i < w * h; i++) {
+        rgb[i * 3 + 0] = pixels[i * 4 + 0]; // R (or B if BGRA)
+        rgb[i * 3 + 1] = pixels[i * 4 + 1]; // G
+        rgb[i * 3 + 2] = pixels[i * 4 + 2]; // B (or R if BGRA)
+      }
+
+      // Check if format is BGRA and swap
+      if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapChainFormat == VK_FORMAT_B8G8R8A8_SRGB) {
+        for (uint32_t i = 0; i < w * h; i++) {
+          std::swap(rgb[i * 3 + 0], rgb[i * 3 + 2]);
+        }
+      }
+
+      std::ofstream out(path + ".ppm", std::ios::binary);
+      out << "P6\n" << w << " " << h << "\n255\n";
+      out.write((const char*)rgb.data(), rgb.size());
+      T8_LOG_INFO("[Vulkan] Saved %s.ppm (%ux%u)", path.c_str(), w, h);
+
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+      vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+    }
+
+reopen:
+    // Reopen command buffer for continued rendering
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(copyCmd, &beginInfo);
-
-    // Transition swapchain image to TRANSFER_SRC (image is in COLOR_ATTACHMENT after render pass)
-    TransitionImageLayout(copyCmd, srcImage,
-      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      VK_IMAGE_ASPECT_COLOR_BIT);
-
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { w, h, 1 };
-    vkCmdCopyImageToBuffer(copyCmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           stagingBuf, 1, &region);
-
-    // Transition back to COLOR_ATTACHMENT (we restart the render pass next)
-    TransitionImageLayout(copyCmd, srcImage,
-      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-      VK_IMAGE_ASPECT_COLOR_BIT);
-
-    vkEndCommandBuffer(copyCmd);
-    VkSubmitInfo copySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    copySubmit.commandBufferCount = 1;
-    copySubmit.pCommandBuffers = &copyCmd;
-    vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
-    vkQueueWaitIdle(m_graphicsQueue);
-
-    // Read pixels and write PPM
-    const uint8_t* pixels = (const uint8_t*)stagingAllocInfo.pMappedData;
-    std::vector<uint8_t> rgb(w * h * 3);
-    for (uint32_t i = 0; i < w * h; i++) {
-      rgb[i * 3 + 0] = pixels[i * 4 + 0]; // R (or B if BGRA)
-      rgb[i * 3 + 1] = pixels[i * 4 + 1]; // G
-      rgb[i * 3 + 2] = pixels[i * 4 + 2]; // B (or R if BGRA)
-    }
-
-    // Check if format is BGRA and swap
-    if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapChainFormat == VK_FORMAT_B8G8R8A8_SRGB) {
-      for (uint32_t i = 0; i < w * h; i++) {
-        std::swap(rgb[i * 3 + 0], rgb[i * 3 + 2]);
-      }
-    }
-
-    std::ofstream out(path + ".ppm", std::ios::binary);
-    out << "P6\n" << w << " " << h << "\n255\n";
-    out.write((const char*)rgb.data(), rgb.size());
-    T8_LOG_INFO("[Vulkan] Saved %s.ppm (%ux%u)", path.c_str(), w, h);
-
-    vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
-    vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
-
-    // Reopen command buffer for continued rendering
     vkResetCommandBuffer(m_commandBuffers[m_currentFrame], 0);
     vkBeginCommandBuffer(m_commandBuffers[m_currentFrame], &beginInfo);
 
@@ -2675,22 +2717,33 @@ namespace t850 {
       VmaAllocationCreateInfo allocCI = {};
       allocCI.usage = VMA_MEMORY_USAGE_AUTO;
       allocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-      VkBuffer stagingBuf;
-      VmaAllocation stagingAlloc;
-      VmaAllocationInfo stagingInfo;
-      vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc, &stagingInfo);
+      VkBuffer stagingBuf = VK_NULL_HANDLE;
+      VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+      VmaAllocationInfo stagingInfo = {};
+      if (vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc,
+                          &stagingInfo) != VK_SUCCESS || !stagingInfo.pMappedData) {
+        T8_LOG_ERROR("[Vulkan] SaveRTToFile staging allocation failed (%llu bytes)",
+                     static_cast<unsigned long long>(bufSize));
+        if (stagingBuf) vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
       vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTToFile staging");
 
       // Record copy
-      VkCommandBuffer copyCmd;
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
       VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
       cmdAlloc.commandPool = m_transientCommandPool;
       cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
       cmdAlloc.commandBufferCount = 1;
-      vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
       VkCommandBufferBeginInfo beginCI = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
       beginCI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-      vkBeginCommandBuffer(copyCmd, &beginCI);
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginCI) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] SaveRTToFile copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
 
       TransitionImageLayout(copyCmd, srcImage, srcLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect);
 
@@ -2708,6 +2761,7 @@ namespace t850 {
       copySubmit.pCommandBuffers = &copyCmd;
       vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
       vkQueueWaitIdle(m_graphicsQueue);
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bufSize);
 
       // Convert to RGB PPM
       const uint8_t* pixels = (const uint8_t*)stagingInfo.pMappedData;
@@ -2855,15 +2909,20 @@ reopen:
         goto reopen_read_float;
       vmaSetAllocationName(m_allocator, stagingAlloc, "T850 ReadRTColorFloat staging");
 
-      VkCommandBuffer copyCmd;
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
       VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
       cmdAlloc.commandPool = m_transientCommandPool;
       cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
       cmdAlloc.commandBufferCount = 1;
-      vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
       VkCommandBufferBeginInfo beginCI = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
       beginCI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-      vkBeginCommandBuffer(copyCmd, &beginCI);
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginCI) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] ReadRTColorFloat copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen_read_float;
+      }
 
       TransitionImageLayout(copyCmd, srcImage, srcLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
       VkBufferImageCopy region = {};
@@ -2885,6 +2944,7 @@ reopen:
         T8_TELEMETRY_SCOPE("gpu.vulkan.read_rt_wait_idle");
         vkQueueWaitIdle(m_graphicsQueue);
       }
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bpp);
 
       auto h2f = [](uint16_t h) -> float {
         uint32_t sign = (h >> 15) & 1;
@@ -2961,10 +3021,16 @@ reopen:
     stagingAllocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
-    VkBuffer stagingBuffer;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingAllocInfo = {};
+    if (vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc,
+                        &stagingAllocInfo) != VK_SUCCESS || !stagingAllocInfo.pMappedData) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData staging allocation failed (%llu bytes)",
+                   static_cast<unsigned long long>(dataSize));
+      if (stagingBuffer) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
     vmaSetAllocationName(m_allocator, stagingAlloc, "T850 UploadBufferData staging");
     memcpy(stagingAllocInfo.pMappedData, data, static_cast<size_t>(dataSize));
     RuntimeTelemetry::RecordActiveStaging(dataSize, 1);
@@ -2990,6 +3056,11 @@ reopen:
 
     if (IsResourceUploadBatchActive()) {
       VkCommandBuffer cmd = GetResourceUploadCommandBuffer();
+      if (!cmd) {
+        T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot allocate the resource upload batch command buffer");
+        vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+        return;
+      }
       recordCopy(cmd);
       KeepResourceUploadBuffer(stagingBuffer, stagingAlloc);
       ++m_uploadBatchCommandCount;
@@ -3002,12 +3073,22 @@ reopen:
     cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdAlloc.commandBufferCount = 1;
 
-    VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd);
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd) != VK_SUCCESS ||
+        !cmd) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot allocate a upload command buffer");
+      vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
 
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot begin the upload command buffer");
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+      vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
 
     recordCopy(cmd);
 
@@ -3334,52 +3415,68 @@ reopen:
     stagingAllocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
-    VkBuffer stagingBuffer;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
-    if (stagingAlloc) vmaSetAllocationName(m_allocator, stagingAlloc, "T850 dummy texture staging");
-    memcpy(stagingAllocInfo.pMappedData, pixel, 4);
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingAllocInfo = {};
+    bool stagingReady = vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer,
+                                        &stagingAlloc, &stagingAllocInfo) == VK_SUCCESS &&
+                        stagingAllocInfo.pMappedData;
+    if (stagingReady) {
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 dummy texture staging");
+      memcpy(stagingAllocInfo.pMappedData, pixel, 4);
+    } else {
+      T8_LOG_ERROR("[Vulkan] CreateDummyTexture staging allocation failed");
+      if (stagingBuffer) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+    }
 
     VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
     cmdAlloc.commandPool = m_transientCommandPool;
     cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdAlloc.commandBufferCount = 1;
 
-    VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd);
-
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd) == VK_SUCCESS && cmd &&
+        vkBeginCommandBuffer(cmd, &beginInfo) == VK_SUCCESS) {
+      TransitionImageLayout(cmd, m_dummyImage,
+                            VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
 
-    TransitionImageLayout(cmd, m_dummyImage,
-                          VK_IMAGE_LAYOUT_UNDEFINED,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          VK_IMAGE_ASPECT_COLOR_BIT);
+      if (stagingReady) {
+        VkBufferImageCopy region = {};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = { 1, 1, 1 };
+        vkCmdCopyBufferToImage(cmd, stagingBuffer, m_dummyImage,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      } else {
+        VkClearColorValue white = {{ 1.0f, 1.0f, 1.0f, 1.0f }};
+        VkImageSubresourceRange whiteRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(cmd, m_dummyImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &white, 1, &whiteRange);
+      }
 
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { 1, 1, 1 };
-    vkCmdCopyBufferToImage(cmd, stagingBuffer, m_dummyImage,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      TransitionImageLayout(cmd, m_dummyImage,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
 
-    TransitionImageLayout(cmd, m_dummyImage,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                          VK_IMAGE_ASPECT_COLOR_BIT);
+      vkEndCommandBuffer(cmd);
 
-    vkEndCommandBuffer(cmd);
+      VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+      submitInfo.commandBufferCount = 1;
+      submitInfo.pCommandBuffers = &cmd;
+      vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+      vkQueueWaitIdle(m_graphicsQueue);
 
-    VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmd;
-    vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(m_graphicsQueue);
-
-    vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
-    vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+    } else {
+      T8_LOG_ERROR("[Vulkan] CreateDummyTexture upload command buffer setup failed");
+      if (cmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+    }
+    if (stagingReady) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
 
     // Image view
     VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };

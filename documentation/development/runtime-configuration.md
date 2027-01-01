@@ -83,10 +83,12 @@ images on D3D12/Vulkan; only the queued-frame count changes:
 | `T850_VULKAN_FRAMES` | Vulkan (including MoltenVK) | `1\|2\|3`, default 2; non-numeric values log an error and use 2, out-of-range values clamp to 1..3 and log an error |
 | `T850_D3D12_FRAMES` | D3D12 | `1\|2\|3`, default 2; non-numeric values log an error and use 2, out-of-range values clamp to 1..3 and log an error |
 
-`BaseDriver::WaitForFrameSlot()` (called once per frame before `ProcessInput()`)
-and `BeginFrame()` share the slot wait, so both use the same queued count and a
-frame waits at most once; the early wait is telemetry scope
-`gpu.frame_slot_wait`. `BaseDriver::FramesInFlight()` returns the active count
+`BaseDriver::WaitForFrameSlot()` (called before `ProcessInput()` by the Win32 and
+Linux framework loops; Android Vulkan waits in `BeginFrame()` after input and
+WebGPU uses the no-op default) and `BeginFrame()` share the slot wait, so both
+use the same queued count and a frame waits at most once; the early wait is
+telemetry scope `gpu.frame_slot_wait` (kept pending until a telemetry-detailed
+frame is active). `BaseDriver::FramesInFlight()` returns the active count
 on every backend. Keep the same value across runs that are compared: switching
 inside one run flatters the longer queue (see the `t850-profiling` skill). D3D12
 still delivers asynchronous compute readback after its three back-buffer slots,
@@ -459,8 +461,8 @@ At window creation every LinuxFramework platform (macOS, iOS, Linux, Steam Deck)
 
 ### Self-test windows and interruption
 
-Compute, fluid and Backyard self-tests, and the WebGPU recovery self-test, run outside the
-interactive loop and create their SDL window hidden (`SDL_WINDOW_HIDDEN`): on macOS and Linux
+Compute, fluid and Backyard self-tests run outside the interactive loop; they and the WebGPU
+recovery self-test create their SDL window hidden (`SDL_WINDOW_HIDDEN`): on macOS and Linux
 `[LinuxFramework] Window centred ... (video driver ..., hidden=1)` reports the flag, while a
 normal run logs `hidden=0` and stays visible. The hidden window still owns the real Vulkan
 (MoltenVK), Metal or D3D surface/swapchain. `--game-selftest` exits before framework startup and
@@ -482,7 +484,9 @@ stays 0), with no `PASS` line; the browser harness reports by its completion log
 programs (DayScene, T8ditor, and validation scripts that drive them) start through
 `T850/scripts/macos/run-safe.sh <seconds> <program> [args...]`; small self-compiled non-GPU check
 programs use `T850_LOCKED=1` before the same wrapper to skip the GPU queue while keeping the
-crash helper, and compilers/Python/CMake/git/Apple tools start normally. Environment variables go
+crash helper, and compilers/Python/CMake/git/Apple tools start normally. `run-safe.sh` exports
+the background/focus SDL hints by default; set `T850_FOREGROUND=1` before it (or run the binary
+directly) for a foreground run with a Dock icon. Environment variables go
 in front (see `documentation/platform/macos.md`).
 
 ### Benchmark

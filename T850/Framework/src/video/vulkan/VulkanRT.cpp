@@ -364,8 +364,12 @@ namespace t850 {
     }
     vColorTextures.clear();
 
-    for (auto& view : vColorImageViews) vkDestroyImageView(device, view, nullptr);
-    for (size_t i = 0; i < vColorImages.size(); i++) vmaDestroyImage(allocator, vColorImages[i], vColorAllocations[i]);
+    // Partial LoadAPIRT failures can leave trailing entries default-initialized; only
+    // destroy handles that were created.
+    for (auto& view : vColorImageViews)
+      if (view) vkDestroyImageView(device, view, nullptr);
+    for (size_t i = 0; i < vColorImages.size(); i++)
+      if (vColorImages[i]) vmaDestroyImage(allocator, vColorImages[i], vColorAllocations[i]);
     vColorImageViews.clear();
     vColorImages.clear();
     vColorAllocations.clear();

@@ -459,9 +459,12 @@ metadata. Unsupported ring/pool/driver fields are `null`, never fabricated zero.
 Existing event-counter names are preserved. Driver phase names are `gpu.encode`,
 `gpu.submit`, `gpu.present`, `gpu.gpu_wait` and `gpu.frame_slot_wait` where the
 phase exists. `gpu.frame_slot_wait` is the early `BaseDriver::WaitForFrameSlot()`
-wait that D3D12, Vulkan and Metal run before the framework reads input: it runs
-between telemetry frames, so the driver buffers its duration and publishes it at
-the next `BeginFrame` into that frame's report. `gpu.gpu_wait` keeps wrapping the
+wait that the Win32 and Linux framework loops run for D3D12, Vulkan and Metal
+before reading input (Android Vulkan waits in `BeginFrame()`; WebGPU has no early
+wait): it runs between telemetry frames, so the driver buffers its duration and
+publishes it at the next `BeginFrame` with an active telemetry frame (keeping it
+pending across non-detailed frames and the offscreen benchmark fast path).
+`gpu.gpu_wait` keeps wrapping the
 wait inside `BeginFrame` and reads about zero when the early wait already served
 the frame. No wait or
 flush was added to produce a metric; implicit D3D11/GL submission is not reported

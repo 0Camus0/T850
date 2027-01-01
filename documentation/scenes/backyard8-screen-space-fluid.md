@@ -180,12 +180,16 @@ Select a level by name with `--backyard8-quality <full|quality|balanced|fast>`
 is rejected with the name in the log and exit code 1, never a silent
 fall-back. On desktop the name is logged but the base profile stays in force;
 on Android the existing `android` profile is applied and the explicit Deck name
-is not logged, so desktop/Android results do not change from the pre-deck-block
-behaviour. The tuned levels differ by particle radius (quality 0.13 m, balanced
-0.145 m, fast 0.16 m) and `restDensityScale` (0.8742, 0.8981, 0.904) at a
-shared 6 iterations / 2 substeps / 1/30 s step; smoothing, thickness,
-anisotropy and whitewater stay at desktop base values because those settings
-cost or gain nothing measurable. When an override changes
+is not logged, so desktop results do not change from the pre-deck-block
+behaviour. The Android profile block itself is unchanged, but it now goes
+through the shared override, so Android's drawn particle radius and soft depth
+bias scale with its solver radius like the Deck levels (see below). The tuned
+levels differ by particle radius (quality 0.13 m, balanced 0.145 m, fast
+0.16 m), `restDensityScale` (0.8742, 0.8981, 0.904) and `maxStepsPerFrame`
+(2, versus 3 in the desktop/`full` base) at a shared 6 iterations / 2 substeps
+/ 1/30 s step; smoothing, thickness, anisotropy and whitewater stay at desktop
+base values because those settings cost or gain nothing measurable. When an
+override changes
 `solver.particleRadius`, `ApplyBackyard8DeviceOverride` scales `particles.radius`
 and `particles.depthBias` by the same ratio (new solver radius / base solver
 radius), so the drawn particle size follows the spacing without each level
@@ -226,7 +230,8 @@ and adjust `restDensityScale` until the level is -0.044 +/- 0.015 m:
 python3 scripts/validation/backyard8_regression.py --api metal --shader-flow metal \
   --day-scene bin/macOS/Release/DayScene --deck-lake-levels
 
-# or a single manual run
+# or a single manual run (the dump directory must already exist)
+mkdir -p /tmp/b8
 T850_BACKYARD8_FORCE_DECK=1 T850_PBF_DUMP=1800 T850_PBF_DUMP_DIR=/tmp/b8 \
   ./DayScene --unattended --api vulkan --scene 8 --backyard-no-hud \
   --backyard8-quality quality --width 640 --height 360 --regressionFixedDt 0.0166667 \

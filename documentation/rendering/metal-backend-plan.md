@@ -233,7 +233,8 @@ non-Metal backends) so `macos`/`ios` programs never collide, and permutation
 dumps gain an optional `"target"` field with no manifest version bump; the
 checked-in `Assets/Shaders/shader_permutations.json` is not regenerated.
 
-Verified (Release, 2026-12-30):
+Verified (Release, 2026-12-30, before the later mesh-shader `SV_Depth`/
+`NO_ALPHA_TEST` changes to `FS_Mesh`):
 
 - `check_shader_limits.py` (tracked manifest and batch/meta) and
   `check_sampler_registers.py` PASS; native audit 0 failed/0 missing; the packing
@@ -241,10 +242,13 @@ Verified (Release, 2026-12-30):
 - `--game-selftest --shaderFlow metal` 78 PASS; compute/fluid/backyard scene-7
   self-tests PASS.
 - Scenes 0–8 with `--shaderFlow metal` under `MTL_DEBUG_LAYER=1` exit 0 with
-  0 `[ERROR]`. Scenes 0–6 and seeded scene 7 dumps are byte-identical to the
-  earlier native-Metal build (scene 7's random AO noise excepted), scene 8 is
-  within normal run-to-run variation, and other RTs stay within the run-to-run
-  `rand()` noise variation. Scenes 2 (Quake3Mock) and 4 (SceneTemplate) with
+  0 `[ERROR]`. At that date scenes 0–6 and seeded scene 7 dumps were
+  byte-identical to the earlier native-Metal build (scene 7's random AO noise
+  excepted), scene 8 was within normal run-to-run variation, and other RTs
+  stayed within the run-to-run `rand()` noise variation; the later mesh
+  `SV_Depth`/`NO_ALPHA_TEST` changes alter scenes 1/2 and seeded scene 7 by
+  small deterministic pixel counts, so the combined tree is no longer
+  byte-identical to the pre-mesh-shader-change build. Scenes 2 (Quake3Mock) and 4 (SceneTemplate) with
   real scene files without `--sceneProfile` dump byte-identical to the forced
   Windows-profile dumps (frame 30 and 300); scenes 1/6/7 with
   `--shaderFlow spirv` keep their `source=translated` counts.
@@ -262,10 +266,14 @@ Verified (Release, 2026-12-30):
   Simulator, all nine scenes 0–8 ran without errors on 31 December 2026
   (Metal, self-tests included), with scene 0 also landscape and rotated while
   running; no physical device has been tested.
-- Same source built and run on Linux (Steam Deck, Vulkan): scenes 0–7 dumps
-  are bit-identical to earlier Deck runs, the Quake start position is fixed,
-  and `--game-selftest` reports 78 PASS. WebGPU was not rebuilt/run for this
-  work (its framework path is untouched).
+- At that date the same source built and run on Linux (Steam Deck, Vulkan) had
+  scene 0–7 dumps bit-identical to earlier Deck runs, the Quake start position
+  fixed, and `--game-selftest` 78 PASS; with the final default
+  `T850_VULKAN_FRAMES=2`, scene 7 differs from `=3`/pre-two-frame runs (ball
+  water level one frame earlier), and the packed pressure solver adds small
+  RADV rounding differences even at `=3` (see
+  [Backyard water simulation](../scenes/backyard-water-simulation.md)). WebGPU
+  was not rebuilt/run for this work (its framework path is untouched).
 
 ## Purpose
 

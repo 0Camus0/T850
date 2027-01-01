@@ -144,7 +144,8 @@ front (it is not wrapped in `lockf`/`timeout`; see `t850-crash-debugging`). Comp
 CMake, git and Apple tools start normally without `run-safe.sh`. Self-compiled programs that do
 not use the GPU (`hlsl2spv`, parsers, unit checks, in any folder) use
 `T850_LOCKED=1 T850/scripts/macos/run-safe.sh <seconds> <program> ...` to skip the GPU queue
-while keeping the crash helper. Small Objective-C checks also wrap `main` in `@try/@catch` and
+while keeping the crash helper. `run-safe.sh` exports the background/focus SDL hints by
+default; set `T850_FOREGROUND=1` before it for a foreground run with a Dock icon. Small Objective-C checks also wrap `main` in `@try/@catch` and
 print the exception so an uncaught `NSException` never opens a dialog. The validation scripts
 `backyard8_regression.py` and `check_scene2_aspect.py` run DayScene through run-safe
 automatically on macOS via the shared `scripts/validation/macos_run_safe.py` helper and build
@@ -179,6 +180,10 @@ size before quoting a resolution.
   `--backyard-spawn-seed N` wins, including small spawn counts that may fail.
   `--backyard-pad-test` selects scene 7, rejects a conflicting `--sceneFile`, keeps the
   default/raise-to-2 spawn rule, and exits 0 PASS/SKIP or 1 FAIL.
+  `--backyard-restart-test N` requests a restart from the GUI phase every N frames (scene 8
+  alternates Restart still / falling ball; scene 7 rebuilds the VOF solver) and applies it at
+  the start of the next `OnUpdate`; use it with `--scene 8`, `--unattended --dump-frame M` and
+  `--logLevel info` to check the deferred restart path without mouse input.
 - `--logLevel` accepts only `error`, `info`, `debug`, `verbose`, `trace`, `0..4`; `warn` is not a
   level (an unknown value prints `[config] Unknown logLevel ...` and keeps the fallback). Use
   `--logLevel error` for timing runs.
@@ -220,12 +225,15 @@ Build with CMake + Ninja (`documentation/platform/macos.md`), then run from
 scene and the iOS target shader set:
 
 ```bash
-./DayScene --api metal --shaderFlow metal --scene 1 --width 1280 --height 720 \
-  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
-./DayScene --api metal --shaderFlow spirv --scene 1 --width 1280 --height 720 \
-  --dump-frame 120 --regressionFixedDt 0.0166666667 --unattended --logLevel info
-./DayScene --api metal --shaderFlow metal --target ios --scene 1 --width 1280 --height 720 \
-  --dump-frame 30 --regressionFixedDt 0.0166666667 --unattended --logLevel info
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow metal --scene 1 \
+  --width 1280 --height 720 --dump-frame 120 --regressionFixedDt 0.0166666667 \
+  --unattended --logLevel info
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow spirv --scene 1 \
+  --width 1280 --height 720 --dump-frame 120 --regressionFixedDt 0.0166666667 \
+  --unattended --logLevel info
+../../../scripts/macos/run-safe.sh 120 ./DayScene --api metal --shaderFlow metal --target ios \
+  --scene 1 --width 1280 --height 720 --dump-frame 30 --regressionFixedDt 0.0166666667 \
+  --unattended --logLevel info
 ```
 
 Require exit 0, zero `[ERROR]`, `source=native` only under `metal` and

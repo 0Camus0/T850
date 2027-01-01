@@ -195,7 +195,9 @@ for desktop at this date. (A `deck` block was later added next to
 `android` — tuned levels `quality`/`balanced`/`fast` (default `quality`) plus
 `full` for the unmodified base profile, applied only when
 `GetDeviceInfo().steamDeck` is set through the same shared override as
-`android`; desktop and Android results are unchanged. Before the `deck` block
+`android`; desktop results are unchanged, while Android now uses that shared
+override too (the `android` block itself is unchanged; its drawn particle radius
+and soft depth bias scale with its solver radius). Before the `deck` block
 the Deck used the shared `1/60` / `3` values above.)
 
 Measured results on the SM-X920 at 2960x1848:

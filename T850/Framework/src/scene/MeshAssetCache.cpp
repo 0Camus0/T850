@@ -609,10 +609,19 @@ namespace t850 {
     const std::size_t dirtyCount = dirtyVertexPools.size() + dirtyIndexPools.size();
     if (dirtyCount == 0) return 0;
 
+    // End the driver's upload batch on every exit path: an allocation failure inside
+    // EnsureUploaded must not leave the batch depth stuck open or leak its staging buffers.
+    struct UploadBatchGuard {
+      BaseDriver* driver = nullptr;
+      ~UploadBatchGuard() { if (driver) driver->EndResourceUploadBatch(); }
+    } uploadBatchGuard{g_pBaseDriver};
     if (g_pBaseDriver) g_pBaseDriver->BeginResourceUploadBatch();
     for (VertexPool* pool : dirtyVertexPools) pool->EnsureUploaded();
     for (IndexPool* pool : dirtyIndexPools) pool->EnsureUploaded();
-    if (g_pBaseDriver) g_pBaseDriver->EndResourceUploadBatch();
+    if (g_pBaseDriver) {
+      g_pBaseDriver->EndResourceUploadBatch();
+      uploadBatchGuard.driver = nullptr;
+    }
 
     T8_LOG_INFO("[MeshAssetCache] Uploaded %zu dirty mesh pool(s) (%zu vertex, %zu index)",
                 dirtyCount, dirtyVertexPools.size(), dirtyIndexPools.size());

@@ -2109,6 +2109,7 @@ void MetalVertexBuffer::release() {
   ReleaseObj(m_ringBuffer);
   ReleaseObj(m_buffer);
   sysMemCpy.clear();
+  m_lastSetOffset = 0;
   delete this;
 }
 
@@ -2207,6 +2208,7 @@ void MetalIndexBuffer::release() {
   ReleaseObj(m_ringBuffer);
   ReleaseObj(m_buffer);
   sysMemCpy.clear();
+  m_lastSetOffset = 0;
   delete this;
 }
 

@@ -660,6 +660,35 @@ optimisation (the engine's setting) emits invalid SPIR-V for a buffer parameter
 (`VUID-VkShaderModuleCreateInfo-pCode-08737`), which lost the Vulkan device on Windows for
 `CS_PbfSortedSolve` `Collide`.
 
+**HLSL evaluates both sides of `?:`, `&&` and `||` — never put an invalid index in an
+arm/condition.** A load in `cond ? a[i] : 0u` still executes `a[i]` when `cond` is false,
+so `i < n ? buf[i] : 0u` or `a[(lane & ~(s - 1u)) - 1u]` can read past the end or at
+`a[-1]` even though the selected value is correct. Desktop GPUs often return a harmless
+value; Arm Mali faults and recreates the Vulkan queue. On the Mali tablet that showed as
+heavy artifacts and flickering in scene 8, with 47-69 `VK_ERROR_DEVICE_LOST` messages in
+10 seconds of the app's logcat (~5-7/s) while the engine logged no `[ERROR]` line. Search
+logcat for `VK_ERROR_DEVICE_LOST` first; switching PBF dispatches off in groups, then one
+at a time, traced it to the sort-cells dispatch (`CS_PbfSortCells`). Select/clamp or mask
+the index before the load, or use a real `if` branch:
+
+```hlsl
+const uint countIndex = min(i, bins - 1u);
+const uint v = i < bins ? Counts[countIndex] : 0u;
+const uint srcIndex = ((lane & ~(s - 1u)) - 1u) & 255u;
+const uint srcVal = (lane & s) != 0u ? a[srcIndex] : 0u;
+```
+
+`CS_PbfSortCells.hlsl` uses both forms above (the `Counts` read in the last group and the
+`groupshared` prefix-scan read). Mirror the bound index in its hand-maintained
+`CS_PbfSortCells.metal` twin and regenerate the GLSL twin with
+`T850/scripts/shaders/generate_gl_compute_twins.py`; `check_gl_twins.py` verifies the GLSL
+twin. Verify the generated SPIR-V for any fix: the `OpAccessChain` index must come from
+`OpUMin` / `OpBitwiseAnd` (or a branch), not a raw wrapping subtraction. The source rule in
+`check_compute_spirv.py` scans every `*.hlsl`/`include/*.inc` for array loads inside
+`?:`, `&&`, `||` and `if`/`for`/`while` conditions whose index shares identifiers with the
+guard and has no visible `min`/`max`/`clamp` or trailing numeric bit mask;
+`--conditional-only` runs it without glslang/spirv-val.
+
 `T850/scripts/validation/check_compute_spirv.py` checks every `CS_*.hlsl` under
 `T850/Assets/Shaders` (manifest kernels with their entry point and permutation defines from
 `compute_kernels.json` / `shader_permutations.json`, the runtime
@@ -677,13 +706,17 @@ The script translates each shader with `glslangValidator -D -V -S comp -e <entry
 `T850_SPIRV=1` / `T850_VULKAN=1` plus manifest defines, then runs
 `spirv-val --target-env vulkan1.0` on the result. `-Od` is required: without it
 glslangValidator post-processes the SPIR-V and hides invalid HLSL output the engine emits.
-Exit code `0` means every shader validated; `1` names the invalid shader (and prints the
+The script first runs the conditional-index source rule over every `*.hlsl` and
+`include/*.inc` (it reports file, line, array and condition; exit `1` on a hit). Then exit
+code `0` means every shader validated; `1` names the invalid shader (and prints the
 glslang/spirv-val diagnostic); `77` is **SKIP** because `glslangValidator` or `spirv-val`
 is missing (`--glslang`, `--spirv-val`, `GLSLANG`, `SPIRV_VAL` or `PATH`; SKIP is never
 PASS). The steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs the script.
 The compute SPIR-V check passes all 76 shader files / 78 manifest variants with glslang
 16.2.0 and SPIRV-Tools 1.4.341.0 on macOS; restoring the old `Collide` buffer parameter
-makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`.
+makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`. The original
+`CS_PbfSortCells.hlsl` conditional loads are caught by the source rule (both line 63
+`Counts[i]` and line 67 `a[... - 1u]`); the fixed file passes.
 
 ### Sorted PBF neighbour path (scene 8)
 

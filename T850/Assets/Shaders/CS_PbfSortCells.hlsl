@@ -60,11 +60,18 @@ groupshared uint a[256];
 void CS(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex, uint3 group : SV_GroupID)
 {    const uint bins = GridX * GridY * GridZ + 2u;
     const uint i = group.x * 256u + lane;
-    const uint v = i < bins ? Counts[i] : 0u;
+    // HLSL evaluates both arms of ?:, so every index expression must be valid even
+    // when its arm is not selected. min() keeps the Counts load inside the buffer in
+    // the last group, where lanes past bins would otherwise read Counts[bins..].
+    const uint countIndex = min(i, bins - 1u);
+    const uint v = i < bins ? Counts[countIndex] : 0u;
     a[lane] = v;
     GroupMemoryBarrierWithGroupSync();
     for (uint s = 1u; s < 256u; s <<= 1u) {
-        const uint srcVal = (lane & s) != 0u ? a[(lane & ~(s - 1u)) - 1u] : 0u;
+        // Lanes without bit s would compute 0 - 1 before the select and load a[-1]
+        // on GPUs that evaluate the unselected arm (Mali faults). Mask to [0, 255].
+        const uint srcIndex = ((lane & ~(s - 1u)) - 1u) & 255u;
+        const uint srcVal = (lane & s) != 0u ? a[srcIndex] : 0u;
         GroupMemoryBarrierWithGroupSync();
         a[lane] += srcVal;
         GroupMemoryBarrierWithGroupSync();

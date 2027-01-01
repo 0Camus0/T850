@@ -214,6 +214,32 @@ A Debug-only `Assertion failed: ... "Vulkan frame fence already signaled before 
 real fencing bug, not noise. With the fix, `WaitForGPU()` clears `m_frameSlotWaited` only when
 `!m_frameStarted` and it actually submitted empty fences.
 
+## 7c. Mali Vulkan device loss from an out-of-bounds shader load
+
+A Vulkan run that loses the device repeatedly and has no CPU crash stack can be a shader
+out-of-bounds load, not a host bug. On the Android Mali tablet, scene 8 showed heavy
+artifacts and flickering at once; the app's logcat had 47 to 69 `VK_ERROR_DEVICE_LOST`
+messages in 10 seconds (about 5-7 per second), while the engine itself logged no `[ERROR]`
+line. **First search the app's logcat for `VK_ERROR_DEVICE_LOST`**: the engine log can look
+clean.
+
+HLSL evaluates both sides of `?:`, `&&` and `||`: `cond ? a[i] : 0u` still loads `a[i]`
+when `cond` is false. A conditional arm or condition such as `i < n ? counts[i] : 0u` or
+`(lane & s) ? a[(lane & ~(s - 1u)) - 1u] : 0u` reads past the buffer or at `a[-1]`
+(`0xFFFFFFFF`) on Mali; desktop GPUs often ignore it, so the same shader can render
+normally elsewhere. `CS_PbfSortCells.hlsl`'s prefix scan did this in every group.
+
+The cause was found by switching the PBF dispatches off in groups, then one after the
+other, until the device losses stopped; the first bad dispatch was the sort-cells
+(`CS_PbfSortCells`) dispatch. Check the shader path, not a CDB/crash stack: run
+`python3 T850/scripts/validation/check_compute_spirv.py --conditional-only` (catches array
+loads in `?:`/`&&`/`||`/`if`/`for`/`while` whose index shares identifiers with the guard
+and lacks a visible clamp/mask), then compile the fixed kernel and inspect its SPIR-V:
+the `OpAccessChain` index must come from `OpUMin`/`OpBitwiseAnd` (or a branch), not a raw
+wrapping subtraction. Prefer selecting a valid index (`min(i, bins - 1u)`,
+`(... - 1u) & 255u`) or using a real `if` branch; do not rely on the GPU ignoring the
+unselected arm. See `t850-compute-kernel` for the HLSL rule and examples.
+
 ## 8. Reporting
 
 Report:

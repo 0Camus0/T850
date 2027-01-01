@@ -50,7 +50,8 @@ struct T850Args {
 };
 static void Scan256(threadgroup uint* a, uint l) {
     for (uint s = 1u; s < 256u; s <<= 1u) {
-        const uint v = (l & s) ? a[(l & ~(s - 1u)) - 1u] : 0u;
+        const uint srcIndex = ((l & ~(s - 1u)) - 1u) & 255u;
+        const uint v = (l & s) ? a[srcIndex] : 0u;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         a[l] += v;
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -61,7 +62,8 @@ kernel void CS(uint g [[threadgroup_position_in_grid]], uint l [[thread_position
     threadgroup uint a[256];
     const uint bins = cb->GridX * cb->GridY * cb->GridZ + 2u;
     const uint i = g * 256u + l;
-    const uint v = i < bins ? args.ro1[i] : 0u;
+    const uint countIndex = min(i, bins - 1u);
+    const uint v = i < bins ? args.ro1[countIndex] : 0u;
     a[l] = v;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     Scan256(a, l);

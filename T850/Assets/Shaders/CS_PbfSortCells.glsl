@@ -1,5 +1,5 @@
 #version 430
-// GENERATED from CS_PbfSortCells.hlsl by scripts/shaders/generate_gl_compute_twins.ps1, do not edit; hlsl-sha256=f53ac6d387935b928a3829a719dd17275875dc379bde6225aee9c40706cfb1ab; defines=T850_SPIRV=1,T850_VULKAN=1,T850_GL=1
+// GENERATED from CS_PbfSortCells.hlsl by scripts/shaders/generate_gl_compute_twins.ps1, do not edit; hlsl-sha256=f61f868780cfb2176df79fa266e7e8f7536e76607db7522850ef96ea01e6dbb8; defines=T850_SPIRV=1,T850_VULKAN=1,T850_GL=1
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(binding = 0, std140) uniform PbfConstants
@@ -63,12 +63,14 @@ void _CS(uvec3 id, uint lane, uvec3 group)
 {
     uint bins = ((_20.GridX * _20.GridY) * _20.GridZ) + 2u;
     uint i = (group.x * 256u) + lane;
-    uint v = (i < bins) ? Counts_1._data[i] : 0u;
+    uint countIndex = min(i, (bins - 1u));
+    uint v = (i < bins) ? Counts_1._data[countIndex] : 0u;
     a[lane] = v;
     barrier();
     for (uint s = 1u; s < 256u; s = s << 1u)
     {
-        uint srcVal = ((lane & s) != 0u) ? a[(lane & (~(s - 1u))) - 1u] : 0u;
+        uint srcIndex = ((lane & (~(s - 1u))) - 1u) & 255u;
+        uint srcVal = ((lane & s) != 0u) ? a[srcIndex] : 0u;
         barrier();
         a[lane] += srcVal;
         barrier();

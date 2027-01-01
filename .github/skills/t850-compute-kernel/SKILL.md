@@ -46,6 +46,31 @@ Required conventions:
   `SamplerState` parameters: read the global binding instead. glslang without optimisation
   emits invalid SPIR-V for a buffer parameter (VUID-VkShaderModuleCreateInfo-pCode-08737);
   `check_compute_spirv.py` catches it.
+- **HLSL evaluates both sides of `?:`, `&&` and `||` — never put an invalid index in an
+  arm/condition.** A load such as `cond ? a[i] : 0u` executes `a[i]` even when `cond` is
+  false; `i < n ? buf[i] : 0u` and `a[(i & ~(s - 1u)) - 1u]` can read past the end or at
+  `a[-1]`. Desktop GPUs often ignore it, while Mali faults and resets the Vulkan queue: the
+  Mali tablet showed heavy artifacts and flickering in scene 8 and 47-69
+  `VK_ERROR_DEVICE_LOST` lines in 10 s of logcat (~5-7/s), with no `[ERROR]` in the engine
+  log. Search the app's logcat for `VK_ERROR_DEVICE_LOST` first; switching PBF dispatches
+  off in groups, then one at a time, traced it to the sort-cells dispatch
+  (`CS_PbfSortCells`). Select/clamp/mask the index before loading so every arm is in range,
+  or use a real `if` branch. Example (the PBF prefix scan):
+
+  ```hlsl
+  const uint countIndex = min(i, bins - 1u);
+  const uint v = i < bins ? Counts[countIndex] : 0u;
+  const uint srcIndex = ((lane & ~(s - 1u)) - 1u) & 255u;
+  const uint srcVal = (lane & s) != 0u ? a[srcIndex] : 0u;
+  ```
+
+  Check the generated SPIR-V, not just the HLSL: the `OpAccessChain` index must come from
+  `OpUMin` / `OpBitwiseAnd` (or a branch), not a raw subtraction that wraps. The source rule
+  in `check_compute_spirv.py` (also runnable alone with `--conditional-only`) flags an array
+  load inside `?:`/`&&`/`||`/`if`/`for`/`while` whose index shares identifiers with the
+  guard but has no visible `min`/`max`/`clamp` or trailing numeric mask. Mirror the bound
+  index in the hand-maintained `.metal` twin and regenerate the GLSL twin with
+  `scripts/shaders/generate_gl_compute_twins.py`.
 - `RWStructuredBuffer` only — scalar atomics only. `InterlockedAdd` on a vector component
   crashes Tint's SPIR-V reader (WebGPU) and has no fallback.
 - Never use `isfinite`/`isnan`/`isinf`, scalar or vector: they lower to `OpIsNan`/`OpIsInf`
@@ -374,6 +399,10 @@ bin/SteamDeck/Release/DayScene --unattended --api vulkan --scene N \
 # SPIR-V validity of every CS_*.hlsl with the engine's glslang -Od flags
 python3 T850/scripts/validation/check_compute_spirv.py
 # Exit 0 PASS, 1 names the invalid shader, 77 SKIP when the tools are missing
+
+# Source-only guard for invalid conditional array loads (no tools needed)
+python3 T850/scripts/validation/check_compute_spirv.py --conditional-only
+# Exit 0 PASS, 1 names the file, line, array and condition
 ```
 
 Then prove the pass really dispatched, do not assume it:

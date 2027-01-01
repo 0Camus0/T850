@@ -365,6 +365,7 @@ launch, logcat and frame-capture evidence on equipped hardware.
 | no connected device | build may still pass; install/deploy cannot run |
 | app installed but Deploy fails | inspect adb state, package ID, and Activity launch output |
 | shaders/assets absent in APK | inspect selected asset profile and Gradle generated asset directory |
+| Mali scene 8 heavy artifacts / flickering; engine log clean while app logcat shows 47-69 `VK_ERROR_DEVICE_LOST` in 10 s (~5-7/s) | Search the app's logcat for `VK_ERROR_DEVICE_LOST` first; switch PBF dispatches off in groups, then one at a time, until losses stop (the first bad dispatch was sort-cells). Cause is HLSL conditional arm/condition loads both sides; run `python3 T850/scripts/validation/check_compute_spirv.py --conditional-only`, check SPIR-V `OpAccessChain` indices, and see `t850-compute-kernel` |
 
 ## Related Documents
 

@@ -22,6 +22,17 @@ For every `CS_*.hlsl` in `Assets/Shaders`:
      `T850_VULKAN=1`;
   4. run `spirv-val --target-env vulkan1.0` on the generated SPIR-V.
 
+Before translating, a source rule scans every `*.hlsl` and `include/*.inc` for
+array loads inside the unselected/always-evaluated side of `?:`, `&&`, `||` and
+inside `if`/`while`/`for` conditions. HLSL evaluates both sides of those
+operators, so an index that is only in range on the selected side still loads
+off the end of a buffer or groupshared/local array (Mali faults on a[-1]). The
+rule flags an index that shares identifiers with its guarding condition unless
+the index (or a simple local definition it uses) is visibly bounded with
+min/max/clamp or a trailing numeric bit mask. This is deliberately a
+source-level guard; compile the shader where possible and inspect its SPIR-V
+when the check complains.
+
 The manifest-less `CS_*.hlsl` siblings (`CS_Volume*`, `CS_SeparableBlur`) are
 checked too, with entry `CS` and no extra defines. Hand-written `.glsl`/`.metal`
 twins are not validated here; this checks the canonical HLSL that Vulkan,
@@ -29,17 +40,20 @@ WebGPU's SPIR-V flow, D3D and the Metal translator consume.
 
 Tools are located from `--glslang`/`--spirv-val`, then the `GLSLANG`/`SPIRV_VAL`
 environment variables, then `PATH`. When either tool is missing the check prints
-a `SKIP` line and exits `77` (never `PASS`).
+a `SKIP` line and exits `77` (never `PASS`). The source rule always runs
+before the tool lookup; `--conditional-only` stops after it, so it needs no
+tools.
 
 Usage:
     python3 T850/scripts/validation/check_compute_spirv.py
     python3 T850/scripts/validation/check_compute_spirv.py --shaders DIR
+    python3 T850/scripts/validation/check_compute_spirv.py --conditional-only --shaders DIR
     GLSLANG=/path/glslangValidator SPIRV_VAL=/path/spirv-val \\
         python3 T850/scripts/validation/check_compute_spirv.py
 
 Exit codes:
     0  every checked shader translated and validated
-    1  a shader failed glslang or spirv-val, or the manifest is invalid
+    1  a shader failed glslang/spirv-val, a conditional-index rule failed, or the manifest is invalid
     77 SKIP: glslangValidator or spirv-val is not available
 """
 
@@ -48,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +80,382 @@ ENGINE_COMPUTE_DEFINES = ("T850_SPIRV=1", "T850_VULKAN=1")
 RUNTIME_PERMUTATION_DEFINES = {
     ("CS_FluidSeed3D.hlsl", "divergent"): ("SEED_DIVERGENT",),
 }
+
+
+# ---------------------------------------------------------------------------
+# HLSL conditional-index source rule
+# ---------------------------------------------------------------------------
+# HLSL evaluates both arms of ?: (and both sides of && / ||). If one arm uses
+# a buffer/groupshared/local index that is valid only when the condition holds,
+# the load still executes off the end when it does not; Mali faults on the
+# resulting a[-1] and resets the queue. The scan is intentionally lexical and
+# conservative: it flags an array load in a branch/condition operand when the
+# index shares identifiers with the guarding condition and no simple bound
+# (min/max/clamp, trailing numeric mask) is visible on the index or a simple
+# local definition it refers to. It never reports an array load whose index is
+# independent of the condition.
+
+_COND_KEYWORDS = {
+    "true", "false", "int", "uint", "float", "bool", "if", "return",
+    "min", "max", "abs", "saturate", "clamp", "all", "any",
+}
+
+
+def _strip_hlsl_source(text):
+    """Remove comments and preprocessor lines, preserving line numbers."""
+    cleaned = []
+    in_block = False
+    for line in text.splitlines():
+        out = ""
+        i = 0
+        while i < len(line):
+            if in_block:
+                j = line.find("*/", i)
+                if j < 0:
+                    i = len(line)
+                else:
+                    in_block = False
+                    i = j + 2
+            else:
+                j = line.find("/*", i)
+                k = line.find("//", i)
+                if k >= 0 and (j < 0 or k < j):
+                    out += line[i:k]
+                    i = len(line)
+                elif j >= 0:
+                    out += line[i:j]
+                    in_block = True
+                    i = j + 2
+                else:
+                    out += line[i:]
+                    i = len(line)
+        if out.lstrip().startswith("#"):
+            out = ""
+        cleaned.append(out)
+    text = "\n".join(cleaned)
+    return re.sub(r"\[\[[^\]]*\]\]", lambda m: " " * len(m.group(0)), text)
+
+
+def _matching(text, start, opening, closing):
+    depth = 0
+    for i in range(start, len(text)):
+        c = text[i]
+        if c == opening:
+            depth += 1
+        elif c == closing:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _ternary_colon(text, question):
+    paren = bracket = brace = nested = 0
+    i = question + 1
+    while i < len(text):
+        c = text[i]
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            if paren == 0:
+                return -1
+            paren -= 1
+        elif c == "[":
+            bracket += 1
+        elif c == "]":
+            if bracket == 0:
+                return -1
+            bracket -= 1
+        elif c == "{":
+            brace += 1
+        elif c == "}":
+            if brace == 0:
+                return -1
+            brace -= 1
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if c == "?":
+                nested += 1
+            elif c == ":":
+                if nested == 0:
+                    return i
+                nested -= 1
+            elif c == ";":
+                return -1
+        i += 1
+    return -1
+
+
+def _condition_start(text, question):
+    paren = bracket = brace = 0
+    i = question - 1
+    while i >= 0:
+        c = text[i]
+        if c == ")":
+            paren += 1
+        elif c == "(":
+            if paren == 0:
+                return i + 1
+            paren -= 1
+        elif c == "]":
+            bracket += 1
+        elif c == "[":
+            if bracket == 0:
+                break
+            bracket -= 1
+        elif c == "}":
+            brace += 1
+        elif c == "{":
+            if brace == 0:
+                break
+            brace -= 1
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if c in ";{},\n":
+                break
+            if c == "=":
+                prev = text[i - 1] if i > 0 else ""
+                nxt = text[i + 1] if i + 1 < len(text) else ""
+                if prev not in "<>!=" and nxt != "=":
+                    break
+        i -= 1
+    return i + 1
+
+
+def _false_arm_end(text, colon):
+    paren = bracket = brace = 0
+    i = colon + 1
+    while i < len(text):
+        c = text[i]
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            if paren == 0:
+                return i
+            paren -= 1
+        elif c == "[":
+            bracket += 1
+        elif c == "]":
+            if bracket == 0:
+                return i
+            bracket -= 1
+        elif c == "{":
+            brace += 1
+        elif c == "}":
+            if brace == 0:
+                return i
+            brace -= 1
+        elif paren == 0 and bracket == 0 and brace == 0 and c in ";,":
+            return i
+        i += 1
+    return i
+
+
+def _remove_array_accesses(expression):
+    out = []
+    i = 0
+    while i < len(expression):
+        if expression[i] == "[":
+            close = _matching(expression, i, "[", "]")
+            if close > i:
+                out.append(" ")
+                i = close + 1
+                continue
+        out.append(expression[i])
+        i += 1
+    return "".join(out)
+
+
+def _constrained_identifiers(condition):
+    text = _remove_array_accesses(condition)
+    text = re.sub(r"\b[A-Za-z_]\w*\s*\(", " ", text)
+    return {name for name in re.findall(r"\b[A-Za-z_]\w*\b", text)
+            if name not in _COND_KEYWORDS}
+
+
+def _array_accesses(text, start, end):
+    out = []
+    i = start
+    pattern = re.compile(r"([A-Za-z_]\w*(?:\s*\([^()]*\))?)\s*\[")
+    while i < end:
+        match = pattern.search(text, i, end)
+        if not match:
+            break
+        opening = match.end() - 1
+        close = _matching(text, opening, "[", "]")
+        if close < 0 or close >= end:
+            break
+        out.append((match.group(1).strip(), text[opening + 1:close], match.start()))
+        i = close + 1
+    return out
+
+
+def _safe_conditional_index(index_expr, constrained):
+    if not re.search(r"[A-Za-z_]\w*", index_expr):
+        return True
+    if re.search(r"\b(?:min|max|clamp)\s*\(", index_expr):
+        return True
+    if re.search(r"&\s*(?:\d+|0x[0-9a-fA-F]+)u?\)*\s*$", index_expr):
+        return True
+    identifiers = set(re.findall(r"\b[A-Za-z_]\w*\b", index_expr))
+    return not (identifiers & constrained)
+
+
+def _local_scalar_definitions(text):
+    definitions = {}
+    pattern = re.compile(
+        r"(?m)^[ \t]*(?:const\s+)?(?:unsigned\s+)?(?:u?int|float[234]?|bool)"
+        r"\s+([A-Za-z_]\w*)\s*=\s*([^;]+);")
+    for match in pattern.finditer(text):
+        definitions.setdefault(match.group(1), []).append(" ".join(match.group(2).split()))
+    return {name: values[0] for name, values in definitions.items() if len(values) == 1}
+
+
+def scan_conditional_loads(path):
+    """Return [(line, array, index, condition, kind)] for unsafe conditional loads."""
+    text = _strip_hlsl_source(path.read_text(encoding="utf-8", errors="ignore"))
+    definitions = _local_scalar_definitions(text)
+    flags = []
+    seen = set()
+    condition_spans = []
+    ternary_spans = []
+
+    for match in re.finditer(r"\b(if|while|for)\s*\(", text):
+        opening = match.end() - 1
+        closing = _matching(text, opening, "(", ")")
+        if closing < 0:
+            continue
+        inner = text[opening + 1:closing]
+        if match.group(1) == "for":
+            depth = 0
+            semicolons = []
+            for idx, char in enumerate(inner):
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                elif char == ";" and depth == 0:
+                    semicolons.append(idx)
+            if len(semicolons) >= 2:
+                condition_spans.append((opening + 1 + semicolons[0] + 1,
+                                        opening + 1 + semicolons[1]))
+            elif len(semicolons) == 1:
+                condition_spans.append((opening + 1 + semicolons[0] + 1, closing))
+        else:
+            condition_spans.append((opening + 1, closing))
+
+    for match in re.finditer(r"\?", text):
+        question = match.start()
+        colon = _ternary_colon(text, question)
+        if colon < 0:
+            continue
+        start = _condition_start(text, question)
+        end = _false_arm_end(text, colon)
+        ternary_spans.append((start, question, colon, end))
+        condition_spans.append((start, question))
+
+    def report(position, name, index_expr, condition, kind):
+        expanded = index_expr
+        for _ in range(2):
+            changed = False
+
+            def expand(token_match):
+                nonlocal changed
+                token = token_match.group(1)
+                if token in definitions:
+                    changed = True
+                    return "(" + definitions[token] + ")"
+                return token
+
+            expanded = re.sub(r"\b([A-Za-z_]\w*)\b", expand, expanded)
+            if not changed:
+                break
+        if _safe_conditional_index(index_expr + " " + expanded,
+                                   _constrained_identifiers(condition)):
+            return
+        line = text[:position].count("\n") + 1
+        key = (line, name, index_expr.strip())
+        if key not in seen:
+            seen.add(key)
+            flags.append((line, name, index_expr.strip(), " ".join(condition.split()), kind))
+
+    # Standalone `&&` / `||` expressions outside an if/for/while/ternary condition.
+    for operator in re.finditer(r"&&|\|\|", text):
+        position = operator.start()
+        if any(start <= position < end for start, end in condition_spans):
+            continue
+        start = position - 1
+        paren = bracket = 0
+        while start >= 0:
+            char = text[start]
+            if char == ")":
+                paren += 1
+            elif char == "(":
+                if paren == 0:
+                    break
+                paren -= 1
+            elif char == "]":
+                bracket += 1
+            elif char == "[":
+                if bracket == 0:
+                    break
+                bracket -= 1
+            elif paren == 0 and bracket == 0 and char in ";{}=?,:\n":
+                prev = text[start - 1] if start > 0 else ""
+                nxt = text[start + 1] if start + 1 < len(text) else ""
+                if char != "=" or (prev not in "<>!=" and nxt != "="):
+                    break
+            start -= 1
+        start += 1
+        end = operator.end()
+        paren = bracket = 0
+        while end < len(text):
+            char = text[end]
+            if char == "(":
+                paren += 1
+            elif char == ")":
+                if paren == 0:
+                    break
+                paren -= 1
+            elif char == "[":
+                bracket += 1
+            elif char == "]":
+                if bracket == 0:
+                    break
+                bracket -= 1
+            elif paren == 0 and bracket == 0 and char in ";{},?:":
+                break
+            end += 1
+        condition = text[start:end]
+        for name, index_expr, position in _array_accesses(text, start, end):
+            report(position, name, index_expr, condition, "boolean")
+
+    for start, end in condition_spans:
+        condition = text[start:end]
+        for name, index_expr, position in _array_accesses(text, start, end):
+            report(position, name, index_expr, condition, "condition")
+
+    for start, question, colon, end in ternary_spans:
+        condition = text[start:question]
+        for arm_start, arm_end in ((question + 1, colon), (colon + 1, end)):
+            for name, index_expr, position in _array_accesses(text, arm_start, arm_end):
+                report(position, name, index_expr, condition, "ternary")
+
+    return sorted(flags)
+
+
+def scan_shader_conditional_loads(shader_dir):
+    """Scan every HLSL shader and shared include; return (file count, problems)."""
+    files = sorted(shader_dir.rglob("*.hlsl")) + sorted(shader_dir.rglob("*.inc"))
+    problems = []
+    for path in files:
+        try:
+            relative = path.relative_to(shader_dir)
+        except ValueError:
+            relative = path
+        for line, name, index_expr, condition, kind in scan_conditional_loads(path):
+            problems.append(
+                f"{relative}:{line}: {name}[{index_expr}] is loaded on both sides of "
+                f"{kind} condition ({condition[:80]}) without an index bound")
+    return len(files), problems
 
 
 class ShaderError(Exception):
@@ -244,6 +635,8 @@ def main():
     parser.add_argument("--glslang", default=None, help="glslangValidator path (default: $GLSLANG or PATH)")
     parser.add_argument("--spirv-val", default=None, help="spirv-val path (default: $SPIRV_VAL or PATH)")
     parser.add_argument("--verbose", action="store_true", help="print one line per validated shader")
+    parser.add_argument("--conditional-only", action="store_true",
+                        help="run only the HLSL conditional-index source rule (no tools/manifest needed)")
     args = parser.parse_args()
 
     shader_dir = Path(args.shaders) if args.shaders else default_shaders
@@ -251,6 +644,18 @@ def main():
     if not shader_dir.is_dir():
         print(f"FAIL: no shader directory at {shader_dir}")
         return EXIT_FAIL
+
+    file_count, source_problems = scan_shader_conditional_loads(shader_dir)
+    if source_problems:
+        for problem in source_problems:
+            print(f"FAIL {problem}")
+        print(f"FAIL: {len(source_problems)} unsafe conditional array load(s)")
+        return EXIT_FAIL
+    if args.conditional_only:
+        print(f"PASS: conditional-index source check ({file_count} shader file(s))")
+        return EXIT_PASS
+    if args.verbose:
+        print(f"ok   conditional-index source rule ({file_count} shader file(s))")
 
     glslang = resolve_tool(args.glslang, "GLSLANG", "glslangValidator")
     spirv_val = resolve_tool(args.spirv_val, "SPIRV_VAL", "spirv-val")

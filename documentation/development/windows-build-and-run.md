@@ -142,6 +142,13 @@ and license notices for executable outputs. These DLLs remain required even
 with the static Dawn triplet. The audit records the revision, package versions,
 features, ABI metadata hashes, recipe hashes, checkout location and generated
 link-property hashes; rerun setup after those inputs change or the checkout moves.
+Recipe files are `cmake/vcpkg-overlays/**`, `cmake/dawn-package/*` (including
+`CMakeLists.txt` and the probe sources), `scripts/SetupDawn.ps1` and the translator
+sources (`WebGPUShaderCompiler.*`, `ShaderPreprocessor.*`, `Librerias/simplecpp/*`).
+After a recipe file changes, `SetupDawn.ps1 -Mode Check` (and the Developer
+Build/Rebuild preflight) fails with `Dawn setup changed (<file>)` until
+`SetupDawn.ps1` runs again and rewrites `build/dawn-package/package-audit.json`;
+it does not rebuild unchanged dependency packages.
 Setup also generates/audits `T850DawnShaderConfig.h` from Dawn/glslang package ABIs
 and translator sources. Rerun setup after changing the translator to refresh its
 cache identity. This does not rebuild unchanged dependency packages.
@@ -215,7 +222,10 @@ with its own `ctest-*-<Config>/partN` cache directory. Each part prints its entr
 and writes a result file; `WgslVertexPermutationsSum` and `WgslRecordedPermutationsSum` wait for
 all parts and verify the counts cover every entry exactly once. The recorded-permutation parts
 translate each distinct preprocessed stage source once while still preprocessing and
-contract-checking every entry; the vertex parts translate each task directly. Part tests have a
+contract-checking every entry; the vertex parts translate each task directly. Each part removes
+only its own `permutations-result.txt`/`corpus-result.txt` before doing any work, so a failed or
+skipped part cannot leave an earlier run's result for Sum; `WgslPartitionStaleResult` checks that
+path without translating shaders. Part tests have a
 900 s timeout (more than twice the slowest expected part on the
 4-core x64/ARM64 GitHub runners); the sum checks have 120 s.
 

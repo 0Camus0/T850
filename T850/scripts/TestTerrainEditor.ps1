@@ -73,6 +73,7 @@ foreach ($api in $Apis) {
     $testFlag = if ($Extensions) { '--editor-extension-selftest' } else { '--terrain-editor-selftest' }
     $arguments = "--api $api --sceneFile Scenes/HeightmapExample.t8scene $testFlag --width $Width --height $Height --dump-frame 30 --logLevel info --logFile $log"
     $process = Start-Process $executable -WorkingDirectory $directory -ArgumentList $arguments -PassThru
+    $null = $process.Handle
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         Stop-Process -Id $process.Id
         throw "Terrain editor test timed out: $api"

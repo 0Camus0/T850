@@ -313,7 +313,7 @@ Full candidate gate:
 .\scripts\CompareVisualBaselines.ps1 -Tolerance 2 -OutputPath .\VisualBaselines\final-comparison.json
 ```
 
-Expected: capture reports `Failed=0`; comparison reports `Comparison failures=0`.
+Expected: capture reports `Failed=0`; comparison's final line reports `Comparison failures=0` with `compared>0` (and the expected `not_comparable` count), exit 0.
 
 Do not overwrite `reference` unless an intentional visual change has been reviewed. `-Tolerance 2` is the established final-tree D3D11 quantization allowance; exact comparison remains the default.
 

@@ -194,8 +194,19 @@ It records executable SHA-256, image SHA-256/stats, Git state, GPU info, logs, s
 
 Skips are not passes:
 
-- `skipped_hardware_limit`: Q3 Vulkan on adapters below 4 GiB;
+- `skipped_hardware_limit`: Q3 Vulkan on adapters whose detected memory is below 4 GiB. The
+  capture script reads `HardwareInformation.qwMemorySize` (64-bit bytes) from the display-class
+  registry keys under
+  `HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<nnnn>`,
+  chooses the largest adapter and falls back to `HardwareInformation.MemorySize`; it does not use
+  the 32-bit-capped `Win32_VideoController.AdapterRAM`. Unknown adapter memory runs the case
+  instead of skipping, and the manifest records `AdapterMemoryBytes`/`AdapterMemorySource`;
 - `skipped_missing_assets`: declared required files absent.
+
+The capture and compare scripts work in both Windows PowerShell 5.1 and PowerShell 7: the
+capture reads the process handle before waiting so `ExitCode` is populated in 5.1, and timeout
+stops the started process tree by saved PID (`taskkill /PID <pid> /T /F`, `Kill()` fallback)
+rather than `Process.Kill($true)`.
 
 ## Compare Full Matrix
 
@@ -231,7 +242,30 @@ Other gates:
 -CandidateRoot PATH
 ```
 
-Success: `Comparison failures=0`, exit 0. `not_comparable` entries preserve documented reference skips.
+Final line:
+
+```text
+[baseline] Comparison failures=<n> compared=<n> not_comparable=<n> missing_candidate=<n>
+```
+
+Success is `Comparison failures=0` with `compared>0`, exit 0. Reference skips are counted in
+`not_comparable` and do not fail while `compared>0`. `different` and `missing_candidate` pairs
+increment `failures`. If nothing was compared (`compared=0`) the run fails (`failures` is at
+least 1 and exit code is 1); the JSON report records `Failures`, `Compared`, `NotComparable`,
+`MissingCandidate` and `NoComparisons`.
+
+When changing the baseline scripts, run both shells (x64 Release built first):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\CaptureVisualBaselines.ps1 -RunSet candidate -Cases voxel-streaming -Apis d3d11 -Force -OutputRoot .\build\baseline-ps51
+pwsh -NoProfile -File .\scripts\CaptureVisualBaselines.ps1 -RunSet candidate -Cases voxel-streaming -Apis d3d11 -Force -OutputRoot .\build\baseline-ps7
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\build\baseline-ps51\candidate -CandidateRoot .\build\baseline-ps7\candidate -OutputPath .\build\baseline-ps51-vs-ps7.json
+pwsh -NoProfile -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\build\baseline-ps51\candidate -CandidateRoot .\build\baseline-ps7\candidate -OutputPath .\build\baseline-ps51-vs-ps7-pwsh.json
+```
+
+Expected: `ExitCode=0`/`status=captured` and `Failed=0`; both comparisons print
+`Comparison failures=0 compared=1 not_comparable=0 missing_candidate=0`, exit 0. `-TimeoutSeconds 0`
+exercises the timeout tree stop (`status=timeout`, exit 1).
 
 ## Compare Arbitrary Dump Directories
 

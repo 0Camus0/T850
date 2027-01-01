@@ -222,13 +222,112 @@ function Get-NewDumpDirectory {
     return $after | Where-Object { $_.FullName -notin $Before } | Select-Object -First 1
 }
 
+function ConvertTo-UInt64MemoryBytes {
+    param($Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [byte[]]) {
+        if ($Value.Length -eq 0) { return $null }
+        [uint64]$bytes = 0
+        $count = [Math]::Min(8, $Value.Length)
+        for ($index = $count - 1; $index -ge 0; --$index) {
+            $bytes = ($bytes * 256) + [uint64]$Value[$index]
+        }
+        if ($bytes -gt 0) { return $bytes }
+        return $null
+    }
+    try {
+        $number = [int64]$Value
+        if ($number -lt 0) { $number = $number -band [int64]4294967295 }
+        if ($number -gt 0) { return [uint64]$number }
+    } catch {
+        return $null
+    }
+    return $null
+}
+
+function Get-MaximumAdapterMemoryBytes {
+    # Win32_VideoController.AdapterRAM is a uint32 and caps just under 4 GiB. The
+    # display-class registry value HardwareInformation.qwMemorySize is a 64-bit
+    # byte count on modern drivers; MemorySize is the older fallback. Choose the
+    # largest adapter; if nothing is readable the size is unknown.
+    param([string]$ClassRoot = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}')
+
+    $qwBytes = @()
+    $legacyBytes = @()
+    if (Test-Path -LiteralPath $ClassRoot) {
+        foreach ($adapterKey in @(Get-ChildItem -LiteralPath $ClassRoot -ErrorAction SilentlyContinue)) {
+            if ($adapterKey.PSChildName -notmatch '^\d{4}$') { continue }
+            $properties = Get-ItemProperty -LiteralPath $adapterKey.PSPath -ErrorAction SilentlyContinue
+            if ($null -eq $properties) { continue }
+            $qwProperty = $properties.PSObject.Properties['HardwareInformation.qwMemorySize']
+            if ($null -ne $qwProperty) {
+                $bytes = ConvertTo-UInt64MemoryBytes $qwProperty.Value
+                if ($null -ne $bytes) { $qwBytes += $bytes }
+            }
+            $legacyProperty = $properties.PSObject.Properties['HardwareInformation.MemorySize']
+            if ($null -ne $legacyProperty) {
+                $bytes = ConvertTo-UInt64MemoryBytes $legacyProperty.Value
+                if ($null -ne $bytes) { $legacyBytes += $bytes }
+            }
+        }
+    }
+    $selected = @()
+    $source = 'unknown'
+    if ($qwBytes.Count -gt 0) {
+        $selected = $qwBytes
+        $source = 'registry HardwareInformation.qwMemorySize'
+    } elseif ($legacyBytes.Count -gt 0) {
+        $selected = $legacyBytes
+        $source = 'registry HardwareInformation.MemorySize'
+    }
+    $maximum = $null
+    foreach ($bytes in $selected) {
+        if ($null -eq $maximum -or [uint64]$bytes -gt [uint64]$maximum) { $maximum = [uint64]$bytes }
+    }
+    return [pscustomobject]@{ Bytes = $maximum; Source = $source }
+}
+
+function Test-AdapterMemorySufficient {
+    param($DetectedBytes, [uint64]$RequiredBytes)
+    # An unknown size must not skip the case; run it and let the capture decide.
+    if ($null -eq $DetectedBytes) { return $true }
+    return [uint64]$DetectedBytes -ge $RequiredBytes
+}
+
+function Stop-ProcessTree {
+    param([Parameter(Mandatory = $true)][System.Diagnostics.Process]$Process)
+    # Kill only the process tree of the process object started above, by its
+    # saved PID. taskkill /PID has no /IM name matching and works in Windows
+    # PowerShell 5.1 and PowerShell 7; .NET Framework lacks Process.Kill($true).
+    if ($Process.HasExited) { return }
+    $rootPid = $Process.Id
+    if (Get-Command taskkill.exe -ErrorAction SilentlyContinue) {
+        & taskkill.exe /PID $rootPid /T /F 2>$null | Out-Null
+    } else {
+        try { $Process.Kill() } catch {}
+    }
+    if (-not $Process.HasExited) {
+        try { $Process.Kill() } catch {}
+    }
+    try { [void]$Process.WaitForExit(10000) } catch {}
+    if (-not $Process.HasExited) {
+        try { $Process.WaitForExit() } catch {}
+    }
+}
+
 New-Item -ItemType Directory -Path $runRoot -Force | Out-Null
 
 $gitCommit = (& git -C $sourceRoot rev-parse HEAD 2>$null)
 $gitStatus = @(& git -C $sourceRoot status --short 2>$null)
 $gpuInfo = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
     Select-Object Name, DriverVersion, AdapterRAM)
-$maximumAdapterRam = ($gpuInfo | Measure-Object AdapterRAM -Maximum).Maximum
+$adapterMemory = Get-MaximumAdapterMemoryBytes
+$maximumAdapterRam = $adapterMemory.Bytes
+$adapterMemorySource = $adapterMemory.Source
+$detectedAdapterMemoryBytes = if ($null -ne $maximumAdapterRam) { [uint64]$maximumAdapterRam } else { $null }
+if ($null -eq $maximumAdapterRam) {
+    Write-Host "[baseline] Adapter memory unknown ($adapterMemorySource); hardware-limited Vulkan cases will run."
+}
 $exeHash = (Get-FileHash -LiteralPath $ExePath -Algorithm SHA256).Hash
 $records = New-Object System.Collections.Generic.List[object]
 $failureCount = 0
@@ -254,19 +353,20 @@ foreach ($case in $caseDefinitions) {
             [uint64]$case.MinimumVulkanAdapterRam
         } else { 0 }
         if ($api -eq "vulkan" -and $minimumVulkanAdapterRam -gt 0 -and
-            [uint64]$maximumAdapterRam -lt $minimumVulkanAdapterRam) {
+            -not (Test-AdapterMemorySufficient $maximumAdapterRam $minimumVulkanAdapterRam)) {
             if (Test-Path -LiteralPath $caseDir) {
                 Remove-Item -LiteralPath $caseDir -Recurse -Force
             }
             $requiredGiB = [Math]::Round($minimumVulkanAdapterRam / 1GB, 1)
-            $detectedGiB = [Math]::Round([uint64]$maximumAdapterRam / 1GB, 1)
+            $detectedGiB = [Math]::Round(([uint64]$maximumAdapterRam) / 1GB, 1)
             Write-Warning "Skipping $($case.Id)/$api; requires ${requiredGiB} GiB VRAM, detected ${detectedGiB} GiB."
             $records.Add([pscustomobject]@{
                 Case = $case.Id
                 Api = $api
                 Status = "skipped_hardware_limit"
                 RequiredAdapterRamBytes = $minimumVulkanAdapterRam
-                DetectedAdapterRamBytes = [uint64]$maximumAdapterRam
+                DetectedAdapterRamBytes = $detectedAdapterMemoryBytes
+                AdapterMemorySource = $adapterMemorySource
                 Note = $case.Note
             })
             continue
@@ -334,10 +434,11 @@ foreach ($case in $caseDefinitions) {
         $started = Get-Date
         $process = Start-Process -FilePath $ExePath -ArgumentList $arguments -WorkingDirectory $exeDir `
             -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog -PassThru
+        $null = $process.Handle
         $completed = $process.WaitForExit($TimeoutSeconds * 1000)
         if (-not $completed) {
-            $process.Kill($true)
-            $process.WaitForExit()
+            Stop-ProcessTree -Process $process
+            $process.Dispose()
             $message = "Timed out after $TimeoutSeconds seconds."
             $failureCount++
             $records.Add([pscustomobject]@{
@@ -348,6 +449,7 @@ foreach ($case in $caseDefinitions) {
         }
         $process.WaitForExit()
         $exitCode = $process.ExitCode
+        $process.Dispose()
         $dumpDir = Get-NewDumpDirectory -Api $api -Before $before
         if ($exitCode -ne 0 -or -not $dumpDir) {
             $message = "ExitCode=$exitCode; new dump directory found=$([bool]$dumpDir)."
@@ -450,6 +552,8 @@ $manifest = [ordered]@{
     ShaderFlow = $ShaderFlow
     Apis = $Apis
     Gpu = $gpuInfo
+    AdapterMemoryBytes = $detectedAdapterMemoryBytes
+    AdapterMemorySource = $adapterMemorySource
     Captures = $records
 }
 $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8

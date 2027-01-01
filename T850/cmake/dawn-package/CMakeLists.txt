@@ -106,6 +106,9 @@ add_test(NAME WgslRecordedPermutationsSum COMMAND DawnShaderProbe "${shader_dire
   "${CMAKE_CURRENT_BINARY_DIR}/ctest-corpus-$<CONFIG>" corpus-sum ${T850_DAWN_PROBE_PARTS})
 set_tests_properties(WgslRecordedPermutationsSum PROPERTIES TIMEOUT 120)
 set_property(TEST WgslRecordedPermutationsSum PROPERTY DEPENDS ${corpus_part_tests})
+add_test(NAME WgslPartitionStaleResult COMMAND DawnShaderProbe "${shader_directory}"
+  "${CMAKE_CURRENT_BINARY_DIR}/ctest-partition-stale-$<CONFIG>" partition-stale-test)
+set_tests_properties(WgslPartitionStaleResult PROPERTIES TIMEOUT 120)
 option(T850_SHADER_GPU_TESTS "Run hardware HLSL/WGSL differential tests" OFF)
 if(T850_SHADER_GPU_TESTS)
   add_test(NAME DawnSurfaceLifecycle COMMAND DawnSurfaceProbe)
@@ -118,6 +121,8 @@ add_test(NAME DawnShaderCacheReset COMMAND ${CMAKE_COMMAND} -E rm -rf "${process
 set_tests_properties(DawnShaderCacheReset PROPERTIES FIXTURES_SETUP EmptyShaderCache)
 add_test(NAME DawnShaderCold COMMAND DawnShaderProbe "${shader_directory}" "${process_cache}" cold)
 set_tests_properties(DawnShaderCold PROPERTIES FIXTURES_REQUIRED EmptyShaderCache FIXTURES_SETUP WarmShaderCache)
+set_property(TEST DawnShaderCold PROPERTY DEPENDS DawnShaderCacheReset)
 add_test(NAME DawnShaderWarm COMMAND DawnShaderProbe "${shader_directory}" "${process_cache}" warm)
 set_tests_properties(DawnShaderWarm PROPERTIES FIXTURES_REQUIRED WarmShaderCache)
+set_property(TEST DawnShaderWarm PROPERTY DEPENDS DawnShaderCold)
 set_tests_properties(DawnShaderCache DawnShaderCold DawnShaderWarm PROPERTIES TIMEOUT 120)

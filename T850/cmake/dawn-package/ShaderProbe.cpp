@@ -16,12 +16,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 struct ProbeCacheRecord {
@@ -379,6 +381,19 @@ void WritePartitionResult(const std::filesystem::path& directory, const char* mo
   Require(static_cast<bool>(out), "Cannot flush partition result for " + directory.string());
 }
 
+void RemovePartitionResult(const std::filesystem::path& directory, const char* mode) {
+  // Each part clears only its own old result before doing any work, so a part
+  // that fails or never runs cannot leave an earlier run's result for the Sum
+  // test to accept. Other parts' files are untouched.
+  const auto path = directory / (std::string(mode) + "-result.txt");
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) throw std::runtime_error("Cannot create partition directory " + directory.string() + ": " + error.message());
+  std::filesystem::remove(path, error);
+  if (error && error != std::make_error_code(std::errc::no_such_file_or_directory))
+    throw std::runtime_error("Cannot remove old partition result " + path.string() + ": " + error.message());
+}
+
 size_t ParsePartitionNumber(const std::string& text, const std::string& field, const std::string& path) {
   size_t used = 0;
   unsigned long long value = 0;
@@ -428,6 +443,7 @@ std::vector<VertexPermutationTask> BuildVertexPermutationTasks() {
 
 PartitionResult CheckVertexPermutations(const std::filesystem::path& cacheDirectory,
                                         unsigned partIndex, unsigned partCount) {
+  RemovePartitionResult(cacheDirectory, "permutations");
   const char* flags[]{"USE_NORMALS", "USE_TANGENTS", "USE_BINORMALS", "USE_TEXCOORD0", "USE_TEXCOORD1", "USE_TEXCOORD2", "USE_TEXCOORD3"};
   const auto tasks = BuildVertexPermutationTasks();
   size_t begin = 0;
@@ -527,6 +543,7 @@ RecordedInventory LoadRecordedInventory() {
 
 PartitionResult CheckRecordedPermutations(const std::filesystem::path& cacheDirectory,
                                           unsigned partIndex, unsigned partCount) {
+  RemovePartitionResult(cacheDirectory, "corpus");
   const auto inventory = LoadRecordedInventory();
   const size_t totalEntries = inventory.permutations.size();
   size_t begin = 0;
@@ -620,6 +637,58 @@ void CheckRecordedPermutationsSum(const std::filesystem::path& root, unsigned pa
   Require(sumStages == totalEntries * 2, "Recorded permutation partition stage sum mismatch");
   std::cout << "Recorded permutation partition PASS: parts=" << partCount << " entries=" << sumEntries
             << " stages=" << sumStages << " totalEntries=" << totalEntries << '\n';
+}
+
+void CheckPartitionStaleResult(const std::filesystem::path& scratchRoot,
+                               const std::filesystem::path& shaderDirectory) {
+  // Write valid synthetic result files for every part, verify Sum accepts them,
+  // then run a part that fails before writing its new result. The part must have
+  // removed its old result first, so Sum must reject the stale set.
+  const unsigned partCount = 2;
+  const auto vertexTasks = BuildVertexPermutationTasks();
+  const auto inventory = LoadRecordedInventory();
+  const auto root = scratchRoot / "partition-stale";
+  std::error_code error;
+  std::filesystem::remove_all(root, error);
+  Require(!error, "Cannot clean stale-result scratch " + root.string());
+  std::filesystem::create_directories(root);
+
+  const auto writeParts = [&](const char* mode, size_t total) {
+    for (unsigned partIndex = 1; partIndex <= partCount; ++partIndex) {
+      size_t begin = 0;
+      size_t end = 0;
+      PartitionRange(total, partIndex, partCount, begin, end);
+      const size_t count = end - begin;
+      const size_t stages = std::string(mode) == "corpus" ? count * 2 : count;
+      WritePartitionResult(root / ("part" + std::to_string(partIndex)), mode,
+                           partIndex, partCount, count, stages, total);
+    }
+  };
+  const auto expectThrow = [](const char* label, const std::function<void()>& action) {
+    bool threw = false;
+    try { action(); } catch (const std::exception&) { threw = true; }
+    Require(threw, std::string("Expected failure: ") + label);
+  };
+
+  auto& locator = t850::ResourceLocator::Instance();
+  const auto missingShaders = root / "missing-shaders";
+  std::filesystem::create_directories(missingShaders);
+
+  writeParts("permutations", vertexTasks.size());
+  CheckVertexPermutationsSum(root, partCount);
+  locator.SetBasePath(missingShaders.string());
+  expectThrow("vertex part", [&] { CheckVertexPermutations(root / "part2", 2, partCount); });
+  locator.SetBasePath(shaderDirectory.string());
+  expectThrow("vertex sum after failed part", [&] { CheckVertexPermutationsSum(root, partCount); });
+
+  writeParts("corpus", inventory.permutations.size());
+  CheckRecordedPermutationsSum(root, partCount);
+  locator.SetBasePath(missingShaders.string());
+  expectThrow("corpus part", [&] { CheckRecordedPermutations(root / "part2", 2, partCount); });
+  locator.SetBasePath(shaderDirectory.string());
+  expectThrow("corpus sum after failed part", [&] { CheckRecordedPermutationsSum(root, partCount); });
+
+  std::cout << "Partition stale-result PASS: a failed part removes its old result before Sum\n";
 }
 
 void CheckCache(const ShaderRequest& request, const ShaderArtifact& cold) {
@@ -940,7 +1009,8 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: DawnShaderProbe <shader-directory> <cache-root> [flow [auto|wgsl|spirv] [shader-file]]\n"
       << "       DawnShaderProbe <shader-directory> <cache-root> <test|cold|warm|gpu|flow-test|compute-v1>\n"
       << "       DawnShaderProbe <shader-directory> <cache-root> <permutations|corpus> [part count]\n"
-      << "       DawnShaderProbe <shader-directory> <partition-root> <permutations-sum|corpus-sum> <count>\n";
+      << "       DawnShaderProbe <shader-directory> <partition-root> <permutations-sum|corpus-sum> <count>\n"
+      << "       DawnShaderProbe <shader-directory> <scratch-root> partition-stale-test\n";
     return 1;
   }
   int exitCode = 0;
@@ -948,6 +1018,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc >= 4 ? argv[3] : "flow";
     Require(mode == "test" || mode == "cold" || mode == "warm" || mode == "gpu" ||
             mode == "permutations" || mode == "corpus" || mode == "permutations-sum" || mode == "corpus-sum" ||
+            mode == "partition-stale-test" ||
             mode == "flow-test" || mode == "compute-v1" || mode == "flow", "Invalid test mode");
     unsigned partIndex = 1;
     unsigned partCount = 1;
@@ -959,6 +1030,8 @@ int main(int argc, char** argv) {
     } else if (mode == "permutations-sum" || mode == "corpus-sum") {
       Require(argc == 5, "Partition sum mode requires only <part-count>");
       partCount = ParseCliPart(argv[4], "part count");
+    } else if (mode == "partition-stale-test") {
+      Require(argc == 4, "partition-stale-test accepts no extra arguments");
     } else {
       Require(mode == "flow" || argc <= 4, "Only flow mode accepts a flow and optional shader file");
     }
@@ -992,6 +1065,10 @@ int main(int argc, char** argv) {
     }
     if (mode == "corpus-sum") {
       CheckRecordedPermutationsSum(cacheRoot, partCount);
+      return 0;
+    }
+    if (mode == "partition-stale-test") {
+      CheckPartitionStaleResult(cacheRoot, std::filesystem::path(argv[1]));
       return 0;
     }
     Require(t850::ShaderDiskCache::ContentHash("abc") == "a9993e364706816aba3e25717850c26c9cd0d89d", "Cache digest known-answer failure");

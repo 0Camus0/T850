@@ -265,6 +265,11 @@ namespace t8ditor {
     bool m_terrainSelfTestRequestPlay = false;
     std::string m_terrainSelfTestPath;
     std::optional<t850::scene::SceneHeightmapDesc> m_terrainSelfTestExpected;
+    std::size_t m_terrainGizmoCameraCount = 0;
+    std::size_t m_terrainGizmoLightCount = 0;
+    uint64_t m_terrainGizmoDragHash = 0;
+    int m_terrainShadowStep = 0;
+    int m_terrainShadowWait = 0;
     bool m_terrainBrushEnabled = false;
     bool m_placementMode = false;
     bool m_showPlacementGrid = true;

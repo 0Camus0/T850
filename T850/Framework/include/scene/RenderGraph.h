@@ -153,6 +153,8 @@ namespace t850 {
 
     // Drop the cached shadow-map key so the next Execute redraws every shadow pass.
     void InvalidateShadowCache();
+    // True when the last Execute skipped unchanged shadow passes.
+    bool ShadowCacheKeptLastFrame() const { return m_shadowCacheKeptLastFrame; }
 
     // Runtime pass enable/disable (a change invalidates the shadow-map cache)
     void DisablePass(const std::string& name) {

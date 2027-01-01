@@ -44,6 +44,7 @@ public:
 	void ProcessInput();
 	void ResetApplication();
   void ChangeAPI(GraphicsApi::E api);
+  void RequestQuit() override { m_alive = false; }
 
 	bool	m_alive;
   SDL_Window* m_pWindow;

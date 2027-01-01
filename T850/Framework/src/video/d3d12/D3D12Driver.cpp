@@ -444,10 +444,13 @@ namespace t850 {
       LONG(x + w),
       LONG(y + h)
     };
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
+    // Record only while a frame's command list is open. Editor close resets the
+    // viewport after the final Submit (e.g. ClosePlayScene/CloseMeshEditor); issuing
+    // RSSetViewports/RSSetScissorRects on the closed list trips the D3D12 debug layer.
+    if (m_frameStarted && m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer]) {
       m_commandLists[m_currentBackBuffer]->RSSetViewports(1, &m_viewport);
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
       m_commandLists[m_currentBackBuffer]->RSSetScissorRects(1, &m_scissorRect);
+    }
   }
 
   void D3D12Driver::SetScissorRect(int x, int y, int w, int h) {
@@ -455,7 +458,7 @@ namespace t850 {
       return;
 
     m_scissorRect = { LONG(x), LONG(y), LONG(x + w), LONG(y + h) };
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
+    if (m_frameStarted && m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
       m_commandLists[m_currentBackBuffer]->RSSetScissorRects(1, &m_scissorRect);
   }
 

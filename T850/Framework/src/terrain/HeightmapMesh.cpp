@@ -17,6 +17,26 @@
 
 namespace t850 {
 
+namespace {
+uint64_t HashPlacementBytes(uint64_t hash, const void* data, std::size_t size) {
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  for (std::size_t i = 0; i < size; ++i) {
+    hash ^= static_cast<uint64_t>(bytes[i]);
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+template <typename T>
+uint64_t HashPlacementValue(uint64_t hash, const T& value) {
+  return HashPlacementBytes(hash, &value, sizeof(value));
+}
+uint64_t HashPlacementString(uint64_t hash, const std::string& value) {
+  const uint64_t size = static_cast<uint64_t>(value.size());
+  hash = HashPlacementValue(hash, size);
+  return size ? HashPlacementBytes(hash, value.data(), static_cast<std::size_t>(size)) : hash;
+}
+} // namespace
+
 struct HeightmapMesh::PlacementModel {
   PrimitiveManager primitives;
   RenderMesh* mesh = nullptr;
@@ -212,23 +232,74 @@ bool HeightmapMesh::ReplaceTerrain(const scene::SceneHeightmapDesc& desc, std::s
   Info[0].bounds.max = full.localBounds.vMax;
   m_lodDistance = desc.lod_distance;
   m_activeLod = 0;
+  uint64_t placementHash = 1469598103934665603ull;
+  placementHash = HashPlacementValue(placementHash, static_cast<uint64_t>(m_placementVisuals.size()));
+  for (const PlacementInstance& visual : m_placementVisuals) {
+    placementHash = HashPlacementString(placementHash, visual.id);
+    placementHash = HashPlacementBytes(placementHash, visual.localTransform.m, sizeof(visual.localTransform.m));
+    placementHash = HashPlacementValue(placementHash, reinterpret_cast<uintptr_t>(visual.model.get()));
+    if (!visual.model) continue;
+    placementHash = HashPlacementValue(placementHash, reinterpret_cast<uintptr_t>(visual.model->mesh));
+    const scene::ScenePlacementVisualDesc& descriptor = visual.model->descriptor;
+    placementHash = HashPlacementString(placementHash, descriptor.mesh);
+    placementHash = HashPlacementString(placementHash, descriptor.animation);
+    placementHash = HashPlacementValue(placementHash, static_cast<uint64_t>(descriptor.hidden_geometry.size()));
+    for (uint32_t hidden : descriptor.hidden_geometry)
+      placementHash = HashPlacementValue(placementHash, hidden);
+    placementHash = HashPlacementValue(placementHash, descriptor.yaw_degrees);
+    placementHash = HashPlacementValue(placementHash, static_cast<uint8_t>(descriptor.animate ? 1u : 0u));
+    placementHash = HashPlacementValue(placementHash, static_cast<uint8_t>(descriptor.loop ? 1u : 0u));
+    placementHash = HashPlacementValue(placementHash, descriptor.animation_speed);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMin.x);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMin.y);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMin.z);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMax.x);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMax.y);
+    placementHash = HashPlacementValue(placementHash, visual.model->referenceBounds.vMax.z);
+  }
+  m_placementStateHash = placementHash;
+  ++m_geometryRevision;
   return true;
+}
+
+bool HeightmapMesh::MayDrawInPass(uint8_t pass) const {
+  // ReplaceTerrain() fills the base Info with empty SubSets, so RenderMesh's
+  // subset scan would always say no and the deferred graph would skip terrain.
+  // Ask the LOD and placement-visual meshes that Draw() actually renders instead.
+  for (const auto& lod : m_lods) {
+    if (lod && lod->MayDrawInPass(pass)) return true;
+  }
+  for (const auto& visual : m_placementVisuals) {
+    if (visual.model && visual.model->mesh && visual.model->mesh->MayDrawInPass(pass)) return true;
+  }
+  return false;
+}
+
+uint32_t HeightmapMesh::ActiveLodFor(const ::Camera* camera, const XMATRIX44* world) const {
+  if (m_lods.empty()) return 0;
+  if (m_editing) return 0;
+  float distance = 0.0f;
+  if (camera && world) {
+    const auto center = t850::TransformPoint(m_lods.front()->LocalBounds().Center(), *world);
+    distance = std::hypot(std::hypot(center.x - camera->Eye.x, center.z - camera->Eye.z), center.y - camera->Eye.y);
+  }
+  return SelectTerrainLod(distance, m_lodDistance, static_cast<uint32_t>(m_lods.size()));
 }
 
 void HeightmapMesh::Draw(float* world, float* viewProjection) {
   if (m_lods.empty() || !pScProp) return;
   const Camera* camera = pScProp->GetPrimaryCamera();
-  float distance = 0.0f;
-  if (camera && world) {
-    XMATRIX44 matrix;
-    std::copy_n(world, 16, &matrix.m[0][0]);
-    const auto center = t850::TransformPoint(m_lods.front()->LocalBounds().Center(), matrix);
-    distance = std::hypot(std::hypot(center.x - camera->Eye.x, center.z - camera->Eye.z), center.y - camera->Eye.y);
+  XMATRIX44 worldMatrix;
+  const XMATRIX44* worldPtr = nullptr;
+  if (world) {
+    std::copy_n(world, 16, &worldMatrix.m[0][0]);
+    worldPtr = &worldMatrix;
   }
-  m_activeLod = m_editing ? 0 : SelectTerrainLod(distance, m_lodDistance, static_cast<uint32_t>(m_lods.size()));
+  m_activeLod = ActiveLodFor(camera, worldPtr);
   auto& mesh = *m_lods[m_activeLod];
   mesh.CopyRenderStateFrom(*this);
   mesh.Draw(world, viewProjection);
+  mesh.SetForwardPassDrawsAll(false);
   XMATRIX44 terrainWorld;
   terrainWorld.Identity();
   if (world) std::copy_n(world, 16, &terrainWorld.m[0][0]);
@@ -237,6 +308,7 @@ void HeightmapMesh::Draw(float* world, float* viewProjection) {
     auto& model = *visual.model->mesh;
     model.CopyRenderStateFrom(*this);
     model.Draw(&transform.m[0][0], viewProjection);
+    model.SetForwardPassDrawsAll(false);
   }
   T8_TELEMETRY_SET("terrain.render_lod", m_activeLod);
   T8_TELEMETRY_ADD("terrain.render_triangles", static_cast<double>(mesh.IndexCount() / 3));
@@ -264,6 +336,11 @@ std::vector<std::string> HeightmapMesh::PlacementAnimationNames(std::string_view
 RenderSkinnedMesh* HeightmapMesh::PlacementSkinnedMesh(std::string_view id) const {
   for (const auto& visual : m_placementVisuals) if (visual.id == id) return dynamic_cast<RenderSkinnedMesh*>(visual.model->mesh);
   return nullptr;
+}
+
+const RenderSkinnedMesh* HeightmapMesh::PlacementSkinnedMeshAt(std::size_t index) const {
+  if (index >= m_placementVisuals.size() || !m_placementVisuals[index].model) return nullptr;
+  return dynamic_cast<const RenderSkinnedMesh*>(m_placementVisuals[index].model->mesh);
 }
 
 RenderMesh* HeightmapMesh::PlacementMesh(std::string_view id) const {
@@ -332,6 +409,8 @@ void HeightmapMesh::Destroy() {
   xFile = nullptr;
   m_database.reset();
   Info.clear();
+  m_placementStateHash = 0;
+  ++m_geometryRevision;
 }
 
 }

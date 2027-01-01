@@ -107,7 +107,6 @@ namespace {
 
 namespace {
 int DaySceneMain(int arg, char** args) try {
-  t850::InstallUnattendedCrtReportHook();
   t850::Config defaultConfig;
   t850::g_config = defaultConfig;
 
@@ -478,6 +477,8 @@ int DaySceneMain(int arg, char** args) try {
   }
 #endif
   t850::config::ValidateConfig(t850::g_config);
+  // Install only after the config and CLI have decided --unattended.
+  t850::InstallUnattendedCrtReportHook();
   if (t850::g_config.flags.benchmarkMatrix) {
     t850::g_config.api = t850::g_config.benchmarkPaired ? "d3d12" : "d3d11";
     if (!t850::g_config.benchmarkPaired) {

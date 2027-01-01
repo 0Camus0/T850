@@ -36,10 +36,10 @@
 namespace t8ditor {
 
 // ── Module state ──────────────────────────────────────
-// Heap-owned on purpose: the frame-dump automation leaves through exit(0), which
-// runs static destructors. A static ImGuiSystem would then call Shutdown() and log
-// through EditorLogCallback after s_logMutex has already been destroyed, and libc++
-// throws "mutex lock failed" from std::mutex::lock.
+// Heap-owned on purpose: shutdown is explicit in DestroyAssets (ImGuiShutdown) and
+// must not depend on static-destructor order relative to the log callback mutex.
+// A static ImGuiSystem would call Shutdown() at exit and log through
+// EditorLogCallback after s_logMutex has already been destroyed.
 static t850::ImGuiSystem& EditorImGuiSystem() {
   static t850::ImGuiSystem* system = new t850::ImGuiSystem();
   return *system;

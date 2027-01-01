@@ -69,7 +69,13 @@ namespace t850 {
       m_fParallaxShadowSoftness = source.m_fParallaxShadowSoftness;
       m_fParallaxShadowStrength = source.m_fParallaxShadowStrength;
       m_fParallaxShadowEnabled = source.m_fParallaxShadowEnabled;
+      m_forwardPassDrawsAll = source.m_forwardPassDrawsAll;
     }
+    // Direct forward fallbacks (backends without the deferred graph) draw every
+    // material in one FORWARD pass; the deferred graph keeps FORWARD for transparent
+    // subsets only.
+    void SetForwardPassDrawsAll(bool enabled) { m_forwardPassDrawsAll = enabled; }
+    bool ForwardPassDrawsAll() const { return m_forwardPassDrawsAll; }
     SceneProps				*pScProp;
   protected:
     void SetGlobalKey(ShaderKey k) { gKey = k; }
@@ -100,6 +106,7 @@ namespace t850 {
     Texture*			     EnvMap;
     // Set by PrimitiveInst::Draw for the duration of one instance draw.
     bool m_instanceMaterialMaps = false;
+    bool m_forwardPassDrawsAll = false;
     ShaderKey gKey;
     float m_brightness;
 	float m_fParallaxLowSamples;

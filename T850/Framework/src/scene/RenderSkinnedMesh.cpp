@@ -38,16 +38,22 @@ namespace t850 {
 
   namespace {
     bool IsForwardOnlySubset(const RenderMesh::SubSetInfo& subInfo) {
+      // Match RenderMesh: MaterialAsset is the source of truth when present.
+      if (const MaterialAsset* mat = subInfo.matAsset) {
+        const MaterialParams& mp = mat->params;
+        return mp.alphaMode == 2 || mp.transmissionFactor > 0.0f;
+      }
       return subInfo.AlphaMode == 2 || subInfo.TransmissionFactor > 0.0f;
     }
 
-    bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass) {
+    bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass,
+                                bool forwardDrawsAll = false) {
       const bool forwardOnly = IsForwardOnlySubset(subInfo);
       if (pass == PassType::GBUFFER || pass == PassType::SHADOW_MAP || pass == PassType::RADIAL_DEPTH) {
         return !forwardOnly;
       }
       if (pass == PassType::FORWARD) {
-        return forwardOnly;
+        return forwardDrawsAll || forwardOnly;
       }
       return true;
     }
@@ -65,8 +71,17 @@ namespace t850 {
       return dx*dx + dy*dy + dz*dz;
     }
 
-    int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
-      return subInfo.TransmissionFactor > 0.0f ? 0 : 1;
+    int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo, bool forwardDrawsAll = false) {
+      const bool transmission = [&]() {
+        if (const MaterialAsset* mat = subInfo.matAsset) {
+          return mat->params.transmissionFactor > 0.0f;
+        }
+        return subInfo.TransmissionFactor > 0.0f;
+      }();
+      if (!forwardDrawsAll) return transmission ? 0 : 1;
+      // One-pass forward fallback: opaque/masked first, then transmission, then blend.
+      if (!IsForwardOnlySubset(subInfo)) return 0;
+      return transmission ? 1 : 2;
     }
 
     int NonForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
@@ -88,11 +103,12 @@ namespace t850 {
       return hasMaskedSubset ? 1 : 0;
     }
 
-    int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo) {
-      int group = 2;
+    int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo, bool forwardDrawsAll = false) {
+      int group = forwardDrawsAll ? 3 : 2;
       for (const auto& subInfo : meshInfo.SubSets) {
-        if (IsForwardOnlySubset(subInfo)) {
-          int subsetGroup = ForwardSubsetGroup(subInfo);
+        if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                            : IsForwardOnlySubset(subInfo)) {
+          int subsetGroup = ForwardSubsetGroup(subInfo, forwardDrawsAll);
           if (subsetGroup < group)
             group = subsetGroup;
         }
@@ -100,10 +116,12 @@ namespace t850 {
       return group;
     }
 
-    float GeometryForwardDistanceSq(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye) {
+    float GeometryForwardDistanceSq(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye,
+                                    bool forwardDrawsAll = false) {
       float distanceSq = -1.0f;
       for (const auto& subInfo : meshInfo.SubSets) {
-        if (IsForwardOnlySubset(subInfo)) {
+        if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                            : IsForwardOnlySubset(subInfo)) {
           float subsetDistanceSq = SubsetDistanceSqToCamera(subInfo, world, eye);
           if (subsetDistanceSq > distanceSq)
             distanceSq = subsetDistanceSq;
@@ -1257,6 +1275,7 @@ namespace t850 {
     m_totalSubsets = m_drawnSubsets = m_culledMeshes = 0;
 
     uint8_t currentPass = gKey.getPass();
+    const bool forwardDrawsAll = m_forwardPassDrawsAll && currentPass == PassType::FORWARD;
     MeshDrawStateTracker& tracker = MeshDrawStateTracker::Get();
     const bool ownsScope = !tracker.InScope();
     if (ownsScope) tracker.Begin();
@@ -1273,12 +1292,12 @@ namespace t850 {
     if (currentPass == PassType::FORWARD) {
       std::stable_sort(geometryOrder.begin(), geometryOrder.end(),
         [&](std::size_t a, std::size_t b) {
-          int groupA = GeometryForwardGroup(Info[a]);
-          int groupB = GeometryForwardGroup(Info[b]);
+          int groupA = GeometryForwardGroup(Info[a], forwardDrawsAll);
+          int groupB = GeometryForwardGroup(Info[b], forwardDrawsAll);
           if (groupA != groupB)
             return groupA < groupB;
-          float da = GeometryForwardDistanceSq(Info[a], transform, pActualCamera->Eye);
-          float db = GeometryForwardDistanceSq(Info[b], transform, pActualCamera->Eye);
+          float da = GeometryForwardDistanceSq(Info[a], transform, pActualCamera->Eye, forwardDrawsAll);
+          float db = GeometryForwardDistanceSq(Info[b], transform, pActualCamera->Eye, forwardDrawsAll);
           return da > db;
         });
       } else if (currentPass == PassType::GBUFFER || currentPass == PassType::SHADOW_MAP || currentPass == PassType::RADIAL_DEPTH) {
@@ -1348,8 +1367,8 @@ namespace t850 {
       std::stable_sort(drawOrder.begin(), drawOrder.end(),
         [&](std::size_t a, std::size_t b) {
           if (currentPass == PassType::FORWARD) {
-            int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a]);
-            int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b]);
+            int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a], forwardDrawsAll);
+            int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b], forwardDrawsAll);
             if (groupA != groupB)
               return groupA < groupB;
             float da = SubsetDistanceSqToCamera(it_MeshInfo->SubSets[a], transform, pActualCamera->Eye);
@@ -1372,7 +1391,7 @@ namespace t850 {
         m_totalSubsets++;
         SubSetInfo *sub_info = &it_MeshInfo->SubSets[k];
 
-        if (!ShouldDrawSubsetInPass(*sub_info, currentPass))
+        if (!ShouldDrawSubsetInPass(*sub_info, currentPass, forwardDrawsAll))
           continue;
 
         // Bind-pose CPU AABBs are not conservative for GPU-skinned vertices.
@@ -1472,6 +1491,12 @@ namespace t850 {
 
         s = g_pBaseDriver->GetShader(finalKey, m_shaderFamily);
         if (!s) continue;
+
+        // Match RenderMesh's one-pass forward fallback blend selection.
+        if (forwardDrawsAll) {
+          g_pBaseDriver->SetBlendState(IsForwardOnlySubset(*sub_info)
+              ? BaseDriver::ALPHA_BLEND : BaseDriver::BLEND_OPAQUE);
+        }
 
         BaseDriver::FaceCulling prevCull = g_pBaseDriver->m_FaceCulling;
         bool changedCull = sub_info->DoubleSided && prevCull != BaseDriver::FRONT_AND_BACK;

@@ -42,6 +42,7 @@ namespace t850 {
     void ProcessInput();
     void ResetApplication();
     void ChangeAPI(GraphicsApi::E api);
+    void RequestQuit() override { m_alive = false; }
     bool ResizeApplicationWindow(int width, int height);
     bool WasInterrupted() const override { return m_interrupted; }
     const char* InterruptReason() const override { return m_interruptReason; }

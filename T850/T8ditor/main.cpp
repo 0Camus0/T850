@@ -51,7 +51,6 @@ static t850::AppBase*       g_pApp       = nullptr;
 static t850::RootFramework* g_pFramework = nullptr;
 
 int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
-  t850::InstallUnattendedCrtReportHook();
   g_args.clear();
   for (int i = 0; i < argc; ++i) {
     g_args.emplace_back(argv[i]);
@@ -154,6 +153,9 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
   // editor window. --unattended is also accepted explicitly above.
   if (dumpFrame >= 0 || terrainSelfTest || extensionSelfTest || !tutorialStep.empty())
     t850::g_config.unattended = true;
+
+  // Install only after --unattended and the automatic editor modes above.
+  t850::InstallUnattendedCrtReportHook();
 
   if (!logFile.empty()) {
     t850::g_config.logFile = logFile;

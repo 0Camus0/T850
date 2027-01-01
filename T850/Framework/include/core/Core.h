@@ -111,6 +111,10 @@ namespace t850 {
     virtual void ProcessInput() = 0;
     virtual void ResetApplication() = 0;
     virtual void ChangeAPI(GraphicsApi::E api) = 0;
+    // Ask the framework loop to stop after the frame currently being processed
+    // completes its normal submit/swap. Unlike exit(), this keeps OnDestroyApplication
+    // and DestroyAssets running before main() returns.
+    virtual void RequestQuit() {}
 
     // True when UpdateApplication() stopped because of a user quit request
     // (window close, Escape, gamepad back or SIGINT/SIGTERM) rather than normal

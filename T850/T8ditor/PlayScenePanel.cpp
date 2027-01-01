@@ -137,6 +137,7 @@ void EditorApp::RestoreEditorStateAfterPlay() {
   }
 
   g_cameras.clear();
+  g_lights.clear();
   for (const auto& cd : sf.cameras) {
     SceneCamera c;
     c.name = cd.name;
@@ -158,7 +159,6 @@ void EditorApp::RestoreEditorStateAfterPlay() {
           ? m_playScenePreviousActiveCameraIdx
           : -1;
 
-  g_lights.clear();
   for (const auto& ld : sf.lights) {
     SceneLight l;
     l.name = ld.name;

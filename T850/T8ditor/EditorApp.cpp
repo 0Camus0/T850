@@ -375,37 +375,10 @@ namespace {
     return oss.str();
   }
 
-  void ReleaseGizmoCache(GizmoCache& cache) {
-    if (cache.vb) {
-      cache.vb->release();
-      cache.vb = nullptr;
-    }
-    if (cache.ib) {
-      cache.ib->release();
-      cache.ib = nullptr;
-    }
-    cache.count = 0;
-    cache.hash = 0;
-  }
-
-  void ReleaseGizmoCaches(std::vector<GizmoCache>& caches) {
-    for (GizmoCache& cache : caches) {
-      ReleaseGizmoCache(cache);
-    }
-    caches.clear();
-  }
-
-  void ReleaseNavMeshClassificationGizmos() {
+  void ResetNavMeshClassificationGizmos() {
     for (GizmoCache& cache : g_navMeshClassificationGizmos) {
-      ReleaseGizmoCache(cache);
+      cache.Reset();
     }
-  }
-
-  void ReleaseCameraGizmoCaches(std::vector<SceneCamera>& cameras) {
-    for (SceneCamera& camera : cameras) {
-      ReleaseGizmoCache(camera.gizmo);
-    }
-    cameras.clear();
   }
 
   class EditorSceneStateCommand : public UndoCommand {
@@ -2748,7 +2721,7 @@ void EditorApp::ResetEditorNavMeshState(bool keepSettings) {
   m_editorNavMeshDebugShapeMode = 0;
   m_editorNavMeshLastBuildMs = 0.0f;
   m_editorNavMeshDirty = false;
-  ReleaseGizmoCaches(g_navMeshVolumeGizmos);
+  g_navMeshVolumeGizmos.clear();
   m_editorNavMeshVolumes.clear();
   m_editorNavMeshLinks.clear();
   m_editorNavMeshRuntimeMode = "build_cached";
@@ -2780,14 +2753,13 @@ void EditorApp::InvalidateEditorNavMeshClassification() {
   m_editorNavMeshClassification = t850::navigation::NavMeshClassificationResult{};
   m_editorSelectedNavTriangle = -1;
   m_editorSelectedNavTriangles.clear();
-  ReleaseNavMeshClassificationGizmos();
+  ResetNavMeshClassificationGizmos();
 }
 
 bool EditorApp::DeleteSelectedNavAuthoringChild() {
   if (m_editorSelectedNavVolume >= 0 &&
       m_editorSelectedNavVolume < static_cast<int>(m_editorNavMeshVolumes.size())) {
     if (m_editorSelectedNavVolume < static_cast<int>(g_navMeshVolumeGizmos.size())) {
-      ReleaseGizmoCache(g_navMeshVolumeGizmos[static_cast<std::size_t>(m_editorSelectedNavVolume)]);
       g_navMeshVolumeGizmos.erase(g_navMeshVolumeGizmos.begin() + m_editorSelectedNavVolume);
     }
     m_editorNavMeshVolumes.erase(m_editorNavMeshVolumes.begin() + m_editorSelectedNavVolume);
@@ -2819,7 +2791,7 @@ bool EditorApp::UpdateEditorNavMeshClassification() {
   m_editorNavMeshClassificationDirty = false;
   m_editorNavMeshClassificationReady = false;
   m_editorNavMeshClassification = t850::navigation::NavMeshClassificationResult{};
-  ReleaseNavMeshClassificationGizmos();
+  ResetNavMeshClassificationGizmos();
 
   if (g_objects.empty()) {
     return false;
@@ -3042,13 +3014,14 @@ void EditorApp::DrawNavMeshClassificationOverlay(EditorLineRenderer& lines, cons
         continue;
       }
       GizmoCache& cache = g_navMeshClassificationGizmos[bucketIndex];
-      cache.vb = EditorLineRenderer::CreatePositionVB(
-          bucket.vertices.data(),
-          static_cast<unsigned>(bucket.vertices.size() / 4u));
-      cache.ib = EditorLineRenderer::CreateIndexBuffer32(
-          bucket.indices.data(),
+      cache.Replace(
+          EditorLineRenderer::CreatePositionVB(
+              bucket.vertices.data(),
+              static_cast<unsigned>(bucket.vertices.size() / 4u)),
+          EditorLineRenderer::CreateIndexBuffer32(
+              bucket.indices.data(),
+              static_cast<unsigned>(bucket.indices.size())),
           static_cast<unsigned>(bucket.indices.size()));
-      cache.count = static_cast<unsigned>(bucket.indices.size());
     }
   }
 
@@ -3155,7 +3128,7 @@ bool EditorApp::CreateEditorNavMesh() {
           &error)) {
     m_editorNavMeshClassificationReady = true;
     m_editorNavMeshClassificationDirty = false;
-    ReleaseNavMeshClassificationGizmos();
+    ResetNavMeshClassificationGizmos();
   }
 
   t850::navigation::NavMesh builtNavMesh;
@@ -3202,7 +3175,7 @@ void EditorApp::DestroyEditorNavMesh() {
   m_editorNavMeshAuthored = false;
   m_editorNavMeshLastBuildMs = 0.0f;
   m_editorNavMeshDirty = false;
-  ReleaseGizmoCaches(g_navMeshVolumeGizmos);
+  g_navMeshVolumeGizmos.clear();
   m_editorNavMeshVolumes.clear();
   m_editorNavMeshLinks.clear();
   m_editorNavMeshRuntimeMode = "build_cached";
@@ -3659,12 +3632,12 @@ void EditorApp::DrawNavMeshAuthoringPanel() {
   }
 
   if (ImGui::SliderFloat("Debug Vertical Offset", &m_editorNavMeshDebugOffset, 0.0f, 0.25f, "%.3f")) {
-    ReleaseNavMeshClassificationGizmos();
+    ResetNavMeshClassificationGizmos();
   }
   bool showAsNodes = m_editorNavMeshDebugShapeMode == 1;
   if (ImGui::Checkbox("Show as Nodes", &showAsNodes)) {
     m_editorNavMeshDebugShapeMode = showAsNodes ? 1 : 0;
-    ReleaseNavMeshClassificationGizmos();
+    ResetNavMeshClassificationGizmos();
   }
   ImGui::SameLine();
   if (ImGui::Checkbox("Source Preview Overlay", &m_editorNavMeshShowSourcePreview)) {
@@ -3798,7 +3771,7 @@ void EditorApp::DrawNavMeshAuthoringPanel() {
     if (ImGui::Button("Clear Triangle Selection")) {
       m_editorSelectedNavTriangle = -1;
       m_editorSelectedNavTriangles.clear();
-      ReleaseNavMeshClassificationGizmos();
+      ResetNavMeshClassificationGizmos();
     }
     if (ImGui::Button("Exclude Selected Triangle")) {
       CreateNavVolumeFromSelectedTriangles("exclude");
@@ -4962,13 +4935,13 @@ void EditorApp::ApplyEditorUndoState(const EditorUndoState& state) {
   InvalidateSceneObjectTransformSnapshots();
   g_cameras.clear();
   g_lights.clear();
-  ReleaseCameraGizmoCaches(g_lightCameraGizmoCameras);
+  g_lightCameraGizmoCameras.clear();
   g_lightCameras.clear();
   g_cameraAnimations.clear();
-  ReleaseGizmoCache(g_godRaysVolumeGizmo);
+  g_godRaysVolumeGizmo.Reset();
   g_godRaysVolume = t850::scene::SceneGodRaysVolumeDesc{};
   g_splines.clear();
-  ReleaseGizmoCaches(g_splineGizmos);
+  g_splineGizmos.clear();
   g_selectedIdx = -1;
   g_selectedSplinePoint = -1;
   g_selectionType = 0;
@@ -5077,7 +5050,7 @@ void EditorApp::ApplyEditorUndoState(const EditorUndoState& state) {
   g_gameGroups = sf.game_groups;
   g_gameLogicSettings = sf.game_logic_settings;
   g_splines = sf.splines;
-  ReleaseCameraGizmoCaches(g_lightCameraGizmoCameras);
+  g_lightCameraGizmoCameras.clear();
   g_lightCameras = sf.light_cameras;
   g_cameraAnimations = sf.camera_animations;
   g_godRaysVolume = sf.god_rays_volume.value_or(t850::scene::SceneGodRaysVolumeDesc{});
@@ -7041,13 +7014,18 @@ void EditorApp::DestroyAssets() {
 
   DestroyAllObjectRagdolls();
   DestroyAllPhysicsEntities(m_physics);
+  // Global authoring template owns an EditorMesh (GPU wireframe buffers); release it
+  // before the driver is destroyed instead of from its static destructor at exit.
+  g_meshCharacterAuthoringTemplate = PhysicsSceneEntity{};
+  g_meshCharacterAuthoringInitialized = false;
+  g_meshCharacterAuthoringSourceIndex = -1;
   DestroyEditorNavMesh();
   m_editorNavMeshDebugRenderer.Destroy();
   if (m_editorNavLinkOverlayVB) { m_editorNavLinkOverlayVB->release(); m_editorNavLinkOverlayVB = nullptr; }
   if (m_editorNavLinkOverlayIB) { m_editorNavLinkOverlayIB->release(); m_editorNavLinkOverlayIB = nullptr; }
-  ReleaseGizmoCache(g_gameOverlayCircleGizmo);
-  ReleaseGizmoCache(g_gameOverlayGroupLinesGizmo);
-  ReleaseGizmoCache(g_gameOverlayHealthLinesGizmo);
+  g_gameOverlayCircleGizmo.Reset();
+  g_gameOverlayGroupLinesGizmo.Reset();
+  g_gameOverlayHealthLinesGizmo.Reset();
   m_gameOverlayText.Destroy();
   m_physicsDebug.Destroy();
   m_primMgr.DestroyPrimitives();
@@ -7055,13 +7033,13 @@ void EditorApp::DestroyAssets() {
   InvalidateSceneObjectTransformSnapshots();
   g_cameras.clear();
   g_lights.clear();
-  ReleaseCameraGizmoCaches(g_lightCameraGizmoCameras);
+  g_lightCameraGizmoCameras.clear();
   g_lightCameras.clear();
   g_cameraAnimations.clear();
-  ReleaseGizmoCache(g_godRaysVolumeGizmo);
+  g_godRaysVolumeGizmo.Reset();
   g_godRaysVolume = t850::scene::SceneGodRaysVolumeDesc{};
   g_splines.clear();
-  ReleaseGizmoCaches(g_splineGizmos);
+  g_splineGizmos.clear();
   g_selectedIdx = -1;
   g_selectedSplinePoint = -1;
   g_selectionType = 0;
@@ -7086,6 +7064,8 @@ void EditorApp::DestroyAssets() {
   g_skyboxPrimId = -1;
   g_skyboxReady = false;
   t850::MeshAssetCache::Get().Clear();
+  m_renderResources.Clear();
+  m_mesh.Destroy();
   m_gizmo.Destroy();
   m_grid.Destroy();
   m_terrainGridBatch.geometry.Destroy();
@@ -7413,13 +7393,13 @@ void EditorApp::LoadPendingScene() {
         InvalidateSceneObjectTransformSnapshots();
         g_cameras.clear();
         g_lights.clear();
-        ReleaseCameraGizmoCaches(g_lightCameraGizmoCameras);
+        g_lightCameraGizmoCameras.clear();
         g_lightCameras.clear();
         g_cameraAnimations.clear();
-        ReleaseGizmoCache(g_godRaysVolumeGizmo);
+        g_godRaysVolumeGizmo.Reset();
         g_godRaysVolume = t850::scene::SceneGodRaysVolumeDesc{};
         g_splines.clear();
-        ReleaseGizmoCaches(g_splineGizmos);
+        g_splineGizmos.clear();
         g_selectedIdx = -1;
         g_selectedSplinePoint = -1;
         g_selectionType = 0;
@@ -7563,7 +7543,7 @@ void EditorApp::LoadPendingScene() {
       g_gameGroups = sf.game_groups;
       g_gameLogicSettings = sf.game_logic_settings;
       g_splines = sf.splines;
-      ReleaseCameraGizmoCaches(g_lightCameraGizmoCameras);
+      g_lightCameraGizmoCameras.clear();
       g_lightCameras = sf.light_cameras;
       g_cameraAnimations = sf.camera_animations;
       g_godRaysVolume = sf.god_rays_volume.value_or(t850::scene::SceneGodRaysVolumeDesc{});
@@ -8400,9 +8380,79 @@ void EditorApp::RunTerrainEditorSelfTest() {
           require(g_objects[0].heightmap->placements.size() == 1 && g_objects[0].heightmap->placements[0].depth == 3,
             "placement footprint did not survive editor reload");
       require(!GetEditorWorld().regions.empty(), "editor reload lost regions");
+      m_terrainGizmoCameraCount = g_cameras.size();
+      m_terrainGizmoLightCount = g_lights.size();
+      require(m_terrainGizmoCameraCount >= 1 && m_terrainGizmoLightCount >= 1,
+          "gizmo regression requires an authored camera and light");
+      T8_LOG_INFO("[TerrainEditorTest] PASS reload");
+    } else if (m_terrainSelfTestFrame == 7) {
+      g_selectedIdx = 0;
+      g_selectionType = 1;
+      ClearMixedSelection();
+      std::string beforeKey;
+      const EditorUndoState before = CaptureEditorUndoState(&beforeKey);
+      CloneSelected();
+      require(g_cameras.size() == m_terrainGizmoCameraCount + 1, "camera clone failed");
+      PushEditorUndoState("Gizmo test camera clone", before, beforeKey, CaptureEditorUndoState(nullptr));
+    } else if (m_terrainSelfTestFrame == 8) {
+      require(g_cameras.size() == m_terrainGizmoCameraCount + 1, "camera clone count changed");
+      require(g_cameras[0].gizmo.vb && g_cameras[0].gizmo.ib &&
+          g_cameras.back().gizmo.vb && g_cameras.back().gizmo.ib,
+          "camera clone did not draw independent gizmos");
+      require(g_cameras[0].gizmo.vb != g_cameras.back().gizmo.vb &&
+          g_cameras[0].gizmo.ib != g_cameras.back().gizmo.ib,
+          "camera clone shares gizmo buffers");
+      g_undoStack.Undo();
+      require(g_cameras.size() == m_terrainGizmoCameraCount, "camera clone undo failed");
+      require(g_objects[0].heightmap &&
+          g_objects[0].heightmap->placements.size() == 1, "camera clone undo lost terrain edits");
+      g_selectedIdx = 0;
+      g_selectionType = 2;
+      ClearMixedSelection();
+      std::string beforeKey;
+      const EditorUndoState before = CaptureEditorUndoState(&beforeKey);
+      CloneSelected();
+      require(g_lights.size() == m_terrainGizmoLightCount + 1, "light clone failed");
+      require(g_lights.back().gizmo.vb == nullptr && g_lights.back().gizmo.ib == nullptr,
+          "cloned light copied gizmo pointers");
+      PushEditorUndoState("Gizmo test light clone", before, beforeKey, CaptureEditorUndoState(nullptr));
+    } else if (m_terrainSelfTestFrame == 9) {
+      require(g_lights.size() == m_terrainGizmoLightCount + 1, "light clone count changed");
+      require(g_lights[0].gizmo.vb && g_lights[0].gizmo.ib &&
+          g_lights.back().gizmo.vb && g_lights.back().gizmo.ib,
+          "light clone did not draw independent gizmos");
+      require(g_lights[0].gizmo.vb != g_lights.back().gizmo.vb &&
+          g_lights[0].gizmo.ib != g_lights.back().gizmo.ib,
+          "light clone shares gizmo buffers");
+      g_undoStack.Undo();
+      require(g_lights.size() == m_terrainGizmoLightCount, "light clone undo failed");
+      // Clone again, delete the original while the previous frame may still be
+      // using its buffers, then draw the surviving clone.
+      g_selectedIdx = 0;
+      g_selectionType = 2;
+      ClearMixedSelection();
+      CloneSelected();
+      require(g_lights.size() == m_terrainGizmoLightCount + 1, "second light clone failed");
+      require(g_lights.back().gizmo.vb == nullptr && g_lights.back().gizmo.ib == nullptr,
+          "second cloned light copied gizmo pointers");
+      g_lights.erase(g_lights.begin());
+      g_selectedIdx = 0;
+      g_selectionType = 2;
+      m_terrainGizmoDragHash = g_lights[0].gizmo.hash;
+    } else if (m_terrainSelfTestFrame >= 10 && m_terrainSelfTestFrame < 30) {
+      require(!g_lights.empty(), "dragged light vanished");
+      g_selectedIdx = 0;
+      g_selectionType = 2;
+      g_lights[0].position.x += 0.05f;
+    } else if (m_terrainSelfTestFrame == 30) {
+      require(!g_lights.empty() && g_lights[0].gizmo.vb && g_lights[0].gizmo.ib,
+          "dragged light gizmo missing");
+      require(g_lights[0].gizmo.hash != m_terrainGizmoDragHash,
+          "light drag did not refresh its gizmo");
+      T8_LOG_INFO("[TerrainEditorTest] PASS camera/light gizmo clone, undo, delete, drag");
       m_terrainSelfTestRequestPlay = true;
       T8_LOG_INFO("[TerrainEditorTest] Requested Play through the normal window lifecycle");
-    } else if (m_terrainSelfTestFrame == 12) {
+    } else if (m_terrainSelfTestFrame == 40) {
       require(m_playSceneLoaded && m_playScene, "Play window did not initialize the runtime automatically");
       require(m_playScene->m_meshCount == static_cast<int>(g_objects.size()), "Play omitted terrain objects");
       T8_LOG_INFO("[TerrainEditorTest] PASS reload and hosted Play");
@@ -8437,16 +8487,81 @@ void EditorApp::RunTerrainEditorSelfTest() {
       m_editorNavMeshShowSourcePreview = false;
       for (auto& entity : g_physicsEntities) entity.showWire = false;
       m_gizmo.SetMode(GizmoMode::Select);
-      m_terrainSelfTestResult = 0;
+      m_terrainShadowStep = 0;
+      m_terrainShadowWait = 0;
       T8_LOG_INFO("[TerrainEditorTest] PASS hosted Play shutdown and editor restoration");
+    } else if (m_terrainSelfTestFrame > 40) {
+      require(m_terrainSelfTestFrame < 90, "terrain shadow cache regression timed out");
+      const bool kept = g_renderGraph.ShadowCacheKeptLastFrame();
+      switch (m_terrainShadowStep) {
+        case 0:
+          if (!kept) { m_terrainShadowWait = 0; break; }
+          if (++m_terrainShadowWait < 2) break;
+          require(g_objects[0].heightmap && !g_objects[0].heightmap->elevations.empty(),
+              "shadow cache test requires terrain");
+          {
+            auto sculpted = *g_objects[0].heightmap;
+            sculpted.elevations.back() += 0.25f;
+            require(CommitTerrainEdit(0, sculpted), m_terrainStatus);
+            m_terrainShadowStep = 1;
+            m_terrainShadowWait = 0;
+          }
+          break;
+        case 1:
+          require(!kept, "terrain sculpt did not refresh the shadow cache");
+          m_terrainShadowStep = 2;
+          m_terrainShadowWait = 0;
+          break;
+        case 2:
+          if (!kept) { m_terrainShadowWait = 0; break; }
+          if (++m_terrainShadowWait < 2) break;
+          {
+            auto* render = dynamic_cast<t850::HeightmapMesh*>(g_objects[0].litInst.pBase);
+            require(render != nullptr, "shadow cache test requires a heightmap mesh");
+            render->SetEditing(true);
+            m_terrainShadowStep = 3;
+            m_terrainShadowWait = 0;
+          }
+          break;
+        case 3:
+          require(!kept, "terrain LOD change did not refresh the shadow cache");
+          m_terrainShadowStep = 4;
+          m_terrainShadowWait = 0;
+          break;
+        case 4:
+          if (!kept) { m_terrainShadowWait = 0; break; }
+          if (++m_terrainShadowWait < 2) break;
+          require(g_objects[0].heightmap && !g_objects[0].heightmap->placements.empty(),
+              "shadow cache test requires a placement");
+          {
+            auto removed = *g_objects[0].heightmap;
+            const std::string placementId = removed.placements.front().id;
+            require(t850::RemoveTerrainPlacement(removed, placementId) && CommitTerrainEdit(0, removed),
+                "shadow cache placement change failed");
+            m_terrainShadowStep = 5;
+            m_terrainShadowWait = 0;
+          }
+          break;
+        case 5:
+          require(!kept, "terrain placement change did not refresh the shadow cache");
+          m_terrainShadowStep = 6;
+          m_terrainShadowWait = 0;
+          break;
+        case 6:
+          if (!kept) { m_terrainShadowWait = 0; break; }
+          if (++m_terrainShadowWait < 2) break;
+          T8_LOG_INFO("[TerrainEditorTest] PASS shadow cache refresh on sculpt, LOD, placement");
+          m_terrainSelfTestResult = 0;
+          break;
+        default:
+          break;
+      }
     }
   } catch (const std::exception& exception) {
     T8_LOG_ERROR("[TerrainEditorTest] FAIL: %s", exception.what());
     m_terrainSelfTest = false;
     m_terrainSelfTestResult = 1;
-#ifdef OS_WINDOWS
-    static_cast<t850::Win32Framework*>(pFramework)->m_alive = false;
-#endif
+    if (pFramework) pFramework->RequestQuit();
   }
 }
 
@@ -8544,8 +8659,10 @@ void EditorApp::RunExtensionSelfTest() {
   } catch (const std::exception& error) {
     T8_LOG_ERROR("[EditorExtensionTest] FAIL: %s", error.what());
     m_extensionSelfTest = false;
+    m_extensionSelfTestResult = 1;
     std::error_code ignored;
     if (!m_extensionTestPath.empty()) std::filesystem::remove(m_extensionTestPath, ignored);
+    if (pFramework) pFramework->RequestQuit();
   }
 }
 
@@ -8772,10 +8889,6 @@ void EditorApp::OnInput() {
       AdjustActiveLightCameraAfterErase(g_selectedIdx);
       AdjustGodRaysLightCameraAfterErase(g_selectedIdx);
       if (g_selectedIdx >= 0 && g_selectedIdx < static_cast<int>(g_lightCameraGizmoCameras.size())) {
-        if (t850::g_pBaseDriver) {
-          t850::g_pBaseDriver->WaitForGPU();
-        }
-        ReleaseGizmoCache(g_lightCameraGizmoCameras[static_cast<std::size_t>(g_selectedIdx)].gizmo);
         g_lightCameraGizmoCameras.erase(g_lightCameraGizmoCameras.begin() + g_selectedIdx);
       }
       g_lightCameras.erase(g_lightCameras.begin() + g_selectedIdx);
@@ -9328,6 +9441,7 @@ static void ApplyEditorCameraAnimationsAtTime(float timeSeconds) {
       g_lightCameras[static_cast<std::size_t>(animation.camera)] = animated;
     } else {
       if (animation.camera < 0 || animation.camera >= static_cast<int>(g_cameras.size())) continue;
+      GizmoCache preservedGizmo = std::move(g_cameras[static_cast<std::size_t>(animation.camera)].gizmo);
       SceneCamera animated;
       if (g_loadedSceneFile.cameras.size() > static_cast<std::size_t>(animation.camera)) {
         const t850::scene::SceneCameraDesc& base = g_loadedSceneFile.cameras[static_cast<std::size_t>(animation.camera)];
@@ -9349,7 +9463,8 @@ static void ApplyEditorCameraAnimationsAtTime(float timeSeconds) {
       ApplySceneCameraToRuntimeCamera(animated, runtimeCamera, 16.0f / 9.0f);
       ApplyCameraAnimationToRuntimeCamera(animation, localTime, runtimeCamera);
       SyncSceneCameraFromRuntimeCamera(runtimeCamera, animated);
-      g_cameras[static_cast<std::size_t>(animation.camera)] = animated;
+      g_cameras[static_cast<std::size_t>(animation.camera)] = std::move(animated);
+      g_cameras[static_cast<std::size_t>(animation.camera)].gizmo = std::move(preservedGizmo);
     }
   }
 }
@@ -9820,9 +9935,10 @@ static void DrawGameRadiusOverlay(EditorLineRenderer& lines,
       indices[static_cast<std::size_t>(index) * 2 + 0] = static_cast<unsigned short>(index);
       indices[static_cast<std::size_t>(index) * 2 + 1] = static_cast<unsigned short>((index + 1) % segments);
     }
-    g_gameOverlayCircleGizmo.vb = EditorLineRenderer::CreatePositionVB(vertices.data(), segments);
-    g_gameOverlayCircleGizmo.ib = EditorLineRenderer::CreateIndexBuffer16(indices.data(), segments * 2);
-    g_gameOverlayCircleGizmo.count = segments * 2;
+    g_gameOverlayCircleGizmo.Replace(
+        EditorLineRenderer::CreatePositionVB(vertices.data(), segments),
+        EditorLineRenderer::CreateIndexBuffer16(indices.data(), segments * 2),
+        segments * 2);
   }
   if (!g_gameOverlayCircleGizmo.vb || !g_gameOverlayCircleGizmo.ib) return;
 
@@ -9855,16 +9971,12 @@ static void DrawGameDynamicLines(EditorLineRenderer& lines,
   const unsigned vertexCount = static_cast<unsigned>(vertices.size() / 4);
   const uint64_t hash = HashGameLineVertices(vertices);
   if (!cache.vb || !cache.ib || cache.hash != hash || cache.count != vertexCount) {
-    if (cache.vb || cache.ib) {
-      if (t850::g_pBaseDriver) t850::g_pBaseDriver->WaitForGPU();
-      ReleaseGizmoCache(cache);
-    }
     std::vector<unsigned int> indices(vertexCount);
     for (unsigned index = 0; index < vertexCount; ++index) indices[index] = index;
-    cache.vb = EditorLineRenderer::CreatePositionVB(vertices.data(), vertexCount);
-    cache.ib = EditorLineRenderer::CreateIndexBuffer32(indices.data(), vertexCount);
-    cache.count = vertexCount;
-    cache.hash = hash;
+    cache.Replace(
+        EditorLineRenderer::CreatePositionVB(vertices.data(), vertexCount),
+        EditorLineRenderer::CreateIndexBuffer32(indices.data(), vertexCount),
+        vertexCount, hash);
   }
   if (!cache.vb || !cache.ib) return;
   XMATRIX44 identity;
@@ -10001,15 +10113,10 @@ static void DrawGodRaysVolume(EditorLineRenderer& lines,
       0,4, 1,5, 2,6, 3,7};
   const unsigned indexCount = static_cast<unsigned>(sizeof(indices) / sizeof(indices[0]));
   if (!cache.vb || !cache.ib || cache.count != indexCount) {
-    if (cache.vb || cache.ib) {
-      if (t850::g_pBaseDriver) {
-        t850::g_pBaseDriver->WaitForGPU();
-      }
-      ReleaseGizmoCache(cache);
-    }
-    cache.vb = EditorLineRenderer::CreatePositionVB(verts, 8);
-    cache.ib = EditorLineRenderer::CreateIndexBuffer16(indices, indexCount);
-    cache.count = indexCount;
+    cache.Replace(
+        EditorLineRenderer::CreatePositionVB(verts, 8),
+        EditorLineRenderer::CreateIndexBuffer16(indices, indexCount),
+        indexCount);
   }
   if (cache.vb && cache.ib) {
     const t850::scene::Vec3f h{
@@ -10080,15 +10187,10 @@ static void DrawNavMeshVolume(EditorLineRenderer& lines,
       0,4, 1,5, 2,6, 3,7};
   const unsigned indexCount = static_cast<unsigned>(sizeof(indices) / sizeof(indices[0]));
   if (!cache.vb || !cache.ib || cache.count != indexCount) {
-    if (cache.vb || cache.ib) {
-      if (t850::g_pBaseDriver) {
-        t850::g_pBaseDriver->WaitForGPU();
-      }
-      ReleaseGizmoCache(cache);
-    }
-    cache.vb = EditorLineRenderer::CreatePositionVB(verts, 8);
-    cache.ib = EditorLineRenderer::CreateIndexBuffer16(indices, indexCount);
-    cache.count = indexCount;
+    cache.Replace(
+        EditorLineRenderer::CreatePositionVB(verts, 8),
+        EditorLineRenderer::CreateIndexBuffer16(indices, indexCount),
+        indexCount);
   }
   if (cache.vb && cache.ib) {
     lines.DrawLines(BuildNavMeshVolumeWorld(volume),
@@ -10179,22 +10281,17 @@ static void DrawEditorSpline(EditorLineRenderer& lines,
 
   const unsigned indexCount = static_cast<unsigned>(indices.size());
   if (!cache.vb || !cache.ib || cache.count != indexCount) {
-    if (cache.vb || cache.ib) {
-      if (t850::g_pBaseDriver) {
-        t850::g_pBaseDriver->WaitForGPU();
-      }
-      ReleaseGizmoCache(cache);
-    }
-    cache.vb = EditorLineRenderer::CreatePositionVB(
-        verts.data(),
-        static_cast<unsigned>(verts.size() / 4),
-        t850::BufferUsage::DINAMIC);
-    cache.ib = EditorLineRenderer::CreateIndexBuffer16(indices.data(), indexCount);
-    cache.count = indexCount;
+    cache.Replace(
+        EditorLineRenderer::CreatePositionVB(
+            verts.data(),
+            static_cast<unsigned>(verts.size() / 4),
+            t850::BufferUsage::DINAMIC),
+        EditorLineRenderer::CreateIndexBuffer16(indices.data(), indexCount),
+        indexCount, drawHash);
   } else {
     cache.vb->UpdateFromBuffer(*t850::T8DeviceContext, verts.data());
+    cache.hash = drawHash;
   }
-  cache.hash = drawHash;
 
   if (cache.vb && cache.ib) {
     XMATRIX44 identity;
@@ -10442,7 +10539,7 @@ single_pick:
       g_selectedIdx = 0;
       g_selectionType = 4;
       ClearMixedSelection();
-      ReleaseNavMeshClassificationGizmos();
+      ResetNavMeshClassificationGizmos();
       m_editorNavMeshStatus = "Source triangle selection updated. Use selected-triangle volume tools.";
       return;
     }
@@ -10860,14 +10957,28 @@ void EditorApp::RenderEditorSceneFrame(t850::BaseDriver* drv, bool captureFrozen
       drv->SetDepthStencilState(t850::BaseDriver::DEPTH_DEFAULT);
     }
   } else {
-    // Forward rendering (GL, or deferred not ready)
+    // Forward fallback (GL, or deferred graph not ready). Unlike the render graph's
+    // Forward Transparent pass, this one must draw opaque and masked materials too:
+    // RenderMesh/MutableMesh only treat FORWARD as transparent-only unless the
+    // primitive is flagged forward-draws-all.
+    drv->SetBlendState(t850::BaseDriver::ALPHA_BLEND);
+    drv->SetDepthStencilState(t850::BaseDriver::DEPTH_DEFAULT);
+    drv->SetCullFace(t850::BaseDriver::FRONT_FACES);
+    drv->SetViewport(0.0f, 0.0f, static_cast<float>(drv->width), static_cast<float>(drv->height));
+    drv->SetScissorRect(0, 0, drv->width, drv->height);
+    const auto drawForwardAll = [](t850::PrimitiveInst& instance) {
+      if (!instance.pBase) return;
+      instance.pBase->SetForwardPassDrawsAll(true);
+      instance.Draw();
+      instance.pBase->SetForwardPassDrawsAll(false);
+    };
     // Skybox forward
     if (g_skyboxReady && m_panels.showSkybox) {
       t850::ShaderKey fwdKey(0);
       fwdKey.setPass(t850::PassType::FORWARD);
       g_skyboxInst.SetGlobalKey(fwdKey);
       g_skyboxInst.Update();
-      g_skyboxInst.Draw();
+      drawForwardAll(g_skyboxInst);
     }
     for (int i = 0; i < (int)g_objects.size(); ++i) {
       SceneObject& obj = g_objects[i];
@@ -10886,8 +10997,9 @@ void EditorApp::RenderEditorSceneFrame(t850::BaseDriver* drv, bool captureFrozen
       t850::ShaderKey fwdKey(0);
       fwdKey.setPass(t850::PassType::FORWARD);
       obj.litInst.SetGlobalKey(fwdKey);
-      obj.litInst.Draw();
+      drawForwardAll(obj.litInst);
     }
+    drv->SetBlendState(t850::BaseDriver::BLEND_OPAQUE);
   }
 
   // Wireframe overlays (drawn after deferred resolve, on backbuffer)
@@ -11045,12 +11157,7 @@ void EditorApp::RenderEditorSceneFrame(t850::BaseDriver* drv, bool captureFrozen
     if (m_editorNavMeshAuthored && m_editorNavMeshVisible) {
       DrawNavMeshClassificationOverlay(m_lines, cam.VP);
     }
-    if (g_navMeshVolumeGizmos.size() > m_editorNavMeshVolumes.size()) {
-      for (std::size_t i = m_editorNavMeshVolumes.size(); i < g_navMeshVolumeGizmos.size(); ++i) {
-        ReleaseGizmoCache(g_navMeshVolumeGizmos[i]);
-      }
-      g_navMeshVolumeGizmos.resize(m_editorNavMeshVolumes.size());
-    } else if (g_navMeshVolumeGizmos.size() < m_editorNavMeshVolumes.size()) {
+    if (g_navMeshVolumeGizmos.size() != m_editorNavMeshVolumes.size()) {
       g_navMeshVolumeGizmos.resize(m_editorNavMeshVolumes.size());
     }
     for (int i = 0; i < static_cast<int>(m_editorNavMeshVolumes.size()); ++i) {
@@ -11308,10 +11415,6 @@ void EditorApp::DrawEditorUI(t850::BaseDriver* drv) {
         AdjustActiveLightCameraAfterErase(g_selectedIdx);
         AdjustGodRaysLightCameraAfterErase(g_selectedIdx);
         if (g_selectedIdx >= 0 && g_selectedIdx < static_cast<int>(g_lightCameraGizmoCameras.size())) {
-          if (t850::g_pBaseDriver) {
-            t850::g_pBaseDriver->WaitForGPU();
-          }
-          ReleaseGizmoCache(g_lightCameraGizmoCameras[static_cast<std::size_t>(g_selectedIdx)].gizmo);
           g_lightCameraGizmoCameras.erase(g_lightCameraGizmoCameras.begin() + g_selectedIdx);
         }
         g_lightCameras.erase(g_lightCameras.begin() + g_selectedIdx);
@@ -13215,10 +13318,6 @@ void EditorApp::DrawEditorUI(t850::BaseDriver* drv) {
             m_editorSplinePreviewIndex = -1;
           }
           if (g_selectedIdx >= 0 && g_selectedIdx < static_cast<int>(g_splineGizmos.size())) {
-            if (t850::g_pBaseDriver) {
-              t850::g_pBaseDriver->WaitForGPU();
-            }
-            ReleaseGizmoCache(g_splineGizmos[static_cast<std::size_t>(g_selectedIdx)]);
             g_splineGizmos.erase(g_splineGizmos.begin() + g_selectedIdx);
           }
           g_splines.erase(g_splines.begin() + g_selectedIdx);
@@ -13322,10 +13421,6 @@ void EditorApp::DrawEditorUI(t850::BaseDriver* drv) {
           AdjustActiveLightCameraAfterErase(g_selectedIdx);
           AdjustGodRaysLightCameraAfterErase(g_selectedIdx);
           if (g_selectedIdx >= 0 && g_selectedIdx < static_cast<int>(g_lightCameraGizmoCameras.size())) {
-            if (t850::g_pBaseDriver) {
-              t850::g_pBaseDriver->WaitForGPU();
-            }
-            ReleaseGizmoCache(g_lightCameraGizmoCameras[static_cast<std::size_t>(g_selectedIdx)].gizmo);
             g_lightCameraGizmoCameras.erase(g_lightCameraGizmoCameras.begin() + g_selectedIdx);
           }
           g_lightCameras.erase(g_lightCameras.begin() + g_selectedIdx);
@@ -13386,10 +13481,7 @@ void EditorApp::DrawEditorUI(t850::BaseDriver* drv) {
               (std::max)(0.001f, halfExtents[0]),
               (std::max)(0.001f, halfExtents[1]),
               (std::max)(0.001f, halfExtents[2])};
-          if (t850::g_pBaseDriver) {
-            t850::g_pBaseDriver->WaitForGPU();
-          }
-          ReleaseGizmoCache(g_godRaysVolumeGizmo);
+          g_godRaysVolumeGizmo.Reset();
         }
         if (!renderGraphHasGodRays) {
           ImGui::TextDisabled("The active render graph has no God Rays pass.");
@@ -13566,7 +13658,8 @@ void EditorApp::OnDraw() {
     ::Camera dummyLightCam;
     g_dumper.DumpFrame(drv, m_camera.GetCameraMutable(), dummyLightCam, m_sceneProps, rts, m_dtSecs);
     T8_LOG_INFO("[T8ditor] Frame dumped to disk");
-    if (g_dumper.ShouldExit()) exit(0);
+    if (g_dumper.ShouldExit() && pFramework)
+      pFramework->RequestQuit();
   }
 
   T8_LOG_TRACE("[T8ditor] OnDraw: SwapBuffers...");

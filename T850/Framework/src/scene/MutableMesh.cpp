@@ -117,8 +117,9 @@ void CopyMaterial(RenderMesh::CBuffer& combined, const RenderMesh::MeshMaterialC
   combined.WaterParams = material.WaterParams;
 }
 
-bool DrawsInPass(MutableMeshAlphaMode alphaMode, uint8_t pass) {
-  if (pass == PassType::FORWARD || pass == PassType::NONE) return alphaMode == MutableMeshAlphaMode::Blend;
+bool DrawsInPass(MutableMeshAlphaMode alphaMode, uint8_t pass, bool forwardDrawsAll = false) {
+  if (pass == PassType::FORWARD || pass == PassType::NONE)
+    return forwardDrawsAll || alphaMode == MutableMeshAlphaMode::Blend;
   if (pass == PassType::GBUFFER || pass == PassType::SHADOW_MAP || pass == PassType::RADIAL_DEPTH) {
     return alphaMode != MutableMeshAlphaMode::Blend;
   }
@@ -196,11 +197,10 @@ bool MutableMesh::CompileShaders() {
   const uint8_t passes[] = {PassType::FORWARD, PassType::GBUFFER, PassType::SHADOW_MAP, PassType::RADIAL_DEPTH};
   for (uint64_t layout : layouts) {
     for (uint8_t pass : passes) {
-      // Materials can change at run time, so GBUFFER/SHADOW_MAP/RADIAL_DEPTH keep both
-      // variants (OPAQUE/MASK use those passes; DrawsInPass lets only BLEND into
-      // FORWARD/NONE, and BLEND always selects NO_ALPHA_TEST).
-      const int firstVariant = pass == PassType::FORWARD ? 1 : 0;
-      for (int variant = firstVariant; variant < 2; ++variant) {
+      // Materials can change at run time, so keep both alpha-test variants for every
+      // pass. Deferred graphs draw only BLEND in FORWARD, but direct forward fallbacks
+      // (forwardDrawsAll) also draw OPAQUE and MASK materials there.
+      for (int variant = 0; variant < 2; ++variant) {
         ShaderKey key(layout);
         key.setPass(pass);
         if (variant != 0) key.bits |= ShaderKey::NO_ALPHA_TEST;
@@ -339,7 +339,7 @@ void MutableMesh::FillMaterialConstants(
 
 bool MutableMesh::MayDrawInPass(uint8_t pass) const {
   return Ready() && std::any_of(m_snapshot.sections.begin(), m_snapshot.sections.end(), [&](const auto& section) {
-    return DrawsInPass(m_snapshot.materials[section.materialIndex].alphaMode, pass);
+    return DrawsInPass(m_snapshot.materials[section.materialIndex].alphaMode, pass, m_forwardPassDrawsAll);
   });
 }
 
@@ -349,6 +349,8 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
   if (transform) Transform(transform);
   if (!Ready() || !pScProp) return;
   const uint8_t pass = gKey.getPass();
+  const bool forwardDrawsAll = m_forwardPassDrawsAll &&
+      (pass == PassType::FORWARD || pass == PassType::NONE);
   if (!MayDrawInPass(pass)) {
     T8_TELEMETRY_ADD("render.mutable_mesh.empty_pass", 1.0);
     return;
@@ -407,7 +409,7 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
 
   for (const MutableMeshSection& section : m_snapshot.sections) {
     const MutableMeshMaterial& material = m_snapshot.materials[section.materialIndex];
-    if (!DrawsInPass(material.alphaMode, pass)) continue;
+    if (!DrawsInPass(material.alphaMode, pass, m_forwardPassDrawsAll)) continue;
     ShaderKey key(ShaderKey::HAS_NORMALS | ShaderKey::HAS_TEXCOORD0);
     Texture* baseColor = section.materialIndex < m_materialTextures.size() && m_materialTextures[section.materialIndex]
       ? m_materialTextures[section.materialIndex] : Textures[0];
@@ -416,6 +418,10 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
     key.setPass(pass == PassType::NONE ? PassType::FORWARD : pass);
     ShaderBase* shader = context.driver->GetShader(key, m_shaderFamily);
     if (!shader) continue;
+    if (forwardDrawsAll) {
+      context.driver->SetBlendState(material.alphaMode == MutableMeshAlphaMode::Blend
+          ? BaseDriver::ALPHA_BLEND : BaseDriver::BLEND_OPAQUE);
+    }
     const BaseDriver::FaceCulling previousCull = context.driver->m_FaceCulling;
     const bool changedCull = material.doubleSided && previousCull != BaseDriver::FRONT_AND_BACK;
     if (changedCull) context.driver->SetCullFace(BaseDriver::FRONT_AND_BACK);

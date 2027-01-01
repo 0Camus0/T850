@@ -45,7 +45,13 @@ $iosSimulatorPackages = @($allZipPackages | Where-Object { $_.Name -eq 'T850-iOS
 $iosDevicePackages = @($allZipPackages | Where-Object { $_.Name -match '^T850-iOS-Device-Release-.*unsigned.*\.zip$' })
 # Compare file names, not FileInfo objects: name membership is the same
 # test in 5.1 and 7 and does not depend on object comparison.
-$knownZipNames = @($windowsPackages.Name) + @($webPackages.Name) + @($macosPackages.Name) + @($iosSimulatorPackages.Name) + @($iosDevicePackages.Name)
+$knownZipNames = @(
+    $windowsPackages | ForEach-Object { $_.Name }
+    $webPackages | ForEach-Object { $_.Name }
+    $macosPackages | ForEach-Object { $_.Name }
+    $iosSimulatorPackages | ForEach-Object { $_.Name }
+    $iosDevicePackages | ForEach-Object { $_.Name }
+)
 $unknownZipPackages = @($allZipPackages | Where-Object { $_.Name -notin $knownZipNames })
 $androidPackages = @(Get-ChildItem -LiteralPath $releaseRoot -File -Filter '*.apk')
 $steamPackages = @(Get-ChildItem -LiteralPath $releaseRoot -File -Filter 'T850-SteamDeck-*.tar.gz')

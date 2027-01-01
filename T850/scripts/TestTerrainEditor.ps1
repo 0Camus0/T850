@@ -71,7 +71,7 @@ foreach ($api in $Apis) {
     $runId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $log = "logs/terrain-editor-$api-${Width}x${Height}-$runId.log"
     $testFlag = if ($Extensions) { '--editor-extension-selftest' } else { '--terrain-editor-selftest' }
-    $arguments = "--api $api --sceneFile Scenes/HeightmapExample.t8scene $testFlag --width $Width --height $Height --dump-frame 30 --logLevel info --logFile $log"
+    $arguments = "--api $api --sceneFile Scenes/HeightmapExample.t8scene $testFlag --width $Width --height $Height --dump-frame 90 --logLevel info --logFile $log"
     $process = Start-Process $executable -WorkingDirectory $directory -ArgumentList $arguments -PassThru
     $null = $process.Handle
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
@@ -94,6 +94,12 @@ foreach ($api in $Apis) {
     }
     if (-not $Extensions -and $text -notmatch '\[TerrainEditorTest\] PASS placement flatness, occupancy, undo/redo, removal, navigation exclusion') {
         throw "Terrain placement regression did not finish: $api"
+    }
+    if (-not $Extensions -and $text -notmatch '\[TerrainEditorTest\] PASS camera/light gizmo clone, undo, delete, drag') {
+        throw "Terrain gizmo ownership regression did not finish: $api"
+    }
+    if (-not $Extensions -and $text -notmatch '\[TerrainEditorTest\] PASS shadow cache refresh on sculpt, LOD, placement') {
+        throw "Terrain shadow cache regression did not finish: $api"
     }
     $dump = [regex]::Match($text, 'RT dump complete -> ([^/\r\n]+)')
     if (-not $dump.Success) { throw "Missing capture: $api" }

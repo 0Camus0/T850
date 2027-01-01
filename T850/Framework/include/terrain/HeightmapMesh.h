@@ -20,9 +20,21 @@ public:
   ~HeightmapMesh() override { Destroy(); }
   bool ReplaceTerrain(const scene::SceneHeightmapDesc& desc, std::string* error = nullptr);
   void Draw(float* world, float* viewProjection) override;
+  bool MayDrawInPass(uint8_t pass) const override;
   void Destroy() override;
   uint32_t ActiveLod() const { return m_activeLod; }
   void SetEditing(bool editing) { m_editing = editing; }
+  bool Editing() const { return m_editing; }
+  // Revision bumped by every successful ReplaceTerrain (geometry, LODs, placement
+  // descriptors/transforms). Used by RenderGraph's shadow cache key.
+  uint64_t GeometryRevision() const { return m_geometryRevision; }
+  uint64_t PlacementStateHash() const { return m_placementStateHash; }
+  uint32_t LodCount() const { return static_cast<uint32_t>(m_lods.size()); }
+  float LodDistance() const { return m_lodDistance; }
+  // Same LOD selection as Draw() for a given camera/world, without mutating state.
+  uint32_t ActiveLodFor(const ::Camera* camera, const XMATRIX44* world) const;
+  std::size_t PlacementVisualCount() const { return m_placementVisuals.size(); }
+  const RenderSkinnedMesh* PlacementSkinnedMeshAt(std::size_t index) const;
   const scene::SceneHeightmapDesc& AuthoredTerrain() const { return m_authoredTerrain; }
   const std::vector<t850::AABB>& PlacementObstacles() const { return m_placementObstacles; }
   void UpdatePlacementAnimations(float deltaSeconds);
@@ -47,6 +59,8 @@ private:
   float m_lodDistance = 150.0f;
   uint32_t m_activeLod = 0;
   bool m_editing = false;
+  uint64_t m_geometryRevision = 0;
+  uint64_t m_placementStateHash = 0;
 };
 
 struct TerrainCollisionBinding {

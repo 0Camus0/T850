@@ -8,6 +8,7 @@
 #include <scene/PrimitiveInstance.h>
 #include <scene/RenderSkinnedMesh.h>
 #include <scene/MutableMesh.h>
+#include <terrain/HeightmapMesh.h>
 #include <scene/RenderQueue.h>     // MeshDrawStateTracker
 #include <utils/Camera.h>
 #include <video/BaseDriver.h>
@@ -381,6 +382,35 @@ bool RenderGraph::BuildShadowCachePart(
   bool boneChangedLocal = false;
   std::size_t boneOccurrence = 0;
 
+  // Shared by instanced skinned meshes and terrain placement visuals. Only the
+  // small key records bone state; changed poses are reported through boneChanged.
+  const auto recordSkinnedState = [&](const RenderSkinnedMesh* skinned) {
+    const bool hasSkin = skinned->HasSkinData();
+    const uint8_t hasSkinByte = hasSkin ? 1u : 0u;
+    const uint8_t quatByte = skinned->GetUseQuatSkinning() ? 1u : 0u;
+    const uint8_t snapshotByte = skinned->HasSnapshotBoneMatrices() ? 1u : 0u;
+    putVal(hasSkinByte); putVal(quatByte);
+    putVal(skinned->GetBoneTextureWidth()); putVal(snapshotByte);
+    if (!hasSkin) return;
+    const std::vector<float>& boneData = skinned->GetBoneTextureData();
+    bool differs = boneOccurrence >= m_shadowBonePoses.size();
+    if (!differs) {
+      const std::vector<float>& stored = m_shadowBonePoses[boneOccurrence];
+      differs = stored.size() != boneData.size() ||
+                (!boneData.empty() &&
+                 std::memcmp(stored.data(), boneData.data(),
+                             boneData.size() * sizeof(float)) != 0);
+    }
+    if (differs) {
+      boneChangedLocal = true;
+      if (boneOccurrence >= m_shadowBonePoses.size())
+        m_shadowBonePoses.push_back(boneData);
+      else
+        m_shadowBonePoses[boneOccurrence] = boneData;
+    }
+    ++boneOccurrence;
+  };
+
   if (!largePart) {
     // Quality / shadow settings that can change the shadow pass or its shaders.
     putVal(props.ToogleShadow); putVal(props.ToogleSSAO); putVal(props.ToogleDOF);
@@ -521,35 +551,27 @@ bool RenderGraph::BuildShadowCachePart(
           const RenderSkinnedMesh* skinned = inst.GetSkinnedMesh();
           const uint8_t isSkinned = skinned ? 1u : 0u;
           putVal(isSkinned);
-          if (skinned) {
-            const bool hasSkin = skinned->HasSkinData();
-            const uint8_t hasSkinByte = hasSkin ? 1u : 0u;
-            const uint8_t quatByte = skinned->GetUseQuatSkinning() ? 1u : 0u;
-            const uint8_t snapshotByte = skinned->HasSnapshotBoneMatrices() ? 1u : 0u;
-            putVal(hasSkinByte); putVal(quatByte);
-            putVal(skinned->GetBoneTextureWidth()); putVal(snapshotByte);
-            if (hasSkin) {
-              const std::vector<float>& boneData = skinned->GetBoneTextureData();
-              bool differs = boneOccurrence >= m_shadowBonePoses.size();
-              if (!differs) {
-                const std::vector<float>& stored = m_shadowBonePoses[boneOccurrence];
-                differs = stored.size() != boneData.size() ||
-                          (!boneData.empty() &&
-                           std::memcmp(stored.data(), boneData.data(),
-                                       boneData.size() * sizeof(float)) != 0);
-              }
-              if (differs) {
-                boneChangedLocal = true;
-                if (boneOccurrence >= m_shadowBonePoses.size())
-                  m_shadowBonePoses.push_back(boneData);
-                else
-                  m_shadowBonePoses[boneOccurrence] = boneData;
-              }
-              ++boneOccurrence;
-            }
-          }
+          if (skinned) recordSkinnedState(skinned);
 
-          if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
+          if (const HeightmapMesh* heightmap = dynamic_cast<const HeightmapMesh*>(inst.pBase)) {
+            putVal(static_cast<uint8_t>(3));
+            putVal(heightmap->GeometryRevision());
+            putVal(heightmap->PlacementStateHash());
+            const ::Camera* lodCamera = props.GetPrimaryCamera();
+            if (!lodCamera) lodCamera = mainCam;
+            XMATRIX44 world{};
+            std::memcpy(world.m, inst.Final.m, sizeof(world.m));
+            putVal(heightmap->ActiveLodFor(lodCamera, &world));
+            putVal(static_cast<uint8_t>(heightmap->Editing() ? 1u : 0u));
+            putVal(heightmap->LodCount());
+            putVal(heightmap->LodDistance());
+            for (std::size_t placement = 0; placement < heightmap->PlacementVisualCount(); ++placement) {
+              const RenderSkinnedMesh* placementSkinned =
+                  heightmap->PlacementSkinnedMeshAt(placement);
+              putVal(static_cast<uint8_t>(placementSkinned ? 1u : 0u));
+              if (placementSkinned) recordSkinnedState(placementSkinned);
+            }
+          } else if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
             putVal(static_cast<uint8_t>(2));
             putVal(mutableMesh->GeometryRevision());
           } else if (dynamic_cast<const RenderMesh*>(inst.pBase)) {
@@ -573,7 +595,14 @@ bool RenderGraph::BuildShadowCachePart(
           putVal(texture);
         }
 
-        if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
+        if (const HeightmapMesh* heightmap = dynamic_cast<const HeightmapMesh*>(inst.pBase)) {
+          putVal(static_cast<uint8_t>(3));
+          putVal(heightmap->GeometryRevision());
+          putVal(heightmap->PlacementStateHash());
+          putVal(static_cast<uint8_t>(heightmap->Editing() ? 1u : 0u));
+          putVal(heightmap->LodCount());
+          putVal(heightmap->LodDistance());
+        } else if (const MutableMesh* mutableMesh = dynamic_cast<const MutableMesh*>(inst.pBase)) {
           putVal(static_cast<uint8_t>(2));
           putVal(mutableMesh->Version());
           const uint8_t ready = mutableMesh->Ready() ? 1u : 0u;

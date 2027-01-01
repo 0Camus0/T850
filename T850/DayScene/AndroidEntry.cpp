@@ -4,6 +4,7 @@
 
 #include <Application.h>
 #include <core/android/AndroidFramework.h>
+#include <core/android/AndroidSceneIdentity.h>
 #include <core/Config.h>
 #include <utils/ConfigRuntime.h>
 #include <utils/Log.h>
@@ -11,6 +12,7 @@
 #include <utils/AndroidAssets.h>
 #include <utils/ResourceLocator.h>
 
+#include <android/native_activity.h>
 #include <android_native_app_glue.h>
 #include <jni.h>
 #include <sys/stat.h>
@@ -340,6 +342,57 @@ namespace {
     env->DeleteLocalRef(intent);
   }
 
+  // Summary [ERROR] line naming the scene, its file and the failure. The
+  // file comes from ResolveAndroidSceneIdentity so an empty sceneFilePath
+  // still reports the descriptor the scene actually loads first (scene 5
+  // -> 'Scenes/VoxelScene.t8scene'); the pre-existing [SceneFile] line
+  // alone only named the path, not the scene. Non-allocating by design:
+  // this runs in catch handlers, so a second std::bad_alloc must not be
+  // able to escape it (identity.sceneFile views a static literal or the
+  // g_config string, both null-terminated at the call site).
+  void LogAndroidSceneError(const char* phase, const char* detail) {
+    const t850::AndroidSceneIdentity identity =
+      t850::ResolveAndroidSceneIdentity(t850::g_config.startScene, t850::g_config.sceneFilePath);
+    if (detail && *detail) {
+      T8_LOG_ERROR("[Android] Scene %d (%s) %s '%s': %s", t850::g_config.startScene,
+                   identity.name, phase, identity.sceneFile.data(), detail);
+    } else {
+      T8_LOG_ERROR("[Android] Scene %d (%s) %s '%s': non-standard exception", t850::g_config.startScene,
+                   identity.name, phase, identity.sceneFile.data());
+    }
+  }
+
+  // Finish the activity and pump the native_app_glue looper until
+  // destroyRequested. The glue onStart/onResume/onPause/onStop callbacks
+  // write a command and wait until android_app_pre_exec_cmd updates
+  // activityState, which only a looper poll does; android_app_destroy
+  // (after android_main returns) only sets destroyed. Returning right
+  // after ANativeActivity_finish therefore deadlocks the UI thread, so
+  // after an exception we detach our callbacks (glue pre/post_exec_cmd
+  // still updates activityState/window/destroyRequested, but no
+  // framework/scene code runs) and drain until APP_CMD_DESTROY lands.
+  // No-op when destroyRequested is already set (normal loop exit).
+  void DrainAndroidGlue(android_app* state) {
+    if (!state || state->destroyRequested) return;
+    if (state->activity) ANativeActivity_finish(state->activity);
+    state->onAppCmd = nullptr;
+    state->onInputEvent = nullptr;
+    state->userData = nullptr;
+    int events = 0;
+    android_poll_source* source = nullptr;
+    while (!state->destroyRequested) {
+      try {
+        while (ALooper_pollOnce(-1, nullptr, &events,
+                                reinterpret_cast<void**>(&source)) >= 0) {
+          if (source) {
+            try { source->process(state, source); } catch (...) {}
+          }
+          if (state->destroyRequested) break;
+        }
+      } catch (...) {}
+    }
+  }
+
   t850::AndroidFramework* GetFramework(android_app* app) {
     return static_cast<t850::AndroidFramework*>(app ? app->userData : nullptr);
   }
@@ -359,86 +412,144 @@ namespace {
 }
 
 void android_main(android_app* state) {
-  t850::Config defaultConfig;
-  t850::g_config = defaultConfig;
-  t850::g_config.api = "vulkan";
-  t850::g_config.flags.fullscreen = true;
-  t850::g_config.width = 1280;
-  t850::g_config.height = 720;
-  t850::g_config.startScene = 0;
-  t850::g_config.logLevel = t850::Log::LVL_DEBUG;
-  ApplyLauncherIntent(state);
-  if (t850::g_config.flags.benchmarkMatrix) {
-    t850::g_config.api = "vulkan";
-    t850::g_config.width = 1920;
-    t850::g_config.height = 1080;
-    t850::g_config.flags.offscreen = false;
-    t850::g_config.startScene = 1;
-  }
-  CaptureAndroidBuildInfo(state);
+  // Log to logcat before any fallible work: the Log default backend is
+  // console (printf), so an early catch would not reach logcat otherwise.
+  // Re-initialized below at the parsed level after ApplyLauncherIntent.
+  try {
+    t850::Log::Init(t850::Log::LVL_ERROR, t850::Log::T8_LOG_BACKEND_ANDROID_LOGCAT, nullptr);
+    t850::Log::SetSessionTag("android-vulkan");
+  } catch (...) {}
 
-  t850::Log::Init(static_cast<t850::Log::Level>(t850::g_config.logLevel),
-                  t850::Log::T8_LOG_BACKEND_ANDROID_LOGCAT,
-                  nullptr);
-  t850::Log::SetSessionTag("android-vulkan");
-  if (state && state->activity) {
-    t850::SetAndroidAssetManager(state->activity->assetManager);
-    const char* dataPath = state->activity->externalDataPath
-      ? state->activity->externalDataPath
-      : state->activity->internalDataPath;
-    if (dataPath) {
-      mkdir(dataPath, 0775);
-      t850::ResourceLocator::Instance().SetBasePath(dataPath);
-      t850::ResourceLocator::Instance().SetCachePath(dataPath);
-      if (chdir(dataPath) == 0) {
-        T8_LOG_INFO("[Android] Working directory: %s", dataPath);
+  // android_main has no caller to catch into: an uncaught std::exception
+  // (e.g. VoxelScene::InitVars on a missing Scenes/VoxelScene.t8scene)
+  // used to reach std::terminate / SIGABRT. Guard the entire entry --
+  // config/desc setup, ApplyLauncherIntent, framework, teardown -- so no
+  // exception escapes android_main. Desktop/iOS/Web keep their own entry
+  // points (DaySceneMain's catch), so only this path changes.
+  try {
+    t850::Config defaultConfig;
+    t850::g_config = defaultConfig;
+    t850::g_config.api = "vulkan";
+    t850::g_config.flags.fullscreen = true;
+    t850::g_config.width = 1280;
+    t850::g_config.height = 720;
+    t850::g_config.startScene = 0;
+    t850::g_config.logLevel = t850::Log::LVL_DEBUG;
+    ApplyLauncherIntent(state);
+    if (t850::g_config.flags.benchmarkMatrix) {
+      t850::g_config.api = "vulkan";
+      t850::g_config.width = 1920;
+      t850::g_config.height = 1080;
+      t850::g_config.flags.offscreen = false;
+      t850::g_config.startScene = 1;
+    }
+    CaptureAndroidBuildInfo(state);
+
+    try {
+      t850::Log::Init(static_cast<t850::Log::Level>(t850::g_config.logLevel),
+                      t850::Log::T8_LOG_BACKEND_ANDROID_LOGCAT,
+                      nullptr);
+      t850::Log::SetSessionTag("android-vulkan");
+    } catch (...) {}
+    if (state && state->activity) {
+      t850::SetAndroidAssetManager(state->activity->assetManager);
+      const char* dataPath = state->activity->externalDataPath
+        ? state->activity->externalDataPath
+        : state->activity->internalDataPath;
+      if (dataPath) {
+        mkdir(dataPath, 0775);
+        t850::ResourceLocator::Instance().SetBasePath(dataPath);
+        t850::ResourceLocator::Instance().SetCachePath(dataPath);
+        if (chdir(dataPath) == 0) {
+          T8_LOG_INFO("[Android] Working directory: %s", dataPath);
+        }
       }
     }
+    T8_LOG_INFO("[Android] T850 NativeActivity starting");
+    T8_LOG_INFO("[Android] Launch config: scene=%d model='%s' sceneFile='%s' sceneProfile='%s' size=%dx%d logLevel=%d api=vulkan benchmark=%d benchmarkMatrix=%d benchmarkOutput='%s' benchmarkReport='%s' offscreen=%d dumpEnabled=%d dumpByFrame=%d dumpFrame=%d dumpSeconds=%.3f keepRunning=%d profile=%d profileFrames=%d telemetry=%d telemetryFrequencyFrames=%d telemetryOutput='%s' replay='%s'",
+                t850::g_config.startScene, t850::g_config.modelPath.c_str(), t850::g_config.sceneFilePath.c_str(), t850::g_config.sceneProfile.c_str(),
+                t850::g_config.width,
+                t850::g_config.height,
+                t850::g_config.logLevel,
+                t850::g_config.flags.benchmark ? 1 : 0,
+                t850::g_config.flags.benchmarkMatrix ? 1 : 0,
+                t850::g_config.benchmarkOutputPath.c_str(),
+                t850::g_config.benchmarkReportPath.c_str(),
+                t850::g_config.flags.offscreen ? 1 : 0,
+                t850::g_config.flags.dumpEnabled ? 1 : 0,
+                t850::g_config.flags.dumpByFrame ? 1 : 0,
+                t850::g_config.dumpFrame,
+                t850::g_config.dumpSeconds,
+                t850::g_config.flags.keepRunning ? 1 : 0,
+                t850::g_config.flags.profile ? 1 : 0,
+                t850::g_config.profileFrames,
+                t850::g_config.flags.runtimeTelemetry ? 1 : 0,
+                t850::g_config.runtimeTelemetryFrequencyFrames,
+                t850::g_config.runtimeTelemetryOutputPath.c_str(),
+                t850::g_config.replaySnapshotPath.c_str());
+
+    t850::ApplicationDesc desc;
+    t850::config::ConfigureApplicationDesc(t850::g_config, desc);
+    desc.api = t850::GraphicsApi::VULKAN;
+    desc.videoMode = t850::VideoMode::FULLSCREEN;
+
+    App app;
+    pApp = &app;
+    t850::AndroidFramework framework(&app, state);
+    state->userData = &framework;
+    state->onAppCmd = HandleCommand;
+    state->onInputEvent = HandleInput;
+
+    bool created = false;
+    try {
+      framework.InitGlobalVars();
+      framework.OnCreateApplication(desc);
+      created = true;
+    } catch (const std::exception& error) {
+      // InitVars of every scene, thread-pool/telemetry init.
+      LogAndroidSceneError("failed to load", error.what());
+    } catch (...) {
+      LogAndroidSceneError("failed to load", "");
+    }
+    if (created) {
+      try {
+        framework.UpdateApplication();
+      } catch (const std::exception& error) {
+        // Window callbacks (CreateVulkanRuntime -> CreateAssets), OnUpdate /
+        // OnDraw, input, pause/resume. Teardown still runs below.
+        LogAndroidSceneError("failed while running", error.what());
+      } catch (...) {
+        LogAndroidSceneError("failed while running", "");
+      }
+    }
+
+    // Finish + pump glue commands until destroyRequested (see
+    // DrainAndroidGlue): a plain return here would leave the UI thread
+    // waiting on activityState. Runs even when OnCreateApplication threw
+    // before UpdateApplication ever polled, and is a no-op after a
+    // normal loop exit on destroyRequested.
+    try { DrainAndroidGlue(state); } catch (...) {}
+
+    try {
+      framework.OnDestroyApplication();
+    } catch (const std::exception& error) {
+      LogAndroidSceneError("teardown failed", error.what());
+    } catch (...) {
+      LogAndroidSceneError("teardown failed", "");
+    }
+    state->userData = nullptr;
+    pApp = nullptr;
+  } catch (const std::exception& error) {
+    // Config/desc setup, App/framework construction, or any other fallible
+    // work outside the phase catches above.
+    try { LogAndroidSceneError("failed to start", error.what()); } catch (...) {}
+    try { DrainAndroidGlue(state); } catch (...) {}
+  } catch (...) {
+    try { LogAndroidSceneError("failed to start", ""); } catch (...) {}
+    try { DrainAndroidGlue(state); } catch (...) {}
   }
-  T8_LOG_INFO("[Android] T850 NativeActivity starting");
-  T8_LOG_INFO("[Android] Launch config: scene=%d model='%s' sceneFile='%s' sceneProfile='%s' size=%dx%d logLevel=%d api=vulkan benchmark=%d benchmarkMatrix=%d benchmarkOutput='%s' benchmarkReport='%s' offscreen=%d dumpEnabled=%d dumpByFrame=%d dumpFrame=%d dumpSeconds=%.3f keepRunning=%d profile=%d profileFrames=%d telemetry=%d telemetryFrequencyFrames=%d telemetryOutput='%s' replay='%s'",
-              t850::g_config.startScene, t850::g_config.modelPath.c_str(), t850::g_config.sceneFilePath.c_str(), t850::g_config.sceneProfile.c_str(),
-              t850::g_config.width,
-              t850::g_config.height,
-              t850::g_config.logLevel,
-              t850::g_config.flags.benchmark ? 1 : 0,
-              t850::g_config.flags.benchmarkMatrix ? 1 : 0,
-              t850::g_config.benchmarkOutputPath.c_str(),
-              t850::g_config.benchmarkReportPath.c_str(),
-              t850::g_config.flags.offscreen ? 1 : 0,
-              t850::g_config.flags.dumpEnabled ? 1 : 0,
-              t850::g_config.flags.dumpByFrame ? 1 : 0,
-              t850::g_config.dumpFrame,
-              t850::g_config.dumpSeconds,
-              t850::g_config.flags.keepRunning ? 1 : 0,
-              t850::g_config.flags.profile ? 1 : 0,
-              t850::g_config.profileFrames,
-              t850::g_config.flags.runtimeTelemetry ? 1 : 0,
-              t850::g_config.runtimeTelemetryFrequencyFrames,
-              t850::g_config.runtimeTelemetryOutputPath.c_str(),
-              t850::g_config.replaySnapshotPath.c_str());
-
-  t850::ApplicationDesc desc;
-  t850::config::ConfigureApplicationDesc(t850::g_config, desc);
-  desc.api = t850::GraphicsApi::VULKAN;
-  desc.videoMode = t850::VideoMode::FULLSCREEN;
-
-  App app;
-  pApp = &app;
-  t850::AndroidFramework framework(&app, state);
-  state->userData = &framework;
-  state->onAppCmd = HandleCommand;
-  state->onInputEvent = HandleInput;
-
-  framework.InitGlobalVars();
-  framework.OnCreateApplication(desc);
-  framework.UpdateApplication();
-  framework.OnDestroyApplication();
-
-  state->userData = nullptr;
-  pApp = nullptr;
-  T8_LOG_INFO("[Android] T850 NativeActivity stopped");
-  t850::Log::Shutdown();
+  try { T8_LOG_INFO("[Android] T850 NativeActivity stopped"); } catch (...) {}
+  try { t850::Log::Shutdown(); } catch (...) {}
 }
 
 #endif // OS_ANDROID

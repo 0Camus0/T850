@@ -108,7 +108,7 @@ Debug | Release
 --configuration Debug|Release
 --sdk PATH
 --abi ABI[,ABI...] | --abis ...
---asset-profile physics-demo|doom-porsche|q3-sandbox|models-full|full
+--asset-profile physics-demo|doom-porsche|q3-sandbox|models-full|backyard|full
 --emulator
 --vulkan-validation
 --allow-unsigned-release
@@ -156,18 +156,58 @@ present.
 
 Development APKs filter `Assets/` to control package size:
 
-| Profile | Purpose |
-|---|---|
-| `physics-demo` | Default scenes plus DamageHelmet, SkyBox, Q3, Sponza, ragdoll metadata, Doomslayer, cyborg, Porsche |
-| `doom-porsche` | Doomslayer/ragdoll metadata and Porsche showcase |
-| `q3-sandbox` | Q3 scene/render assets and selected characters/models |
-| `models-full` | Common runtime assets plus all supported model files and ragdoll metadata |
-| `backyard` | Backyard scene (index 7): `Models/Backyard/*`, fluid pool layout, `Shaders/spirv/*`, ball PBR palette. Skips the unrelated sky cubemaps; ~80 MB APK |
-| `full` | Entire source asset tree except generated caches/exclusions |
+Scene indices below are the `App::InitVars` registration order: 0 Sandbox,
+1 DayScene, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTemplate, 5 VoxelScene,
+6 Minecraft, 7 Backyard, 8 Backyard8. "Scene descriptors" means the
+`Scenes/**` files each scene loads first (`.json` descriptors, `.t8scene`
+files and render graphs), as listed in `T850/android/app/build.gradle`.
+A profile that omits a scene's descriptor can still launch that index, but
+the scene cannot load its authored setup.
 
-Production flavor uses tracked runtime scene/shader/texture assets and metadata; cloud/download strategy supplies heavyweight payloads where applicable.
+| Profile | Scenes included | Models / other assets |
+|---|---|---|
+| `physics-demo` (default) | All scene descriptors (`Scenes/**`): scenes 0–8 | Limited models only: DamagedHelmet, SkyBox, `Models/Q3/q3dm6.glb`, SponzaEsc, ragdoll metadata (`Models/RagdollEdits/**`), Doomslayer (both variants), rewind cyborg, Porsche, and `Models/Backyard/backyard_layout.json` only (no `Models/Backyard/*.glb`) |
+| `doom-porsche` | All scene descriptors (`Scenes/**`): scenes 0–8 | Doomslayer (all-animations variant) plus its ragdoll metadata, and Porsche only |
+| `q3-sandbox` | Scene 0's `Scenes/SandboxScene.json` + render graph and `Scenes/Q3/q3dm6*` (scene 2's `.t8scene` files and `.t8q3clip`) only. Scene 2's first-loaded control descriptor `Scenes/Quake3Mock.json` and render graph `Scenes/Quake3Mock_RenderGraph.json` are **absent**, so scene 2 has its Q3 scene/clip files but not its control descriptor/render graph. Scenes 1, 3, 4, 5, 6, 7, 8 descriptors are **not** included | `Models/Q3/q3dm6.glb`, Doomslayer, rewind cyborg, Porsche, and their ragdoll metadata |
+| `models-full` | All scene descriptors (`Scenes/**`): scenes 0–8 | All supported model files (`Models/**/*.glb`, `.gltf`, `.bin`, `.fbx`, `.obj`), ragdoll metadata, and Q3 work manifests |
+| `backyard` | Scenes 7 and 8 only: `Scenes/Backyard*.json` (both Backyard descriptors, render graphs, `BackyardWater.json`, `Backyard8Fluid.json`, `BackyardBallMaterials.json`). Scenes 0–6 descriptors are **not** included — in particular scene 5's `Scenes/VoxelScene.t8scene` is missing | `Models/Backyard/**`, `Textures/Backyard/**`, `Textures/Ball/**`, lens/LUT textures, and only `Textures/sky/CubeMap_SkyWater.dds` (not all sky cubemaps); ~80 MB APK |
+| `full` | Entire source asset tree, so all scene descriptors (scenes 0–8) | All models and textures, except generated caches/exclusions (`.t8cache`, `.t8shadercache`, `*.t8mesh`, `*.dxbc`) |
+
+Production flavor uses tracked runtime scene/shader/texture assets and metadata; cloud/download strategy supplies heavyweight payloads where applicable. It includes `Scenes/**` (all scene descriptors, scenes 0–8) plus ragdoll metadata, Q3 work manifests and `Models/Backyard/backyard_layout.json`, but **no `.glb` model files** — heavyweight models arrive via the cloud/download strategy.
 
 Generated caches and build products are excluded from packaged assets.
+
+### Missing scene file on Android
+
+Launching a scene whose descriptor is not in the selected profile (for
+example scene 5, VoxelScene, under `backyard`) no longer aborts with an
+uncaught exception (`SIGABRT` / `std::terminate` from
+`VoxelScene::InitVars`). `android_main` catches `std::exception` and any
+other exception from config/desc setup, scene init, window/asset
+creation, `OnUpdate` and teardown, then logs one summary `[ERROR]` line
+naming the scene, the file it tried to load (the launched `sceneFile`,
+or the scene's default descriptor when no file was set) and the cause —
+for scenes 1, 3, 7 and 8 an explicit `sceneFile` is reported even though
+the scene throws on its fixed descriptor, whose path the detail usually
+names. Expect two `[ERROR]` lines for a missing file, not one total: the
+pre-existing `[SceneFile] Scene file not found or unreadable: …` from
+the scene loader plus the `[Android] Scene 5 (VoxelScene) failed to
+load 'Scenes/VoxelScene.t8scene': …` summary. After the summary,
+`android_main` calls `ANativeActivity_finish` and pumps the
+`android_native_app_glue` looper until `destroyRequested`, because the
+glue `onStart`/`onPause`/`onStop` callbacks wait on `activityState`,
+which only a looper poll updates — returning straight after `finish()`
+would hang the activity. Driver, telemetry and thread-pool cleanup run
+even when initialization threw (scene `DestroyAssets` runs while the
+driver is still valid, and a partially created runtime is torn down in
+`CreateVulkanRuntime`), and `OnDestroyApplication` is idempotent so
+teardown is not repeated. `VulkanDriver::DestroyDriver` tolerates an
+early `InitDriver` failure with either device global still null. Scenes
+0–4 and 6 log a load error and continue as before; only scenes 5 and
+7/8 throw from `InitVars`. This behavior is Android-only — desktop, iOS
+and Web keep their existing entry-point handling. Pick a profile that
+contains the scene you launch, or pass an explicit scene file that is
+in the package.
 
 ## Shader Permutation Precompilation
 

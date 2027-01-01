@@ -1497,10 +1497,19 @@ namespace t850 {
 
     if (m_instance) { vkDestroyInstance(m_instance, nullptr); m_instance = VK_NULL_HANDLE; }
 
-    T8Device->release();
-    T8DeviceContext->release();
-    delete T8Device;   T8Device = nullptr;
-    delete T8DeviceContext; T8DeviceContext = nullptr;
+    // InitDriver() allocates these first, so either can still be null if
+    // a bad_alloc (or an early InitDriver failure) left DestroyDriver
+    // running in the catch -- guard both; normal drivers have both set.
+    if (T8Device) {
+      T8Device->release();
+      delete T8Device;
+      T8Device = nullptr;
+    }
+    if (T8DeviceContext) {
+      T8DeviceContext->release();
+      delete T8DeviceContext;
+      T8DeviceContext = nullptr;
+    }
 
     T8_LOG_INFO("[Vulkan] Driver destroyed");
   }

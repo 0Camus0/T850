@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 
 namespace t850 {
 
@@ -101,8 +102,19 @@ namespace t850 {
   }
 
   void AndroidFramework::OnDestroyApplication() {
+    if (m_destroyed) return;
+    m_destroyed = true;
+    // Safe when OnCreateApplication threw: DestroyVulkanRuntime no-ops
+    // without a runtime, RuntimeTelemetry::Shutdown no-ops uninitialized,
+    // and the thread pool reset tolerates a second shutdown.
     DestroyVulkanRuntime();
-    RuntimeTelemetry::Shutdown();
+    try {
+      RuntimeTelemetry::Shutdown();
+    } catch (const std::exception& error) {
+      T8_LOG_ERROR("[AndroidFramework] RuntimeTelemetry shutdown failed: %s", error.what());
+    } catch (...) {
+      T8_LOG_ERROR("[AndroidFramework] RuntimeTelemetry shutdown failed: non-standard exception");
+    }
     ShutdownGlobalThreadPool();
     m_inited = false;
   }
@@ -365,12 +377,34 @@ namespace t850 {
 
     pVideoDriver = new VulkanDriver;
     g_pBaseDriver = pVideoDriver;
-    pVideoDriver->SetDimensions(aplicationDescriptor.width, aplicationDescriptor.height);
-    pVideoDriver->SetWindowHandle(WindowHandle::FromAndroidNativeWindow(m_window));
-    pVideoDriver->InitDriver();
-    RefreshEngineContextFromGlobals();
-    pBaseApp->CreateAssets();
-    pVideoDriver->BuildPipelineObjects();
+    bool assetsAttempted = false;
+    try {
+      pVideoDriver->SetDimensions(aplicationDescriptor.width, aplicationDescriptor.height);
+      pVideoDriver->SetWindowHandle(WindowHandle::FromAndroidNativeWindow(m_window));
+      pVideoDriver->InitDriver();
+      RefreshEngineContextFromGlobals();
+      assetsAttempted = true;
+      pBaseApp->CreateAssets();
+      pVideoDriver->BuildPipelineObjects();
+    } catch (...) {
+      // Do not leak a half-built driver if InitDriver/CreateAssets throws.
+      // If assets began, destroy them while the driver/globals are still
+      // valid (DestroyVulkanRuntime will not run again: m_hasRuntime was
+      // never set); skip DestroyAssets when InitDriver itself failed.
+      if (assetsAttempted && pBaseApp) {
+        try { pVideoDriver->FlushGPUResources(); } catch (...) {}
+        try { pBaseApp->DestroyAssets(); } catch (...) {}
+      }
+      // Globals stay valid through DestroyDriver() (its shader/RT/texture
+      // releases resolve via GetVkDriver() == g_pBaseDriver), then delete
+      // and null, exactly as DestroyVulkanRuntime does.
+      try { pVideoDriver->DestroyDriver(); } catch (...) {}
+      delete pVideoDriver;
+      pVideoDriver = nullptr;
+      g_pBaseDriver = nullptr;
+      ClearEngineContext();
+      throw;
+    }
     m_hasRuntime = true;
     m_surfaceActive = true;
     T8_LOG_INFO("[AndroidFramework] Vulkan runtime created (%dx%d)",
@@ -378,16 +412,49 @@ namespace t850 {
   }
 
   void AndroidFramework::DestroyVulkanRuntime() {
-    if (!m_hasRuntime || !pVideoDriver) return;
-    pVideoDriver->FlushGPUResources();
-    if (pBaseApp) pBaseApp->DestroyAssets();
-    pVideoDriver->DestroyDriver();
-    delete pVideoDriver;
+    // Clear the runtime flags first so a re-entry cannot double-destroy,
+    // but keep pVideoDriver / g_pBaseDriver valid through FlushGPUResources
+    // and DestroyAssets: every scene's DestroyAssets gates GPU cleanup
+    // (render targets, fluids, render container) on pFramework->pVideoDriver.
+    m_hasRuntime = false;
+    m_surfaceActive = false;
+    BaseDriver* driver = pVideoDriver;
+    if (!driver) return;
+    // Early-return orphan guard: a non-null driver with m_hasRuntime false
+    // (e.g. a CreateVulkanRuntime failure path) is cleaned here too.
+    try {
+      driver->FlushGPUResources();
+    } catch (const std::exception& error) {
+      T8_LOG_ERROR("[AndroidFramework] FlushGPUResources failed during Vulkan teardown: %s", error.what());
+    } catch (...) {
+      T8_LOG_ERROR("[AndroidFramework] FlushGPUResources failed during Vulkan teardown: non-standard exception");
+    }
+    if (pBaseApp) {
+      try {
+        pBaseApp->DestroyAssets();
+      } catch (const std::exception& error) {
+        T8_LOG_ERROR("[AndroidFramework] DestroyAssets failed during Vulkan teardown: %s", error.what());
+      } catch (...) {
+        T8_LOG_ERROR("[AndroidFramework] DestroyAssets failed during Vulkan teardown: non-standard exception");
+      }
+    }
+    // Never let a teardown exception skip the driver delete: DestroyAssets
+    // can throw LoadingCancelled-adjacent / bad_alloc errors, and the
+    // caller may already be handling one. Keep pVideoDriver / g_pBaseDriver
+    // valid through driver->DestroyDriver() too: its DestroyShaders /
+    // DestroyRTs / DestroyTextures releases resolve the driver via
+    // GetVkDriver() == static_cast<VulkanDriver*>(g_pBaseDriver), so
+    // nulling first would dereference null as soon as any shader exists.
+    // The catch below never skips the delete/nulling that follows it.
+    try {
+      driver->DestroyDriver();
+    } catch (...) {
+      T8_LOG_ERROR("[AndroidFramework] DestroyDriver failed during Vulkan teardown");
+    }
+    delete driver;
     pVideoDriver = nullptr;
     g_pBaseDriver = nullptr;
     ClearEngineContext();
-    m_hasRuntime = false;
-    m_surfaceActive = false;
   }
 
   void AndroidFramework::SuspendVulkanWindow() {

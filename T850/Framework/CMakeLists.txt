@@ -130,6 +130,7 @@ src/simulation/FluidDebugRenderer.cpp
   src/debug/GraphicsFixture.cpp
   src/video/BaseDriver.cpp
   src/video/ShaderProgramCache.cpp
+  src/video/SpirvTypeRename.cpp
   src/utils/gltf/GLTFLoader.cpp
   src/utils/gltf/GLTFJson.cpp
   src/utils/gltf/GLTFAccessor.cpp

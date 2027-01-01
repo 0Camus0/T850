@@ -154,6 +154,10 @@ namespace t850 {
     VmaAllocator       GetAllocator() const { return m_allocator; }
     VkPhysicalDevice   GetPhysicalDevice() const { return m_physicalDevice; }
     VkInstance          GetInstance() const { return m_instance; }
+    // True when the device was created with VK_KHR_portability_subset (MoltenVK).
+    // Shader module creation renames SPIR-V type names on such devices; all other
+    // Vulkan drivers keep the original module words.
+    bool                HasPortabilitySubset() const { return m_hasPortabilitySubset; }
     VkQueue            GetGraphicsQueue() const { return m_graphicsQueue; }
     uint32_t           GetGraphicsQueueFamily() const { return m_graphicsQueueFamily; }
     VkRenderPass       GetBackbufferRenderPass() const { return m_backbufferRenderPass; }
@@ -315,6 +319,7 @@ namespace t850 {
     uint32_t            m_presentQueueFamily = 0;
     bool                m_supportsComputeShaders = false;
     bool                m_supportsComputeTextures = false;
+    bool                m_hasPortabilitySubset = false;
 
     // Surface & swap chain
     VkSurfaceKHR        m_surface = VK_NULL_HANDLE;

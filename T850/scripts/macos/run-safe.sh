@@ -28,6 +28,9 @@ while read -r lib; do
 done < <(otool -L "$prog" | tail -n +2 | awk '{print $1}')
 export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_container_overflow=0:abort_on_error=0:halt_on_error=1:exitcode=77"
 export UBSAN_OPTIONS="${UBSAN_OPTIONS:+$UBSAN_OPTIONS:}abort_on_error=0:halt_on_error=1:print_stacktrace=1:exitcode=77"
+# Tests stay in the background: no Dock icon, and the window never takes the keyboard focus.
+# T850_FOREGROUND=1 starts the program as a normal app (for playing by hand).
+if [ -z "${T850_FOREGROUND:-}" ]; then export SDL_MAC_BACKGROUND_APP=1 SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0; fi
 mark=$(mktemp -t runsafe); name=$(basename "$prog")
 # macOS removes DYLD_* when it starts its own tools (perl, bash, env, lockf), so the helper is set
 # in the child, directly before the program starts.

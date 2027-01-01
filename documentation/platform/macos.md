@@ -4,7 +4,8 @@ Status: verified 2026-12-29 on macOS 27.3.1 arm64 (Apple M5, AppleClang 21,
 CMake 4.5.2, vcpkg pinned submodule, Vulkan Loader 1.4.341, MoltenVK 1.4.2,
 SPIRV-Cross 1.4.341); re-verified 2026-12-30 (macOS self-tests and strict-metal
 scene gates PASS) after the translator-free (`T850_METAL_NATIVE_ONLY`) and iOS
-build wiring landed (see [iOS build and run](ios.md)).
+build wiring landed (see [iOS build and run](ios.md)); on 2026-12-31 MoltenVK
+scene 8 (PBF water) and the unattended background/focus behavior were verified.
 
 macOS has two graphics backends:
 
@@ -20,9 +21,10 @@ macOS has two graphics backends:
   runtime GUI and T8ditor UI. Scenes 0–8 run on it, including scene 8 (Backyard
   8 PBF particle fluid). See [native Metal shaders](../rendering/metal-shaders.md).
 - **Vulkan via MoltenVK** (`--api vulkan`, fallback and reference): shares the
-  SDL3/Vulkan `LinuxFramework` path with Steam Deck. Scenes 0–7 and the
-  self-tests pass; scene 8's PBF solver does not initialise on MoltenVK (see
-  Known limitations), so use the native Metal backend for scene 8.
+  SDL3/Vulkan `LinuxFramework` path with Steam Deck. Scenes 0–8 and the
+  self-tests pass, including scene 8's PBF particle water since 2026-12-31
+  (shared SPIR-V type-name rename before shader module creation on devices
+  with `VK_KHR_portability_subset`; see Known limitations).
 
 Platform detection is `OS_MAC` in `Framework/Config.h` (defined for
 `__APPLE__ && __MACH__`); it selects `USING_VULKAN_ONLY` (the Vulkan-only build
@@ -34,7 +36,7 @@ layout that also compiles the Metal backend), the SDL window manager and
 | File | Role |
 |---|---|
 | `Framework/include/video/metal/MetalDriver.h`, `Framework/src/video/metal/MetalDriver.mm` | `MetalDriver : BaseDriver`: device/queue/CAMetalLayer swapchain, frame command buffer, render passes per RT, buffers, textures/samplers, PSO cache, blend/depth/cull/topology mapping, argument-buffer encoding per draw, screenshots/readback, resize/flush |
-| `Framework/include/video/metal/MetalShaderTranslator.h`, `Framework/src/video/metal/MetalShaderTranslator.mm` | HLSL → SPIR-V (glslang HLSL frontend, same configuration as `VulkanShader.cpp`/`VulkanCompute.cpp`) → MSL (`spirv_cross::CompilerMSL`, MSL 3.0, `argument_buffers`, Tier2); type-name rename pass (`OpType*` `OpName` gets `_t`) so SPIRV-Cross's struct/member name reuse no longer produces invalid MSL; parses the emitted `spvDescriptorSetBuffer0` into `ArgMember` tables |
+| `Framework/include/video/metal/MetalShaderTranslator.h`, `Framework/src/video/metal/MetalShaderTranslator.mm` | HLSL → SPIR-V (glslang HLSL frontend, same configuration as `VulkanShader.cpp`/`VulkanCompute.cpp`) → MSL (`spirv_cross::CompilerMSL`, MSL 3.0, `argument_buffers`, Tier2); shared `OpType*` `OpName` `_t` type-name rename pass (`Framework/include/video/SpirvTypeRename.h`, `Framework/src/video/SpirvTypeRename.cpp`, also called before Vulkan shader module creation on `VK_KHR_portability_subset` devices) so SPIRV-Cross's struct/member name reuse no longer produces invalid MSL; parses the emitted `spvDescriptorSetBuffer0` into `ArgMember` tables |
 | `Framework/include/video/metal/MetalCompute.h`, `Framework/src/video/metal/MetalCompute.mm` | compute pipelines, structured buffers, 2D/3D storage textures, dispatch, synchronous readback and async readback tickets |
 | `FrameworkImGui/src/ImGuiMetalBackend.mm` | `ImGuiRendererBackend` for Metal (SDL3 + `imgui_impl_metal`; `MTLTexture` as `ImTextureID`) |
 | `Assets/Shaders/*.metal` and `targets/` (90 shared + 4 target-specific files) | Hand-written native MSL twins of every engine shader family (graphics + compute); `FS_Mesh`/`FS_Quad` have per-target files under `targets/<target>/`, compiled directly by the Metal backend; conventions in [native Metal shaders](../rendering/metal-shaders.md) |
@@ -80,10 +82,11 @@ Verified on the native Metal backend (Release, Apple M5, 2026-12-29):
 - Scenes 0–8 (`--dump-frame`, 0 `[ERROR]` lines): scene 1 backbuffer 0.00–0.05%
   different from the Vulkan baseline at tolerance 8, scene 7 ~0.4–0.5% (same
   outlier population as Vulkan-vs-itself), scene 8 renders the PBF water
-  (`RT_Dump_FluidParticles` non-black; MoltenVK baseline is black). Scene 8's
-  reference is `scripts/validation/backyard8_regression.py`: native and
-  translated Metal differ by 0.3%, the same as two runs of one build; on macOS
-  Vulkan/MoltenVK is not a valid reference for scene 8 (see Known limitations).
+  (`RT_Dump_FluidParticles` non-black, mean ~44). Scene 8's reference is
+  `scripts/validation/backyard8_regression.py`: native and translated Metal
+  differ by 0.3%, the same as two runs of one build; MoltenVK now also renders
+  scene 8 and passes the same regression since 2026-12-31 (frame 90 0
+  `[ERROR]`; see Known limitations).
 - `scripts/validation/backyard8_regression.py --api metal`: PASS — 9/9 captures
   (pixel diff 0.000%–0.874% vs the D3D12 references) and both water-level
   checks (lake −0.0434 m, water −0.1683 m) pass.
@@ -149,8 +152,8 @@ metal` 78 PASS / 0 FAIL; `--compute-selftest` and `--fluid-selftest` PASS;
 strict-metal scenes 1/7/8 PASS (0 `[ERROR]`, 0 `source=translated`,
 88/112/125 native shaders; scene 1/7 diffs 0.00% / 0.48–0.50% vs the Vulkan
 baselines, and scene 8 verified with `scripts/validation/backyard8_regression.py`
-— native vs translated Metal 0.3%, same as run-to-run; Vulkan is not a valid
-scene-8 reference on macOS); `--shaderFlow spirv` exits 1 with
+— native vs translated Metal 0.3%, same as run-to-run; the MoltenVK fallback
+also passes scene 8 since 2026-12-31); `--shaderFlow spirv` exits 1 with
 `Metal shader flow 'spirv' requires the SPIR-V translator, which is not
 compiled into this native-only (T850_METAL_NATIVE_ONLY) build; use auto or
 metal` (for any `api`, including `--config config.json`, which requests
@@ -241,7 +244,7 @@ normal 1920x1080 Metal and Vulkan runs log `hidden=0`, one
 1920x1080 and 3840x2160 on Metal and MoltenVK log `hidden=1`, no warning,
 `runtime ready` and `[Offscreen] Created 3 offscreen RTs` at the exact requested
 size and dump exact BackBuffers for DayScene scenes 1/7/8 (MoltenVK scene 8
-keeps its known PBF pipeline errors) and T8ditor (10 RTs, 0 `[ERROR]`).
+now renders water with 0 `[ERROR]`) and T8ditor (10 RTs, 0 `[ERROR]`).
 Compute/fluid/backyard selftests still PASS, pick PASS/fail/conflict exit codes
 are 0/1, `--logLevel warn` prints the unknown warning, and
 `check_scene2_aspect.py --offscreen` passes 1920x1080 on Metal and MoltenVK.
@@ -362,6 +365,12 @@ Steam Deck keep their normal window type with it, and iOS fullscreen always uses
 the native drawable (logging the same warning when the requested descriptor
 differs from it).
 
+On macOS, `--unattended` sets `SDL_HINT_MAC_BACKGROUND_APP=1` and
+`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0` before `SDL_Init`, so DayScene and
+automatic T8ditor modes (`--dump-frame`, self-tests, `--tutorial-step`) start
+without a Dock icon and do not take focus, while a run without `--unattended`
+still comes to the front with a Dock icon.
+
 ```bash
 cd bin/macOS/Release
 
@@ -468,13 +477,13 @@ macOS-specific environment variables and switches:
   The Metal backbuffer matches the Vulkan baseline at tolerance 8 (0.00–0.05%
   changed pixels; only the SSAO channel of `ShadowAccum` differs slightly).
 - Scene 7 dump: 7 RTs; backbuffer within ~0.5% of the Vulkan baseline.
-- Scene 8 dump: 7 RTs; `RT_Dump_FluidParticles` is non-black on Metal
-  (mean ~44), the backbuffer shows the pool water surface; the MoltenVK
-  fallback leaves particles/water black. (`RT_Dump_WaterDepth` in scene 8 is
-  the Deferred depth attachment and is black on both APIs; the screen-space
-  water uses `FluidParticles`/depth buffers.) `scripts/validation/backyard8_regression.py`
-  is the scene 8 reference; a dump comparison against the Vulkan/MoltenVK
-  baseline is not meaningful on macOS (see Known limitations).
+- Scene 8 dump: 7 RTs; `RT_Dump_FluidParticles` is non-black on both Metal and
+  MoltenVK (mean ~44), and the backbuffer shows the pool water surface on both.
+  (`RT_Dump_WaterDepth` in scene 8 is the Deferred depth attachment and is black
+  on both APIs; the screen-space water uses `FluidParticles`/depth buffers.)
+  `scripts/validation/backyard8_regression.py` is the scene 8 reference and
+  passes on both `--api metal` and `--api vulkan` (9 captures + 2 water-level
+  checks; see Known limitations for the former MoltenVK naming failure).
 - `--game-selftest`: 78 `PASS` lines and exit 0 (no window).
 - `--compute-selftest --api metal`: `[ComputeSelfTest] PASS` and exit 0 (hidden window,
   `hidden=1` in the `[LinuxFramework] Window centred ...` log; normal runs log `hidden=0`,
@@ -594,7 +603,7 @@ measurements, skip semantics and release validation.
 | `SDL_Vulkan_CreateSurface failed` (fallback) | MoltenVK library not loadable by SDL3; verify `libMoltenVK.dylib` sits next to the ICD json. |
 | `cmake: command not found` | `~/.local/bin` missing from `PATH`; run `SetupMacToolchain.sh`. |
 | `xcrun: error: invalid active developer path` or Xcode license message | License not agreed / no Command Line Tools: `sudo xcodebuild -license accept`. |
-| Scene 8 PBF solver fails / black water on `--api vulkan` | Known MoltenVK argument-buffer MSL naming collision; use `--api metal` (default). |
+| Scene 8 PBF solver fails / black water on `--api vulkan` | Former MoltenVK argument-buffer MSL struct/member naming collision, fixed 2026-12-31 by the shared SPIR-V type-name rename when `VK_KHR_portability_subset` is enabled; check the startup `VK_KHR_portability_subset enabled` log line. |
 | `--benchmarkNoPresent` without `--profileGpu` appears to hang | Shared DayScene quirk on every platform: the offscreen no-present fast path waits for the exit path; bound it with `run-safe.sh <seconds>` or combine with `--profileGpu`. |
 | `[LinuxFramework] WARNING: requested window WxH, got AxB` | The actual drawable differs from the requested size (normal macOS window clamped to the visible screen, or fullscreen/iOS native drawable). On macOS use `--offscreen` for an exact-size hidden window; read `[LinuxFramework] Metal runtime ready (WxH)` for the size actually rendered. |
 
@@ -647,17 +656,22 @@ measurements, skip semantics and release validation.
   17e Simulator scenes 0, 1 and 4 draw undistorted, and iPhone 17 Simulator
   scenes 0, 1 and 2 run, scene 0 also landscape and rotated while running; no
   physical iPhone or iPad has been tested; see [iOS build and run](ios.md)).
-- MoltenVK fallback (`--api vulkan`): scene 8's PBF solver does not initialise
-  (MoltenVK's Metal3 argument-buffer MSL names the block struct after its first
-  SSBO member, e.g. `struct Positions` + member `Positions`, so
-  `vkCreateComputePipelines` fails for the PBF/fluid kernels); MoltenVK rejects
-  the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` pipelines with
-  `vkCreateComputePipelines` result -3, and the engine draws the graphics
-  fallback with 627 errors in the log. Vulkan is therefore not a valid reference
-  for scene 8 on macOS; use `scripts/validation/backyard8_regression.py` (native
-  and translated Metal differ by 0.3%, the same as two runs of one build).
-  Scene 7 is the working water path on the fallback. The native Metal translator
-  fixes the naming with its type-name rename pass.
+- MoltenVK fallback (`--api vulkan`): before 2026-12-31 scene 8's PBF solver
+  did not initialise. MoltenVK's Metal3 argument-buffer MSL names the block
+  struct after its first SSBO member, e.g. `struct Positions` + member
+  `Positions`, so `vkCreateComputePipelines` failed with result -3 for the
+  `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` pipelines and the
+  engine drew the graphics fallback with errors. The shared `RenameTypeNames()`
+  pass (`Framework/src/video/SpirvTypeRename.cpp`, also used by the native
+  Metal translator) now renames type names to `<name>_t` in a copy of the
+  SPIR-V used for module creation when `VK_KHR_portability_subset` is enabled;
+  reflection and cached SPIR-V keep their original words, and other Vulkan
+  drivers get byte-identical module words. Verified 2026-12-31 on MoltenVK
+  1.4.2: scene 8 `--backyard-start water` frame 90 logs 0 `[ERROR]` and renders
+  the PBF water (similar to Metal), `backyard8_regression.py --api vulkan`
+  passes 9 captures + 2 water-level checks, scenes 0–7 Vulkan dumps are
+  unchanged, and `--compute-selftest`, `--fluid-selftest` and
+  `--scene 7 --backyard-selftest` pass with `--api vulkan`.
 - `GetProcessRAM_MB()` in `Log.cpp` still reads Linux `/proc/self/status`, so
   macOS log lines show `[0MB]`.
 - The window does not request `SDL_WINDOW_HIGH_PIXEL_DENSITY`; on Retina

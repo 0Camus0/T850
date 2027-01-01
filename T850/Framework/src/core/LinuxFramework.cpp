@@ -120,6 +120,12 @@ namespace t850 {
 
     InitGlobalThreadPool();
     RuntimeTelemetry::InitializeFromConfig(g_config);
+    if (g_config.unattended) {
+      SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+#if defined(OS_MAC)
+      SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+#endif
+    }
     const navigation::NavigationBackendInfo navInfo = navigation::GetNavigationBackendInfo();
     T8_LOG_INFO("[Navigation] Recast=%d Detour=%d Crowd=%d TileCache=%d version=%s validation=%s",
                 navInfo.recastAvailable ? 1 : 0,

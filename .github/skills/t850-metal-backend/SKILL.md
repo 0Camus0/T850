@@ -92,6 +92,10 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
   process is already inside that GPU lock, or before `run-safe.sh` for a
   non-GPU self-compiled program (skips the GPU queue, keeps the crash helper).
   Do not run GPU work while someone measures performance.
+- By default it exports `SDL_MAC_BACKGROUND_APP=1` and
+  `SDL_WINDOW_ACTIVATE_WHEN_SHOWN=0` so test runs stay out of the Dock and
+  foreground; set `T850_FOREGROUND=1` before the wrapper to launch a normal
+  foreground app (use it when testing the engine's own `--unattended` hints).
 - It also checks the program's linked libraries first (exit 67), exports
   `ASAN_OPTIONS`/`UBSAN_OPTIONS` with `detect_container_overflow=0` and
   `exitcode=77` (address/UB sanitizer builds end with 77 instead of aborting),
@@ -146,7 +150,10 @@ MTL_DEBUG_LAYER=1 ../../../scripts/macos/run-safe.sh 120 ./DayScene \
 
 - `--api metal` is the native Metal backend and the macOS default; `--api vulkan`
   selects MoltenVK (fallback/reference, reproduces through the Vulkan driver).
-  Scene 8 PBF does not initialise on MoltenVK; use Metal for scene 8.
+  Scene 8 PBF works on both since 2026-12-31: Vulkan shader module creation
+  uses the shared SPIR-V type-name rename (`Framework/src/video/SpirvTypeRename.cpp`)
+  when `VK_KHR_portability_subset` is enabled, so MoltenVK scene 8 frame 90 logs
+  0 `[ERROR]` and `backyard8_regression.py --api vulkan` passes.
 - `--shaderFlow auto` (default) loads the native `.metal` twin for the active
   target and falls back per shader to HLSL -> SPIR-V -> MSL.
 - `--shaderFlow metal` is strict native MSL (0 `source=translated` expected);

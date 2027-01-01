@@ -4,6 +4,7 @@
 #include <video/vulkan/VulkanCompute.h>
 #include <video/vulkan/VulkanTexture.h>
 #include <video/vulkan/VulkanUtils.h>
+#include <video/SpirvTypeRename.h>
 
 #if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 #include <glslang/Public/ResourceLimits.h>
@@ -204,9 +205,20 @@ bool VulkanComputePipeline::Create(VulkanDriver* driver, const ComputePipelineDe
                  desc.debugName.c_str(), desc.bindings.size(), reflected.size());
     return false;
   }
+  // MoltenVK's SPIRV-Cross gives a shared SPIR-V block type the same name as its SSBO
+  // member (`struct Positions` + member `Positions`); rename a copy for module creation
+  // only so reflection and the cached SPIR-V keep their original words. Other
+  // Vulkan drivers receive the original module words unchanged.
+  std::vector<uint32_t> renamedSpirv;
+  const std::vector<uint32_t>* moduleWords = &spirv;
+  if (driver->HasPortabilitySubset()) {
+    renamedSpirv = spirv;
+    RenameTypeNames(renamedSpirv);
+    moduleWords = &renamedSpirv;
+  }
   VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-  moduleInfo.codeSize = spirv.size() * sizeof(uint32_t);
-  moduleInfo.pCode = spirv.data();
+  moduleInfo.codeSize = moduleWords->size() * sizeof(uint32_t);
+  moduleInfo.pCode = moduleWords->data();
   VkShaderModule module = VK_NULL_HANDLE;
   if (T8_TELEMETRY_CALL("shader.module.create", vkCreateShaderModule(driver->GetDevice(), &moduleInfo, nullptr, &module)) != VK_SUCCESS) return false;
 

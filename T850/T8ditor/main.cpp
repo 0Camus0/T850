@@ -131,6 +131,7 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
     else if (a == "--terrain-editor-selftest") terrainSelfTest = true;
     else if (a == "--editor-extension-selftest") extensionSelfTest = true;
     else if (a == "--tutorial-step" && i + 1 < argc) tutorialStep = argv[++i];
+    else if (a == "--unattended") t850::g_config.unattended = true;
     else if (a == "--logLevel" && i + 1 < argc) {
       std::string v = argv[++i];
       if      (v == "error"   || v == "0") logLevel = 0;
@@ -147,6 +148,12 @@ int t8ditor::RunEditor(int argc, char** argv, EditorHostDesc host) {
       }
     }
   }
+
+  // Automatic editor modes never present an interactive session; keep them out of the
+  // foreground and off the Dock on macOS unless the caller explicitly launches a normal
+  // editor window. --unattended is also accepted explicitly above.
+  if (dumpFrame >= 0 || terrainSelfTest || extensionSelfTest || !tutorialStep.empty())
+    t850::g_config.unattended = true;
 
   if (!logFile.empty()) {
     t850::g_config.logFile = logFile;

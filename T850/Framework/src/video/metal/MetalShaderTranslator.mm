@@ -18,6 +18,7 @@
 
 #include <pch.h>
 #include <video/metal/MetalShaderTranslator.h>
+#include <video/SpirvTypeRename.h>
 #include <video/BaseDriver.h>
 #include <utils/Log.h>
 #include <utils/SPIRVReflection.h>
@@ -175,50 +176,6 @@ bool ReadLocalSize(const std::vector<uint32_t>& spirv, std::array<uint32_t, 3>& 
     word += wordCount;
   }
   return false;
-}
-
-// Rename SPIR-V OpName of every type id (OpType* 19..39) to "<name>_t".
-// SPIRV-Cross reuses one MSL struct per element type and names it after the first
-// SSBO variable; without the suffix Metal rejects `struct Positions` + member
-// `Positions`. Rebuilds the module because the literal length changes.
-void RenameTypeNames(std::vector<uint32_t>& spirv) {
-  if (spirv.size() < 5) return;
-  std::unordered_set<uint32_t> typeIds;
-  for (size_t i = 5; i < spirv.size();) {
-    const uint16_t opcode = static_cast<uint16_t>(spirv[i] & 0xffffu);
-    const uint16_t wordCount = static_cast<uint16_t>(spirv[i] >> 16u);
-    if (!wordCount || i + wordCount > spirv.size()) break;
-    if (opcode >= 19 && opcode <= 39 && wordCount >= 2) typeIds.insert(spirv[i + 1]);
-    i += wordCount;
-  }
-  if (typeIds.empty()) return;
-
-  std::vector<uint32_t> out(spirv.begin(), spirv.begin() + 5);
-  out.reserve(spirv.size() + 64);
-  for (size_t i = 5; i < spirv.size();) {
-    const uint16_t opcode = static_cast<uint16_t>(spirv[i] & 0xffffu);
-    const uint16_t wordCount = static_cast<uint16_t>(spirv[i] >> 16u);
-    if (!wordCount || i + wordCount > spirv.size()) break;
-    if (opcode == 5 /* OpName */ && wordCount >= 3 && typeIds.count(spirv[i + 1])) {
-      const char* p = reinterpret_cast<const char*>(&spirv[i + 2]);
-      const size_t maxBytes = static_cast<size_t>(wordCount - 2) * 4;
-      size_t len = 0;
-      while (len < maxBytes && p[len]) ++len;
-      std::string name(p, len);
-      name += "_t";
-      const size_t nameWords = (name.size() + 1 + 3) / 4;
-      const uint32_t newWordCount = static_cast<uint32_t>(2 + nameWords);
-      out.push_back((newWordCount << 16u) | 5u);
-      out.push_back(spirv[i + 1]);
-      const size_t base = out.size();
-      out.resize(base + nameWords, 0);
-      std::memcpy(&out[base], name.c_str(), name.size() + 1);
-    } else {
-      out.insert(out.end(), spirv.begin() + i, spirv.begin() + i + wordCount);
-    }
-    i += wordCount;
-  }
-  spirv.swap(out);
 }
 
 struct SpvVarInfo {
@@ -961,7 +918,7 @@ bool TranslateGraphicsStage(const std::string& hlsl, EShLanguage stage, const ch
   }
 
   std::vector<uint32_t> renamed = spirv;
-  RenameTypeNames(renamed);
+  t850::RenameTypeNames(renamed);
 
   MslGenerated mslGen;
   if (!GenerateMsl(renamed, mslGen, error)) {
@@ -1101,7 +1058,7 @@ bool TranslateComputeShader(const std::string& hlsl, const std::string& entryPoi
     }
 
     std::vector<uint32_t> renamed = spirv;
-    RenameTypeNames(renamed);
+    t850::RenameTypeNames(renamed);
 
     MslGenerated mslGen;
     if (!GenerateMsl(renamed, mslGen, err)) {

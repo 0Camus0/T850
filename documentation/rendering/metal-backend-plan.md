@@ -22,9 +22,11 @@ Landed files:
   texture classes.
 - `Framework/include/video/metal/MetalShaderTranslator.h`,
   `Framework/src/video/metal/MetalShaderTranslator.mm` — HLSL → SPIR-V (glslang)
-  → MSL (`spirv_cross::CompilerMSL`, argument buffers Tier2) with the
-  `OpType*` `OpName` `_t` rename pass that fixes the scene 8 struct/member
-  name collision, plus `StageResult::args` decoding.
+  → MSL (`spirv_cross::CompilerMSL`, argument buffers Tier2) with the shared
+  `OpType*` `OpName` `_t` rename pass (`Framework/include/video/SpirvTypeRename.h`,
+  `Framework/src/video/SpirvTypeRename.cpp`, also used before Vulkan shader
+  module creation on `VK_KHR_portability_subset` devices) that fixes the scene 8
+  struct/member name collision, plus `StageResult::args` decoding.
 - `Framework/include/video/metal/MetalCompute.h`,
   `Framework/src/video/metal/MetalCompute.mm` — compute pipelines, buffers,
   2D/3D storage textures, dispatch, sync/async readback.
@@ -40,10 +42,11 @@ Verified (Release, Apple M5): scenes 0–8 with 0 `[ERROR]`; scene 1 backbuffer
 0.00–0.05% vs the Vulkan baseline at tolerance 8; scene 7 ~0.4–0.5%; scene 8
 PBF water renders and `scripts/validation/backyard8_regression.py --api metal`
 is its reference (passes 9/9 captures + 2 levels; native and translated Metal
-differ by 0.3%, the same as two runs of one build, while on macOS Vulkan/MoltenVK
-is not a valid scene-8 reference — it rejects the `CS_FluidSplat`,
-`CS_FluidResolve` and `CS_FluidClear` pipelines with `vkCreateComputePipelines`
-result -3 and the engine draws the graphics fallback with 627 errors in the log);
+differ by 0.3%, the same as two runs of one build). MoltenVK now also renders
+scene 8 and passes the same regression since 2026-12-31 (the shared SPIR-V
+type-name rename fixes the argument-buffer naming collision that previously
+rejected `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` with
+`vkCreateComputePipelines` result -3 and drew the fallback with errors);
 `--game-selftest` 78 PASS; `--compute-selftest --api metal` PASS;
 `--fluid-selftest --api metal` PASS; scene 7 `--backyard-selftest --api metal`
 13 gates PASS; `MTL_DEBUG_LAYER=1` clean; T8ditor `--api metal --dump-frame 30`
@@ -286,18 +289,23 @@ now wired as a translator-free Metal target, see [iOS build and run](../platform
   Backyard water gates pass through MoltenVK, but the stack is two translators
   deep: glslang HLSL→SPIR-V at runtime, then MoltenVK's SPIRV-Cross SPIR-V→MSL
   at pipeline creation.
-- **Scene 8 (PBF particle fluid) does not work on MoltenVK.** MoltenVK's
-  Metal3 argument-buffer MSL gives the block struct the same name as the first
-  SSBO member (`device Positions* Positions [[id(2)]];`), so Metal rejects the
-  shader whenever two buffers share one `float4`/`uint` block type.
-  `vkCreateComputePipelines` returns `VK_ERROR_INITIALIZATION_FAILED` for
+- **Scene 8 (PBF particle fluid) did not work on MoltenVK before 2026-12-31.**
+  MoltenVK's Metal3 argument-buffer MSL gives the block struct the same name as
+  the first SSBO member (`device Positions* Positions [[id(2)]];`), so Metal
+  rejects the shader whenever two buffers share one `float4`/`uint` block type.
+  `vkCreateComputePipelines` returned `VK_ERROR_INITIALIZATION_FAILED` for
   `CS_PbfIntegrate/Solve/UpdateVelocity/Cull/Anisotropy/Whitewater/Diffuse`,
-  `CS_FluidClear/Splat/Resolve/SurfaceShade`; the solver never initialises
+  `CS_FluidClear/Splat/Resolve/SurfaceShade`; the solver never initialised
   (`PbfFluid::TryInitialize failed`, 0 particles) and the 9-capture
-  `backyard8_regression.py --skip-level` run fails 9/9 with an almost black
+  `backyard8_regression.py --skip-level` run failed 9/9 with an almost black
   backbuffer. Disabling argument buffers lets all PBF pipelines compile, but
   then a quad shader with more than 16 samplers exceeds Metal's direct sampler
-  limit and the device is lost.
+  limit and the device is lost. The shared `RenameTypeNames()` pass
+  (`Framework/src/video/SpirvTypeRename.cpp`) now renames type names to `_t`
+  in a copy of the SPIR-V used for module creation when
+  `VK_KHR_portability_subset` is enabled; MoltenVK scene 8 frame 90 now logs 0
+  `[ERROR]` and `backyard8_regression.py --api vulkan` passes 9 captures + 2
+  levels.
 - MoltenVK draws the `CAMetalDrawable` lazily inside `vkQueueSubmit`, so
   `nextDrawable` blocks at frame end and caps the benchmark near 120 fps
   (bimodal frame times, e.g. 5.9 ms average with a 16 ms p95 tail).
@@ -314,7 +322,7 @@ now wired as a translator-free Metal target, see [iOS build and run](../platform
 
 | Option | Reuses | Cost | Verdict |
 |---|---|---|---|
-| Stay on MoltenVK only | everything | zero | Fallback; scene 8 stays broken until the shader naming is fixed |
+| Stay on MoltenVK only | everything | zero | Fallback; scene 8's naming failure was fixed in the shared SPIR-V type-name rename (2026-12-31) |
 | **Native Metal backend, MSL generated from HLSL→SPIR-V at precompile time** | HLSL shaders, reflection, ComputeKernelRegistry, render graph | one backend (~`Framework/src/video/metal/`) + MSL translator step | **Recommended** |
 | Native Metal with hand-written MSL shaders | nothing | rewrite 77 shaders and every future shader twice | Later, per-shader only if profiling demands it |
 | Dawn/WebGPU on Metal (reuse WebGPU backend) | WebGPU backend | Dawn macOS package, T8ditor excluded (no WebGPU), WGSL path limits | Fallback option only |
@@ -456,8 +464,10 @@ for one engineer familiar with the engine.
   layer), Xcode GPU Frame Capture review of scene 1 and scene 8, no
   `[ERROR]`/device-lost lines in logs, resize/fullscreen/occlusion stress.
 - MoltenVK fallback: `--api vulkan` keeps running the same gates; the scene 8
-  MSL naming bug (argument-buffer struct/member collision) is tracked for the
-  shader fix and the Vulkan fence-on-acquire bug is fixed independently.
+  MSL naming bug (argument-buffer struct/member collision) is fixed by the
+  shared SPIR-V type-name rename (2026-12-31: scene 8 frame 90 0 `[ERROR]`,
+  `backyard8_regression.py --api vulkan` PASS), and the Vulkan fence-on-acquire
+  bug is fixed independently.
 
 ## Risks and mitigations
 
@@ -470,7 +480,7 @@ for one engineer familiar with the engine.
 | Texture format gaps (RGBA16F, R32F, F16, R32UI, D32F, cube, mipmapped RT) | Format table unit-tested per render-graph target; keep `Supports*` queries honest so the graph validates |
 | Synchronization/frame pacing | Per-frame command buffer + semaphore pool; no lazy drawable fetch at submit; benchmark `Present` vs `SubmitNoPresent` separately |
 | ImGui docking multi-viewport on Metal | Ship single-window first, add viewport path after T8ditor dump gate |
-| Long-lived MoltenVK behavior regressions | Keep `--api vulkan` in CI, fix the Vulkan fence/acquire path and MSL naming separately |
+| Long-lived MoltenVK behavior regressions | Keep `--api vulkan` in CI, fix the Vulkan fence/acquire path separately; the shared SPIR-V type-name rename covers the MSL naming collision |
 | CI macOS GPU coverage | Self-tests and compute self-test run headless; visual/benchmark gates run where a Metal device is available and record skips explicitly |
 
 ## Open decisions

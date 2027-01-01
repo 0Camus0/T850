@@ -79,11 +79,9 @@ Verified for the macOS native-only build (`build/macos-native-only`, outputs in
 native, scene 7 112, scene 8 125; scene 1/7 dump diffs vs Vulkan baselines
 0.00% / 0.48%). Scene 8's reference is `scripts/validation/backyard8_regression.py`:
 native and translated Metal differ by 0.3%, the same as two runs of one build;
-on macOS Vulkan/MoltenVK is not a valid reference for scene 8 (MoltenVK rejects
-the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear` pipelines with
-`vkCreateComputePipelines` result -3, and the engine draws the graphics fallback
-with 627 errors in its log). `--shaderFlow spirv` exits 1 with the validation
-message above (also with `--config config.json`).
+on macOS the MoltenVK fallback also passes scene 8 since 2026-12-31 (shared
+SPIR-V type-name rename; frame 90 logs 0 `[ERROR]`). `--shaderFlow spirv` exits
+1 with the validation message above (also with `--config config.json`).
 
 ## Roots and prerequisites
 

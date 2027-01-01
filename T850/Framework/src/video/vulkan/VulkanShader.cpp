@@ -8,6 +8,7 @@
 #include <video/vulkan/VulkanShader.h>
 #include <video/vulkan/VulkanDriver.h>
 #include <video/vulkan/VulkanUtils.h>
+#include <video/SpirvTypeRename.h>
 
 #if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
@@ -35,10 +36,18 @@ namespace t850 {
   static bool s_glslangInitialized = false;
 #endif
 
-  static VkShaderModule CreateShaderModule(VkDevice device, const uint32_t* code, size_t codeSize) {
+  static VkShaderModule CreateShaderModule(VkDevice device, const std::vector<uint32_t>& spirv,
+                                           bool renameTypeNames) {
+    std::vector<uint32_t> renamed;
+    const std::vector<uint32_t>* code = &spirv;
+    if (renameTypeNames) {
+      renamed = spirv;
+      RenameTypeNames(renamed);
+      code = &renamed;
+    }
     VkShaderModuleCreateInfo ci = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
-    ci.codeSize = codeSize;
-    ci.pCode = code;
+    ci.codeSize = code->size() * sizeof(uint32_t);
+    ci.pCode = code->data();
     VkShaderModule mod = VK_NULL_HANDLE;
     VkResult res = T8_TELEMETRY_CALL("shader.module.create", vkCreateShaderModule(device, &ci, nullptr, &mod));
     if (res != VK_SUCCESS) {
@@ -194,7 +203,8 @@ namespace t850 {
     }
 #endif
 
-    m_vertModule = CreateShaderModule(device, vsSPIRV.data(), vsSPIRV.size() * sizeof(uint32_t));
+    const bool renameTypeNames = driver->HasPortabilitySubset();
+    m_vertModule = CreateShaderModule(device, vsSPIRV, renameTypeNames);
     if (!m_vertModule) return false;
 
     std::vector<uint32_t> fsSPIRV;
@@ -219,7 +229,7 @@ namespace t850 {
       ShaderDiskCache::WriteManifest(cacheKey, driverSignature);
     }
 #endif
-    m_fragModule = CreateShaderModule(device, fsSPIRV.data(), fsSPIRV.size() * sizeof(uint32_t));
+    m_fragModule = CreateShaderModule(device, fsSPIRV, renameTypeNames);
     if (!m_fragModule) return false;
 
     // ── SPIR-V Reflection ──

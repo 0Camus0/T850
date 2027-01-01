@@ -51,6 +51,7 @@
 #include <utils/ResourceLocator.h>
 #include <video/webgpu/WebGPUShaderCompiler.h>
 #include <video/MutableGraphicsStateCache.h>
+#include <video/SpirvTypeRename.h>
 #if defined(OS_WINDOWS)
 #include <video/d3d12/D3D12PipelineKey.h>
 #include <video/vulkan/VulkanPipelineKey.h>
@@ -3147,6 +3148,97 @@ void TestAuthoredStreamedVoxels() {
   Require(receivedDimensions, "streaming reset retained stale chunk dimensions");
 }
 
+void TestSpirvTypeRename() {
+  using Words = std::vector<uint32_t>;
+  const auto stringWords = [](const std::string& text) {
+    Words words((text.size() + 1 + 3) / 4, 0);
+    if (!text.empty()) std::memcpy(words.data(), text.data(), text.size());
+    return words;
+  };
+  const auto appendInst = [](Words& out, uint32_t opcode, const Words& payload) {
+    out.push_back((static_cast<uint32_t>(payload.size() + 1) << 16u) | opcode);
+    out.insert(out.end(), payload.begin(), payload.end());
+  };
+  const auto appendName = [&](Words& out, uint32_t id, const std::string& name) {
+    Words payload{id};
+    const Words words = stringWords(name);
+    payload.insert(payload.end(), words.begin(), words.end());
+    appendInst(out, 5u, payload);
+  };
+  const Words header = {0x07230203u, 0x00010000u, 0x00080001u, 0x00000100u, 0u};
+  Words original = header;
+  appendInst(original, 21u, {10u, 32u, 0u});       // OpTypeInt result id 10
+  appendInst(original, 30u, {11u, 10u});           // OpTypeStruct result id 11
+  appendName(original, 10u, "Positions");          // type name, becomes Positions_t
+  appendName(original, 20u, "Positions");          // variable keeps its name
+  appendName(original, 11u, "Ab");                 // type name grows to Ab_t (extra word)
+  appendName(original, 30u, "CS");                 // entry-point id name
+  appendInst(original, 59u, {10u, 20u, 2u});       // OpVariable
+  Words entryPoint{5u, 30u};                       // GLCompute, entry id 30, name "CS"
+  const Words csName = stringWords("CS");
+  entryPoint.insert(entryPoint.end(), csName.begin(), csName.end());
+  appendInst(original, 15u, entryPoint);
+
+  Words expected = header;
+  appendInst(expected, 21u, {10u, 32u, 0u});
+  appendInst(expected, 30u, {11u, 10u});
+  appendName(expected, 10u, "Positions_t");
+  appendName(expected, 20u, "Positions");
+  appendName(expected, 11u, "Ab_t");
+  appendName(expected, 30u, "CS");
+  appendInst(expected, 59u, {10u, 20u, 2u});
+  appendInst(expected, 15u, entryPoint);
+
+  Words renamed = original;
+  RenameTypeNames(renamed);
+  Require(renamed == expected,
+    "SPIR-V type renaming changed a variable, entry point or other words");
+  Require(renamed.size() == original.size() + 1,
+    "SPIR-V type renaming did not rebuild an OpName whose length grew");
+
+  Words empty;
+  RenameTypeNames(empty);
+  Require(empty.empty(), "SPIR-V type renaming changed empty input");
+  Words shortModule = {header[0], header[1], header[2]};
+  const Words shortOriginal = shortModule;
+  RenameTypeNames(shortModule);
+  Require(shortModule == shortOriginal, "SPIR-V type renaming changed short input");
+  Words headerOnly = header;
+  RenameTypeNames(headerOnly);
+  Require(headerOnly == header, "SPIR-V type renaming changed header-only input");
+  Words truncatedBeforeType = header;
+  truncatedBeforeType.push_back((4u << 16u) | 21u);
+  truncatedBeforeType.push_back(10u);
+  truncatedBeforeType.push_back(32u);  // claims 4 words, only 3 present
+  const Words truncatedBeforeTypeOriginal = truncatedBeforeType;
+  RenameTypeNames(truncatedBeforeType);
+  Require(truncatedBeforeType == truncatedBeforeTypeOriginal,
+    "truncated SPIR-V without type ids was not left unchanged");
+  Words truncatedAfterType = header;
+  appendInst(truncatedAfterType, 21u, {10u, 32u, 0u});
+  truncatedAfterType.push_back((5u << 16u) | 5u);
+  truncatedAfterType.push_back(10u);
+  truncatedAfterType.push_back(stringWords("X").front());  // claims 5 words, only 3 present
+  RenameTypeNames(truncatedAfterType);
+  Require(truncatedAfterType.size() == header.size() + 4,
+    "truncated SPIR-V after a type id was not bounded");
+  Words zeroWordCount = header;
+  zeroWordCount.push_back(0u);
+  zeroWordCount.push_back(11u);
+  const Words zeroOriginal = zeroWordCount;
+  RenameTypeNames(zeroWordCount);
+  Require(zeroWordCount == zeroOriginal, "zero-word SPIR-V instruction was not left unchanged");
+  Words unterminatedName = header;
+  appendInst(unterminatedName, 21u, {10u, 32u, 0u});
+  unterminatedName.push_back((4u << 16u) | 5u);
+  unterminatedName.push_back(10u);
+  unterminatedName.push_back(0x41414141u);
+  unterminatedName.push_back(0x41414141u);
+  RenameTypeNames(unterminatedName);
+  Require(unterminatedName.size() == header.size() + 4 + 5 && unterminatedName[0] == header[0],
+    "unterminated OpName broke SPIR-V type renaming");
+}
+
 void TestShaderPrecompilerContract() {
   TempSceneFiles files;
   const auto manifest = files.Add("_permutations.json");
@@ -3359,6 +3451,7 @@ void TestShaderPrecompilerContract() {
         }
         std::filesystem::remove_all(packageRoot);
   #endif
+  TestSpirvTypeRename();
 }
 
 void TestTextureMipmaps() {

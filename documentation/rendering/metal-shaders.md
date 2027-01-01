@@ -59,7 +59,10 @@ Logs: graphics shaders log `[Metal] Shader '<vs>'/'<fs>': ... source=native`
 
 The translator fallback path is unchanged: `VulkanShader`-equivalent glslang
 HLSL → SPIR-V → `spirv_cross::CompilerMSL` (MSL 3.0, Metal 3 argument buffers,
-Tier 2) with the `OpType*` `OpName` `_t` rename pass that fixes the
+Tier 2) with the shared `OpType*` `OpName` `_t` rename pass
+(`Framework/include/video/SpirvTypeRename.h`,
+`Framework/src/video/SpirvTypeRename.cpp`, also called before Vulkan shader
+module creation on `VK_KHR_portability_subset` devices) that fixes the
 struct/member name collision the PBF kernels hit on MoltenVK.
 
 Native-only builds (`T850_METAL_NATIVE_ONLY`, always on for iOS, optional
@@ -421,10 +424,8 @@ Verified on the final tree (Release, Apple M5, 2026-12-29):
   strict-metal scene 1 dumps match strict-`spirv` dumps. Scene 8's reference is
   `scripts/validation/backyard8_regression.py` (passes with the native PBF
   kernels); native and translated Metal differ by 0.3%, the same as two runs of
-  one build, and on macOS Vulkan/MoltenVK is not a valid reference for scene 8
-  (MoltenVK rejects the `CS_FluidSplat`, `CS_FluidResolve` and `CS_FluidClear`
-  pipelines with `vkCreateComputePipelines` result -3 and the engine draws the
-  graphics fallback with 627 errors in its log).
+  one build. MoltenVK also renders scene 8 and passes the same regression since
+  2026-12-31 (shared SPIR-V type-name rename; frame 90 logs 0 `[ERROR]`).
 - `--shaderFlow auto` resolves every named shader/kernel to native; inline
   shaders and `--shaderFlow spirv` exercise the translator fallback.
 - `MTL_DEBUG_LAYER=1` runs are clean.

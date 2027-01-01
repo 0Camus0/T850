@@ -623,11 +623,16 @@ namespace t850 {
     vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &deviceExtCount, deviceExtProps.data());
     // The name macro only lives in vulkan_beta.h; use the literal so this stays on core headers.
     constexpr const char* kPortabilitySubsetExtensionName = "VK_KHR_portability_subset";
+    m_hasPortabilitySubset = false;
     for (const auto& ext : deviceExtProps) {
       if (std::strcmp(ext.extensionName, kPortabilitySubsetExtensionName) == 0) {
         deviceExtensions.push_back(kPortabilitySubsetExtensionName);
+        m_hasPortabilitySubset = true;
         break;
       }
+    }
+    if (m_hasPortabilitySubset) {
+      T8_LOG_INFO("[Vulkan] VK_KHR_portability_subset enabled; shader modules rename SPIR-V type names");
     }
 #endif
 

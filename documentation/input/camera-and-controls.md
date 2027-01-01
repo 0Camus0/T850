@@ -190,7 +190,7 @@ Generic Android touch fallback:
 Desktop runtime behavior:
 
 - `App::AllowsMouseCapture()` follows the active scene's policy. `SceneBase` allows capture by default; DayScene and Sandbox override it to false, keeping the cursor visible and free to leave the window. Other scenes, including Quake and Minecraft, retain their existing capture policy. Backyard captures by default but releases the mouse while Ctrl is held or a ball is being dragged (see "Backyard" below).
-- `--unattended` makes `App::AllowsMouseCapture()` return false for the whole run and creates the window without activating it (`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0`), so automated runs on a machine someone is using never grab the cursor or take keyboard focus. Every test script should pass it.
+- `--unattended` makes `App::AllowsMouseCapture()` return false for the whole run and creates the window without activating it (`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0`, and on macOS `SDL_HINT_MAC_BACKGROUND_APP=1` so there is no Dock icon), so automated runs on a machine someone is using never grab the cursor or take keyboard focus. Every test script should pass it.
 - `WantsRelativeMouseMode()` returns true only when the scene allows capture, regression fixed-step mode is disabled, ImGui is ready, the runtime GUI is hidden, and no modal text/keyboard input is active.
 - Runtime GUI calls `SubmitRuntimeGamepadGuiInput()` before drawing panels.
 - When GUI is visible, `DrawHandheldGuiFooter()` draws controller hints.

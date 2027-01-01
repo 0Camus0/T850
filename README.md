@@ -22,7 +22,7 @@ the current implementation.
 ### Rendering
 
 - D3D11, D3D12, OpenGL, Vulkan, and native Dawn/WebGPU peer DayScene backends on supported Windows targets; T8ditor intentionally remains on the first four.
-- Vulkan runtime on Android and Steam Deck/Linux.
+- Vulkan runtime on Android and Steam Deck/Linux; native Metal backend on macOS/iOS with a MoltenVK fallback on macOS, where both render scenes 0–8 including scene 8 PBF water.
 - Architecture-neutral Emscripten/WebGPU runtime with a lightweight eight-scene browser launcher, prepared shaders, loopback COOP/COEP server, and allowlisted cloud asset routes.
 - JSON-driven render graph with deferred shading and post processing.
 - PBR metallic/roughness materials, IBL, shadows, SSAO, HDR/tone mapping, bloom, depth of field, God Rays, parallax/self-shadowing, lens flare, and vignette.

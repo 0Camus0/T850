@@ -449,7 +449,7 @@ Scene indices are 0 Sandbox, 1 Day, 2 Quake3Mock, 3 RagdollEditor, 4 SceneTempla
 
 `--regressionFixedDt SECONDS` uses a fixed update delta with real-time pacing and suppresses live input/random startup variation for unattended deterministic captures. Use it for regression tooling, not ordinary gameplay.
 
-`--unattended` is for any automated run on a machine someone is using: the window is created without taking focus and the mouse is never captured (no relative mode, no cursor confinement). It changes nothing else, so timing and output are the same as a normal run.
+`--unattended` is for any automated run on a machine someone is using: the window is created without taking focus (on macOS the app also sets `SDL_HINT_MAC_BACKGROUND_APP=1` and shows no Dock icon) and the mouse is never captured (no relative mode, no cursor confinement). It changes nothing else, so timing and output are the same as a normal run.
 
 D3D11 and D3D12 take their swap-chain window from the SDL window they are given, not from `GetActiveWindow()`, which is null for a window that never received focus.
 

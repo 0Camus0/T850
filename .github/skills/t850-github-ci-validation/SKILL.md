@@ -218,7 +218,10 @@ Examples:
 - runner network timeout downloading a dependency;
 - GitHub service outage;
 - cache service failure;
-- external registry endpoint unavailable.
+- external registry endpoint unavailable;
+- the iOS smoke step fails with `the app never started; the machine or Simulator was stuck`. The script repeats
+  such a launch once by itself when it can. If the text also says that `simctl reported a process`, check the app
+  start too before you blame the machine.
 
 Confirm from the first actual error. One rerun is reasonable:
 

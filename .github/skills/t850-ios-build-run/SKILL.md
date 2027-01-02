@@ -149,6 +149,13 @@ bash T850/scripts/ios/TestIOSScripts.sh
 The first form needs no `--device`; the second picks one device by
 name or UDID when a specific device is wanted.
 
+If a launch reaches its time limit and nothing shows that the app started,
+the script repeats it once per run and says so in the log and the summary.
+`the app never started; the machine or Simulator was stuck` means that this
+did not help. Restart your own Simulator by hand in that case: the script
+never shuts down a device that it did not boot. The exact rules and limits
+are in [CI](../../../documentation/development/ci.md#simulator-smoke-test-and-skip-semantics).
+
 ## 3. Rotation
 
 There is no rotation flag on the launch command. Rotation arrives as a

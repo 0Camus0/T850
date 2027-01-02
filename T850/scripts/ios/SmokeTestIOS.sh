@@ -14,6 +14,10 @@
 # 20 s, an own log that ends earlier, or missing/incomplete dump files fail the step.
 # If `simctl launch` itself fails before the app starts with the FIFO error 17
 # ("Unable to establish FIFO ... Error 17, File exists"), the launch is repeated once.
+# If a launch reaches its time limit and nothing shows that the app ever started (own
+# log unchanged, no console line of the app, no crash line or report), the machine or
+# the Simulator was stuck: the launch is repeated once per script run, after a restart
+# of the Simulator when it does not answer and this script booted it. See retry_stuck_launch.
 # If the Simulator reports no usable Metal device (MTLCreateSystemDefaultDevice
 # returned nil / Metal device initialization failed), ONLY the Metal scene step
 # is skipped with a clear [SKIP] line (and GitHub step summary) and exit 0; a
@@ -26,7 +30,7 @@
 #
 # Usage: SmokeTestIOS.sh [--app DayScene.app] [--timeout 120]
 #                        [--launch-timeout 90] [--setup-timeout 300]
-#                        [--device NAME_OR_UDID]
+#                        [--total-timeout 5700] [--device NAME_OR_UDID]
 #                        [--crash-helper PATH | --no-crash-helper]
 # Without --device, an already booted Simulator is used (first booted iPhone);
 # only when none is booted is one chosen and booted, exactly as a fresh CI
@@ -51,6 +55,7 @@ APP="${SOURCE_ROOT}/bin/iOS-Simulator/${CONFIG}/DayScene.app"
 TIMEOUT=120
 LAUNCH_TIMEOUT=90
 SETUP_TIMEOUT=300
+TOTAL_TIMEOUT=5700  # timeout-minutes (95) of the ios_smoke step in build.yml
 DEVICE_SELECTOR=""
 CRASH_HELPER="${T850_IOS_SIM_CRASH_HELPER:-}"
 NO_CRASH_HELPER=0
@@ -59,6 +64,7 @@ CRASH_DIR="${T850_IOS_SIM_CRASH_DIR:-${HOME}/Library/Logs/DiagnosticReports}"
 FAILURE_DIR="${T850_IOS_SMOKE_ARTIFACTS:-${REPO_ROOT}/T850/artifacts/ios-smoke-failure}"
 FAILURE_COLLECTED=0
 SMOKE_FAILED=0
+RETRY_NOTE=""
 DATA_DIR=""
 APP_SUPPORT=""
 OWN_LOG=""
@@ -74,6 +80,7 @@ while [[ $# -gt 0 ]]; do
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --launch-timeout) LAUNCH_TIMEOUT="$2"; shift 2 ;;
     --setup-timeout) SETUP_TIMEOUT="$2"; shift 2 ;;
+    --total-timeout) TOTAL_TIMEOUT="$2"; shift 2 ;;
     --device)
       [[ $# -ge 2 ]] || t850_die "--device requires a simulator name or UDID."
       [[ -n "${2:-}" ]] || t850_die "--device requires a non-empty simulator name or UDID."
@@ -97,6 +104,10 @@ Usage: SmokeTestIOS.sh [options]
                         Hard limit for one --game-selftest launch (default 90)
   --setup-timeout SECONDS
                         Hard limit for each of: cache preparation, boot, boot wait, install (default 300)
+  --total-timeout SECONDS
+                        A launch that never started the app is only repeated when the whole
+                        run can still end within this time (default 5700, the 95 minutes of
+                        the GitHub step)
   --crash-helper PATH   Simulator crash-report dylib passed via SIMCTL_CHILD_DYLD_INSERT_LIBRARIES
   --no-crash-helper     Do not auto-detect build/metal-port/crashstack-iossim.dylib
 Environment:
@@ -111,10 +122,19 @@ USAGE
 done
 [[ "${APP}" = /* ]] || APP="${REPO_ROOT}/${APP}"
 [[ -d "${APP}" && -x "${APP}/DayScene" ]] || t850_die "Simulator app not found: ${APP}"
-for value in "${TIMEOUT}" "${LAUNCH_TIMEOUT}" "${SETUP_TIMEOUT}"; do
+for value in "${TIMEOUT}" "${LAUNCH_TIMEOUT}" "${SETUP_TIMEOUT}" "${TOTAL_TIMEOUT}"; do
   [[ "${value}" =~ ^[1-9][0-9]*$ ]] || t850_die "Invalid time limit '${value}'; expected whole seconds."
 done
 [[ "${CRASH_WAIT}" =~ ^[0-9]+$ ]] || t850_die "Invalid T850_IOS_SIM_CRASH_WAIT '${CRASH_WAIT}'; expected whole seconds."
+
+# Limits around the retry of a stuck launch. They are shorter than the setup limit,
+# because the runtime is prepared by then and a stuck Simulator uses them up in full.
+at_most_setup() { printf '%s' "$(($1 < SETUP_TIMEOUT ? $1 : SETUP_TIMEOUT))"; }
+STUCK_CALL_TIMEOUT="$(at_most_setup 60)"
+STUCK_SHUTDOWN_TIMEOUT="$(at_most_setup 120)"
+STUCK_BOOT_TIMEOUT="$(at_most_setup 300)"
+STUCK_BOOT_WAIT_TIMEOUT="$(at_most_setup 600)"
+TEARDOWN_TIMEOUT="${SETUP_TIMEOUT}"
 
 t850_require_tools xcrun plutil python3
 
@@ -319,28 +339,101 @@ fail_smoke() {
   exit 1
 }
 
-# Runs one bounded `simctl launch --console` and repeats it once only when simctl
-# itself failed before the app started with the Simulator FIFO error 17.
+# True when the own log is byte for byte the copy saved before the launch (or still
+# missing). The app opens its log for appending and flushes every line, so lines of an
+# earlier launch do not count and every line of this launch does.
+own_log_unchanged() {
+  local before="$1"
+  if [[ -f "${before}" ]]; then cmp -s "${before}" "${OWN_LOG}"; else [[ ! -e "${OWN_LOG}" ]]; fi
+}
+
+# True when nothing shows that the app of this launch ever ran: own log unchanged, no
+# [CRASH] line and no line of the app (engine log, self-test result, system message of
+# the DayScene process, dyld) in the console text, no new crash report.
+app_never_started() {
+  local before="$1" marker="$2" console="$3"
+  own_log_unchanged "${before}" || return 1
+  if grep -Eq '\[CRASH\]|^(PASS|FAIL) |(DayScene|dyld)\[[0-9]+|\[[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}\] \[[0-9]+:[0-9]+\]' "${console}"; then
+    return 1
+  fi
+  ! wait_for_new_crash_report "${marker}" "${TMP_DIR}/stuck-crash.list"
+}
+
+fail_never_started() {
+  local message="Simulator $1: the app never started; the machine or Simulator was stuck ($2)."
+  write_summary "- iOS Simulator smoke: **FAIL** — ${message}"
+  fail_smoke "${message}"
+}
+
+# Prepares the one retry of a launch that reached its limit before the app started.
+# Returns 0 to launch again and 1 when the app started late; every other case fails
+# the run here. A Simulator that this script did not boot is never shut down.
+retry_stuck_launch() {
+  local step="$1" limit="$2" before="$3" console="$4" rc=0 action="" needed
+  local why="no line from the app within ${limit} s"
+  # simctl prints "<bundle id>: <process id>" when it has started the process.
+  if grep -Fq "${BUNDLE_ID}: " "${console}"; then
+    why="${why}, but simctl reported a process: a hang of the app before its first log line is possible too"
+  fi
+  t850_log "Simulator ${step}: the app never started (${why}). Console text of simctl:"
+  head -n 5 "${console}"
+  TEARDOWN_TIMEOUT="${STUCK_CALL_TIMEOUT}"
+  [[ -z "${RETRY_NOTE}" ]] || fail_never_started "${step}" "${why}; the one retry of this run was already used"
+  # All that can follow: this preparation, both launches, three crash report waits and the
+  # cleanup, with 10 s for each of these ten calls to end after its limit, and 60 s for the rest.
+  needed=$((2 * STUCK_CALL_TIMEOUT + STUCK_SHUTDOWN_TIMEOUT + STUCK_BOOT_TIMEOUT + STUCK_BOOT_WAIT_TIMEOUT \
+    + LAUNCH_TIMEOUT + TIMEOUT + 3 * CRASH_WAIT + 3 * TEARDOWN_TIMEOUT + 10 * 10 + 60))
+  if ((SECONDS + needed > TOTAL_TIMEOUT)); then
+    fail_never_started "${step}" "${why}; no time for a retry: ${SECONDS} s used, up to ${needed} s needed, ${TOTAL_TIMEOUT} s allowed"
+  fi
+  simctl_step "stop app" "${STUCK_CALL_TIMEOUT}" terminate "${UDID}" "${BUNDLE_ID}" || rc=$?
+  if ! own_log_unchanged "${before}"; then
+    t850_log "Simulator ${step}: the app wrote its first line after the limit; no retry."
+    return 1
+  fi
+  if [[ "${rc}" -ne 142 ]] && \
+     simctl_step "answer check" "${STUCK_CALL_TIMEOUT}" get_app_container "${UDID}" "${BUNDLE_ID}" data; then
+    action="the Simulator answers"
+  elif [[ "${WAS_BOOTED}" == "1" ]]; then
+    fail_never_started "${step}" "${why}; the Simulator does not answer, and this script did not boot it, so it was not shut down; restart it and run again"
+  else
+    simctl_step "shutdown" "${STUCK_SHUTDOWN_TIMEOUT}" shutdown "${UDID}" || true
+    if ! simctl_step "boot" "${STUCK_BOOT_TIMEOUT}" boot "${UDID}" || \
+       ! simctl_step "boot wait" "${STUCK_BOOT_WAIT_TIMEOUT}" bootstatus "${UDID}" -b; then
+      fail_never_started "${step}" "${why}; the Simulator did not answer and could not be restarted"
+    fi
+    action="the Simulator did not answer and was restarted"
+  fi
+  RETRY_NOTE="one launch retry was needed: in the first ${step} launch the app never started (${why}); the machine or Simulator was stuck; ${action}"
+  t850_warn "${RETRY_NOTE}"
+  write_summary "- iOS Simulator smoke: ${RETRY_NOTE}."
+}
+
+# Runs one bounded `simctl launch --console`. It is repeated once when simctl itself
+# failed before the app started with the Simulator FIFO error 17, and once per script run
+# when it reached the limit before the app started (retry_stuck_launch).
 launch_simctl() {
-  local step="$1" limit="$2" log="$3"
-  shift 3
-  local attempt=1 rc=0 started
+  local step="$1" limit="$2" log="$3" before="$4" marker="$5"
+  shift 5
+  local retry="" fifo_retried=0 rc=0 started
   while :; do
     started="${SECONDS}"
     rc=0
     t850_run_bounded "${limit}" "${log}" xcrun simctl launch --console --terminate-running-process \
       "${UDID}" "${BUNDLE_ID}" "$@" || rc=$?
-    if [[ "${attempt}" -eq 1 ]]; then
-      t850_log "Simulator ${step}: exit=${rc}, $((SECONDS - started)) s (limit ${limit} s)"
-    else
-      t850_log "Simulator ${step} (retry): exit=${rc}, $((SECONDS - started)) s (limit ${limit} s)"
-    fi
-    if [[ "${attempt}" -eq 1 ]] && grep -Eq 'Unable to establish FIFO|Error 17, File exists|Error 17.*File exists' "${log}"; then
+    t850_log "Simulator ${step}${retry}: exit=${rc}, $((SECONDS - started)) s (limit ${limit} s)"
+    retry=" (retry)"
+    if [[ "${rc}" -eq 142 ]]; then
+      if app_never_started "${before}" "${marker}" "${log}" && \
+         retry_stuck_launch "${step}" "${limit}" "${before}" "${log}"; then
+        continue
+      fi
+    elif [[ "${fifo_retried}" -eq 0 ]] && grep -Eq 'Unable to establish FIFO|Error 17, File exists|Error 17.*File exists' "${log}"; then
       local fifo_line
       fifo_line="$(grep -m 1 -E 'Unable to establish FIFO|Error 17' "${log}")"
       t850_log "Simulator ${step}: simctl failed before the app started (${fifo_line}); starting once more"
       cp "${log}" "${log%.log}.attempt1.log" 2>/dev/null || true
-      attempt=2
+      fifo_retried=1
       continue
     fi
     break
@@ -494,8 +587,9 @@ remove_app() {
   # Teardown is best-effort, but on a slow runner a fixed 30/60 s alarm can
   # fire before simctl answers; use the setup limit so a slow runner only
   # ever fails after the large limits (the `|| true` keeps it non-fatal).
-  t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" || true
-  t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" || true
+  # Only after a stuck launch the limit is short (STUCK_CALL_TIMEOUT).
+  t850_run_bounded "${TEARDOWN_TIMEOUT}" /dev/null xcrun simctl terminate "${UDID}" "${BUNDLE_ID}" || true
+  t850_run_bounded "${TEARDOWN_TIMEOUT}" /dev/null xcrun simctl uninstall "${UDID}" "${BUNDLE_ID}" || true
 }
 
 cleanup() {
@@ -504,7 +598,7 @@ cleanup() {
   fi
   remove_app
   if [[ "${WAS_BOOTED}" == "0" && -n "${UDID:-}" ]]; then
-    t850_run_bounded "${SETUP_TIMEOUT}" /dev/null xcrun simctl shutdown "${UDID}" || true
+    t850_run_bounded "${TEARDOWN_TIMEOUT}" /dev/null xcrun simctl shutdown "${UDID}" || true
   fi
   rm -rf "${TMP_DIR}"
 }
@@ -524,7 +618,7 @@ DATA_DIR=""
 # The container query is a setup call (like boot/install), so it gets the
 # setup limit, not a fixed 30 s: on a slow runner a 30 s alarm ended the
 # call while install had just taken 72 s. Retry up to 3 times; a 142 from
-# t850_run_bounded (perl alarm) means the limit, not a simctl error.
+# t850_run_bounded means the limit, not a simctl error.
 for _container_attempt in 1 2 3; do
   _container_rc=0
   t850_run_bounded "${SETUP_TIMEOUT}" "${CONTAINER_LOG}" xcrun simctl get_app_container "${UDID}" "${BUNDLE_ID}" data || _container_rc=$?
@@ -563,7 +657,8 @@ SELFTEST_CRASH_LIST="${TMP_DIR}/game-selftest-crash.list"
 prepare_own_log_before "${SELFTEST_OWN_BEFORE}"
 : > "${SELFTEST_CRASH_MARKER}"
 SELFTEST_RC=0
-launch_simctl "--game-selftest" "${LAUNCH_TIMEOUT}" "${SELFTEST_LOG}" --game-selftest --unattended || SELFTEST_RC=$?
+launch_simctl "--game-selftest" "${LAUNCH_TIMEOUT}" "${SELFTEST_LOG}" "${SELFTEST_OWN_BEFORE}" "${SELFTEST_CRASH_MARKER}" \
+  --game-selftest --unattended || SELFTEST_RC=$?
 
 SELFTEST_CRASH_REPORT=""
 if wait_for_new_crash_report "${SELFTEST_CRASH_MARKER}" "${SELFTEST_CRASH_LIST}"; then
@@ -600,7 +695,8 @@ SCENE_CRASH_LIST="${TMP_DIR}/scene4-crash.list"
 prepare_own_log_before "${SCENE_OWN_BEFORE}"
 : > "${SCENE_CRASH_MARKER}"
 SCENE_RC=0
-launch_simctl "--scene 4" "${TIMEOUT}" "${SCENE_LOG}" --api metal --unattended --scene 4 \
+launch_simctl "--scene 4" "${TIMEOUT}" "${SCENE_LOG}" "${SCENE_OWN_BEFORE}" "${SCENE_CRASH_MARKER}" \
+  --api metal --unattended --scene 4 \
   --sceneFile Scenes/HeightmapExample.t8scene --logLevel info --dump-frame 5 || SCENE_RC=$?
 
 if wait_for_new_crash_report "${SCENE_CRASH_MARKER}" "${SCENE_CRASH_LIST}"; then
@@ -701,5 +797,5 @@ if ! grep -Fq 'RT dump complete' "${SCENE_LOG}" || \
   t850_log "Console text was cut before the end of the run (simctl console is missing the scene 4 completion lines); the app's own log and dump files are complete."
 fi
 
-t850_log "PASS iOS Simulator smoke: --game-selftest ${SELFTEST_OWN_PASS} PASS/0 FAIL from the app's own log; scene 4 loaded bundled assets, dumped frame 5 (${DUMP_DISPLAY}, 18 files), ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] (${MISSING_TEXTURE_COUNT} missing cloud texture fallback(s)) (launch exit ${SCENE_RC})"
+t850_log "PASS iOS Simulator smoke: --game-selftest ${SELFTEST_OWN_PASS} PASS/0 FAIL from the app's own log; scene 4 loaded bundled assets, dumped frame 5 (${DUMP_DISPLAY}, 18 files), ${UNEXPECTED_ERROR_COUNT} unexpected [ERROR] (${MISSING_TEXTURE_COUNT} missing cloud texture fallback(s)) (launch exit ${SCENE_RC})${RETRY_NOTE:+; ${RETRY_NOTE}}"
 write_summary "- iOS Simulator smoke: **PASS** — verified from the app's own log and dump files: \`--game-selftest\` ${SELFTEST_OWN_PASS}/${SELFTEST_OWN_PASS}; scene 4 frame dump completed (18 files), 0 unexpected \`[ERROR]\` (${MISSING_TEXTURE_COUNT} tracked-only cloud texture fallback(s))."

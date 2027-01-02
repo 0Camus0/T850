@@ -123,11 +123,19 @@ printf '%s\n' "$*" >> "${FAKE_XCRUN_LOG:?}"
 if [[ "${1:-}" == "simctl" ]]; then
   case "${2:-}" in
     list) cat "${FAKE_DEVICES_FILE:?}"; exit 0 ;;
-    boot|bootstatus|terminate|uninstall|shutdown) exit 0 ;;
+    terminate)
+      if [[ "${FAKE_HANG_WITH:-}" == "late-line" ]] && grep -q "^simctl launch .*--scene 4" "${FAKE_XCRUN_LOG}"; then
+        printf 'late first line\n' >> "${FAKE_CONTAINER_DIR}/Library/Application Support/T850/DayScene/logs/T850.log"
+      fi
+      exit 0 ;;
+    boot|bootstatus|uninstall|shutdown) exit 0 ;;
     install) [[ "${FAKE_INSTALL_FAIL:-}" == "1" ]] && exit 1 || exit 0 ;;
     get_app_container)
       _container_call="$(grep -c "^simctl get_app_container" "${FAKE_XCRUN_LOG}" || true)"
       if [[ "${FAKE_CONTAINER_ALWAYS_SLEEP:-}" == "1" ]]; then sleep 3; fi
+      if [[ "${FAKE_DEAD_AFTER_LAUNCH:-}" == "1" ]] && grep -q "^simctl launch .*--scene 4" "${FAKE_XCRUN_LOG}"; then
+        exec sleep 30
+      fi
       if [[ "${FAKE_CONTAINER_SLEEP_FIRST:-}" == "1" && "${_container_call}" -eq 1 ]]; then sleep 3; fi
       if [[ "${FAKE_CONTAINER_FAIL_FIRST:-}" == "1" && "${_container_call}" -eq 1 ]]; then
         echo "fake xcrun: container not ready yet" >&2; exit 1
@@ -184,6 +192,24 @@ if [[ "${1:-}" == "simctl" ]]; then
         mkdir -p "${FAKE_CRASH_DIR:-${TMPDIR:-/tmp}}"
         cp "${FAKE_CRASH_SOURCE:?}" "${FAKE_CRASH_DIR}/DayScene-2027-01-01-000000.ips"
       }
+
+      # A launch that hangs until the limit ends it, with or without a sign of the app.
+      hang=0
+      case "${FAKE_HANG:-}" in
+        selftest-once) [[ "${kind}" == "selftest" && "${count}" -eq 1 ]] && hang=1 ;;
+        scene-once) [[ "${kind}" == "scene" && "${count}" -eq 1 ]] && hang=1 ;;
+        scene-always) [[ "${kind}" == "scene" ]] && hang=1 ;;
+      esac
+      if [[ "${hang}" -eq 1 ]]; then
+        [[ "${FAKE_HANG_WITH:-}" != "process-id" ]] || printf 'com.t850.dayscene: 4242\n'
+        case "${FAKE_HANG_WITH:-}" in
+          own-line) append_own "${stamp} [App] iOS bundle='/fake'  (App.cpp:611)" ;;
+          console-line) printf '%s\n' "${stamp} [App] iOS bundle='/fake'  (App.cpp:611)" ;;
+          crash-line) printf '\n[CRASH] call stack:\n' ;;
+          crash-report) write_crash ;;
+        esac
+        exec sleep 30
+      fi
 
       if [[ "${kind}" == "selftest" ]]; then
         mode="${FAKE_SELFTEST_OWNLOG:-good}"
@@ -345,7 +371,10 @@ run_smoke_case() {
   fi
   mkdir -p "${WORK}/container" "${WORK}/crash" "${WORK}/failart"
   local _rc=0
+  : > "${WORK}/summary.md"
   FAKE_DEVICES_FILE="${_devices}" FAKE_INSTALL_FAIL="${FAKE_INSTALL_FAIL:-}" \
+    FAKE_HANG="${FAKE_HANG:-}" FAKE_HANG_WITH="${FAKE_HANG_WITH:-}" \
+    FAKE_DEAD_AFTER_LAUNCH="${FAKE_DEAD_AFTER_LAUNCH:-}" GITHUB_STEP_SUMMARY="${WORK}/summary.md" \
     FAKE_CONTAINER_DIR="${WORK}/container" FAKE_CRASH_DIR="${WORK}/crash" \
     FAKE_CRASH_SOURCE="${WORK}/fake-crash.ips" \
     FAKE_SELFTEST_OWNLOG="${FAKE_SELFTEST_OWNLOG:-}" \
@@ -649,6 +678,128 @@ assert_contains "${WORK}/out.log" "app's own log is missing" "error17 always"
 FAKE_NO_APP=1 run_smoke_case "generic simctl failure does not retry" "${DEV_A}" nonzero
 assert_launch_count selftest 1 "generic simctl failure"
 assert_contains "${WORK}/out.log" "app's own log is missing" "generic simctl failure"
+
+# --- Hard limit of t850_run_bounded (ci_env.sh) -----------------------------
+# $1 name, $2 expected exit code, $3 and $4 shortest and longest time in seconds,
+# $5 limit; the rest is the command. Its output is in $WORK/bounded.log.
+bounded_case() {
+  local _name="$1" _want="$2" _min="$3" _max="$4" _limit="$5" _rc=0 _start="${SECONDS}" _took
+  shift 5
+  bash -c 'set -euo pipefail; source "$1"; shift; t850_run_bounded "$@"' _ \
+    "${SOURCE_ROOT}/scripts/macos/ci_env.sh" "${_limit}" "${WORK}/bounded.log" "$@" \
+    > "${WORK}/bounded-out.log" 2>&1 || _rc=$?
+  _took=$((SECONDS - _start))
+  if [[ "${_rc}" -ne "${_want}" || "${_took}" -lt "${_min}" || "${_took}" -gt "${_max}" ]]; then
+    printf 'FAIL %s: exit %s after %s s, expected exit %s after %s to %s s\n' \
+      "${_name}" "${_rc}" "${_took}" "${_want}" "${_min}" "${_max}" >&2
+    cat "${WORK}/bounded-out.log" "${WORK}/bounded.log" >&2; exit 1
+  fi
+  printf 'ok - %s (exit %s, %s s)\n' "${_name}" "${_rc}" "${_took}"
+}
+assert_process_ended() {
+  local _pid
+  _pid="$(sed -n 's/^child //p' "${WORK}/bounded.log")"
+  if [[ -z "${_pid}" ]] || kill -0 "${_pid}" 2>/dev/null; then
+    echo "FAIL $1: the child process '${_pid}' of the command still runs" >&2; exit 1
+  fi
+}
+bounded_case "time limit keeps the exit code and both output streams" 7 0 5 20 \
+  bash -c 'echo to-stdout; echo to-stderr >&2; exit 7'
+assert_contains "${WORK}/bounded.log" "to-stdout" "bounded output"
+assert_contains "${WORK}/bounded.log" "to-stderr" "bounded output"
+bounded_case "time limit reports a signal of the command" 143 0 5 20 bash -c 'kill -TERM $$'
+bounded_case "time limit reports a missing command" 127 0 5 20 "${WORK}/no-such-command"
+bounded_case "time limit ends a command that ignores SIGALRM and SIGTERM" 142 6 10 1 \
+  bash -c 'trap "" ALRM TERM; echo "child $$"; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; done'
+assert_process_ended "ignored signals"
+assert_contains "${WORK}/bounded-out.log" "Limit of 1 s reached" "ignored signals"
+assert_contains "${WORK}/bounded-out.log" "ended by KILL" "ignored signals"
+bounded_case "time limit ends the child of a command" 142 1 4 1 \
+  bash -c 'sleep 30 & echo "child $!"; wait'
+assert_process_ended "child of a command"
+# Ctrl-C reaches the script, this helper and the command, and the EXIT trap still runs.
+python3 - "${SOURCE_ROOT}/scripts/macos/ci_env.sh" "${WORK}/bounded.log" > "${WORK}/bounded-out.log" <<'PY_INT'
+import os, signal, subprocess, sys, time
+script = '''set -euo pipefail; source "$1"; trap 'echo trap-ran' EXIT
+t850_run_bounded 20 "$2" bash -c 'sleep 30 & echo "child $!"; wait' || echo "went-on $?"'''
+open(sys.argv[2], "w").close()
+run = subprocess.Popen(["bash", "-c", script, "_"] + sys.argv[1:3], stdout=subprocess.PIPE, start_new_session=True)
+start = time.time()
+while "child" not in open(sys.argv[2]).read() and time.time() - start < 10:
+    time.sleep(0.05)
+os.killpg(run.pid, signal.SIGINT)
+print(run.communicate()[0].decode(), "status", run.returncode, "fast", time.time() - start < 10)
+PY_INT
+assert_contains "${WORK}/bounded-out.log" "trap-ran" "Ctrl-C"
+assert_contains "${WORK}/bounded-out.log" "status -2 fast True" "Ctrl-C"
+assert_not_contains "${WORK}/bounded-out.log" "went-on" "Ctrl-C"
+assert_process_ended "Ctrl-C"
+printf 'ok - Ctrl-C ends the script and the command under a time limit\n'
+
+# --- One retry of a launch that never started the app -----------------------
+NEVER_STARTED="the app never started; the machine or Simulator was stuck"
+OWN_LOG_FILE="${WORK}/container/Library/Application Support/T850/DayScene/logs/T850.log"
+
+# Normal run: no retry and no word about one.
+run_smoke_case "normal run has no retry" "${DEV_A}" 0
+assert_launch_count selftest 1 "normal run"
+assert_launch_count scene 1 "normal run"
+assert_not_contains "${WORK}/out.log" "retry" "normal run"
+assert_not_contains "${WORK}/summary.md" "retry" "normal run"
+
+# Hang before the app starts, then a normal launch. The own log already has the lines
+# of the self-test; they must not count as lines of the scene launch.
+FAKE_HANG=scene-once run_smoke_case "stuck scene launch is repeated once" "${DEV_A}" 0 --timeout 2
+assert_launch_count selftest 1 "stuck scene"
+assert_launch_count scene 2 "stuck scene"
+assert_contains "${WORK}/summary.md" "one launch retry was needed: in the first --scene 4 launch the app never started (no line from the app within 2 s)" "stuck scene"
+assert_contains "${WORK}/summary.md" "**PASS**" "stuck scene"
+assert_contains "${WORK}/out.log" "(launch exit 0); one launch retry was needed" "stuck scene"
+assert_contains "${OWN_LOG_FILE}" "[GameSelfTest] Summary: 78 PASS, 0 FAIL" "stuck scene"
+assert_xcrun_lacks '^simctl (boot|shutdown) ' "stuck scene"
+FAKE_HANG=selftest-once run_smoke_case "stuck self-test launch is repeated once" "${DEV_A}" 0 --launch-timeout 2
+assert_launch_count selftest 2 "stuck self-test"
+assert_contains "${WORK}/summary.md" "in the first --game-selftest launch the app never started" "stuck self-test"
+
+# Two hangs before the start: failure with its own text, no third launch.
+FAKE_HANG=scene-always FAKE_HANG_WITH=process-id \
+  run_smoke_case "second stuck launch fails" "${DEV_A}" nonzero --timeout 2
+assert_launch_count scene 2 "second stuck launch"
+assert_contains "${WORK}/out.log" "Simulator --scene 4: ${NEVER_STARTED}" "second stuck launch"
+assert_contains "${WORK}/summary.md" "${NEVER_STARTED}" "second stuck launch"
+assert_contains "${WORK}/failart/failure-reason.txt" "${NEVER_STARTED}" "second stuck launch"
+assert_contains "${WORK}/out.log" "but simctl reported a process" "second stuck launch"
+
+# Any sign of the app means no retry: a line in the own log, also one that arrives after
+# the limit, a line or a crash line in the console text, a crash report.
+for _sign in own-line late-line console-line crash-line crash-report; do
+  FAKE_HANG=scene-once FAKE_HANG_WITH="${_sign}" \
+    run_smoke_case "hang with ${_sign} is not repeated" "${DEV_A}" nonzero --timeout 2
+  assert_launch_count scene 1 "hang with ${_sign}"
+  assert_not_contains "${WORK}/out.log" "${NEVER_STARTED}" "hang with ${_sign}"
+  assert_not_contains "${WORK}/summary.md" "retry" "hang with ${_sign}"
+done
+
+# The Simulator does not answer after the hang: restart it only when the script booted it.
+FAKE_HANG=scene-once FAKE_DEAD_AFTER_LAUNCH=1 \
+  run_smoke_case "script-booted Simulator is restarted for the retry" "${DEV_B}" 0 --timeout 2 --setup-timeout 2
+assert_launch_count scene 2 "restart"
+assert_contains "${WORK}/summary.md" "did not answer and was restarted" "restart"
+RESTART_ORDER="$(sed -nE 's/^simctl (boot|bootstatus|shutdown|launch) .*/\1/p' "${FAKE_XCRUN_LOG}" | tr '\n' ' ')"
+[[ "${RESTART_ORDER}" == "boot bootstatus launch launch shutdown boot bootstatus launch shutdown " ]] || {
+  echo "FAIL restart: unexpected order of calls: ${RESTART_ORDER}" >&2; exit 1; }
+FAKE_HANG=scene-once FAKE_DEAD_AFTER_LAUNCH=1 \
+  run_smoke_case "Simulator of the developer is not shut down" "${DEV_A}" nonzero --timeout 2 --setup-timeout 2
+assert_launch_count scene 1 "developer Simulator"
+assert_xcrun_lacks '^simctl (boot|shutdown) ' "developer Simulator"
+assert_contains "${WORK}/out.log" "${NEVER_STARTED}" "developer Simulator"
+assert_contains "${WORK}/out.log" "this script did not boot it, so it was not shut down" "developer Simulator"
+
+# No retry when it could not end inside the total limit.
+FAKE_HANG=scene-once run_smoke_case "no retry without enough time" "${DEV_A}" nonzero --timeout 2 --total-timeout 100
+assert_launch_count scene 1 "no time"
+assert_contains "${WORK}/out.log" "${NEVER_STARTED}" "no time"
+assert_contains "${WORK}/out.log" "no time for a retry" "no time"
 
 # Crash report wait: the cap is honoured (test override, default is 20 s checked above).
 _TEST_START="${SECONDS}"
@@ -989,4 +1140,4 @@ FAKE_CMAKE_LOG="${WORK}/fake-cmake-debug-both.log" T850_XCODE_DEVELOPER_DIR="${I
 [[ ! -e "${WORK}/fake-debug-both-out/T850-iOS-Simulator-Release.zip" ]] || { echo "FAIL Debug both wrote Release simulator zip" >&2; exit 1; }
 printf 'ok - BuildIOS.sh Debug zip names include Debug and keep Release zips\n'
 
-echo "PASS iOS script syntax, relative --app path, simctl time limits, fake-xcrun device selection, real-list parsing, RunIOSimulator, BuildIOS --simulator-only/Debug names and t850_remove_dir"
+echo "PASS iOS script syntax, relative --app path, simctl time limits, stuck-launch retry, fake-xcrun device selection, real-list parsing, RunIOSimulator, BuildIOS --simulator-only/Debug names and t850_remove_dir"

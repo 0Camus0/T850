@@ -324,9 +324,71 @@ t850_select_xcode() {
   t850_log "DEVELOPER_DIR=${DEVELOPER_DIR} (Xcode ${version}; macOS SDK ${macos_sdk}, iOS SDK ${ios_sdk}, Simulator SDK ${ios_sim_sdk})"
 }
 
-# Run a command with a wall-clock limit. macOS has no coreutils `timeout` by
-# default; Perl ships with macOS and its alarm survives exec. Output goes to
-# <logfile>, and stdout/stderr are also printed on failure by the caller.
+# Helper of t850_run_bounded. fd 3 is the caller's stderr.
+_T850_BOUNDED_PERL='
+use strict;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+my ($limit, $grace, $sig, $status) = (shift, 5, "");
+my $uptime = 8;  # CLOCK_UPTIME_RAW: stands still while the machine sleeps
+my ($start, $awake) = (clock_gettime(CLOCK_MONOTONIC), clock_gettime($uptime));
+open(my $report, ">&=", 3);
+$SIG{CHLD} = "DEFAULT";
+for my $name (qw(INT TERM HUP)) {
+  $SIG{$name} = sub { $sig ||= $name } if ($SIG{$name} || "") ne "IGNORE";
+}
+my $pid = fork();
+defined $pid or die "fork: $!\n";
+if (!$pid) {
+  setpgrp(0, 0);
+  close $report;
+  open(STDIN, "<", "/dev/null");  # a background group must not touch the terminal
+  alarm $limit + 30;              # survives exec; only matters when this helper was killed
+  exec { $ARGV[0] } @ARGV;
+  print STDERR "cannot start $ARGV[0]: $!\n";
+  exit 127;
+}
+setpgrp($pid, $pid);
+# Waits until $end for the command, or for its whole group; true when it ended.
+sub ended {
+  my ($end, $group) = @_;
+  for (my $nap = 0.005; ; $nap *= 2) {
+    $status = $? if !defined $status && waitpid($pid, 1) == $pid;  # 1 = WNOHANG
+    return 1 if defined $status && !($group && kill(0, -$pid));
+    return 0 if ($sig && !$group) || clock_gettime(CLOCK_MONOTONIC) >= $end;
+    $nap = 0.1 if $nap > 0.1;
+    select(undef, undef, undef, $nap);
+  }
+}
+my $late = 0;
+if (!ended($start + $limit, 0)) {
+  $late = !$sig;
+  my $how = $sig || "TERM";
+  kill $how, -$pid;
+  if (!ended(clock_gettime(CLOCK_MONOTONIC) + $grace, 1)) {
+    $how = "KILL";
+    kill $how, -$pid;
+    $how = "nothing, process $pid is stuck in the system"
+      if !ended(clock_gettime(CLOCK_MONOTONIC) + $grace, 1);
+  }
+  my $passed = clock_gettime(CLOCK_MONOTONIC) - $start;
+  my $asleep = $passed - (clock_gettime($uptime) - $awake);
+  printf $report "[T850 ci] Limit of %d s reached: %d s passed, %d s of them with the machine asleep; ended by %s.\n",
+    $limit, $passed, $asleep, $how if $late;
+}
+if ($sig) { $SIG{$sig} = "DEFAULT"; kill $sig, $$; sleep 1; }
+exit 142 if $late;
+exit(($status & 127) ? 128 + ($status & 127) : $status >> 8);
+'
+
+# Run a command with a hard limit in seconds. macOS has no coreutils `timeout`
+# by default; Perl ships with macOS. Output goes to <logfile>, and stdout/stderr
+# are also printed on failure by the caller. Exit code: 142 when the limit was
+# reached, otherwise the code of the command (128 + signal, 127 = not found).
+# The command runs in its own process group without input. At the limit the
+# group gets TERM and 5 s later KILL, so a command that ignores signals and the
+# children of a command end too: this returns at most 10 s after the limit.
+# The time the machine sleeps counts (the clock of alarm() stands still then).
+# Ctrl-C, TERM and HUP are passed on to the group.
 t850_run_bounded() {
   local seconds="$1"
   local logfile="$2"
@@ -334,7 +396,7 @@ t850_run_bounded() {
   mkdir -p "$(dirname -- "${logfile}")"
   local rc=0
   set +e
-  perl -e 'alarm shift; exec @ARGV' "${seconds}" "$@" >"${logfile}" 2>&1
+  perl -e "${_T850_BOUNDED_PERL}" "${seconds}" "$@" 3>&2 >"${logfile}" 2>&1
   rc=$?
   set -e
   return "${rc}"

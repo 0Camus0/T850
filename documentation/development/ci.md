@@ -305,7 +305,7 @@ bash T850/scripts/ios/SmokeTestIOS.sh \
 
 It removes any previous copy of the app and installs `DayScene.app`, runs bounded
 (scene `--timeout`, default 120 s; self-test `--launch-timeout`, default 90 s;
-each setup step `--setup-timeout`, default 300 s)
+each setup step `--setup-timeout`, default 300 s; see "Time limits" below)
 `xcrun simctl launch --console --terminate-running-process` checks, then
 terminates and uninstalls the app at the end as well, so the app is not left installed on the
 Simulator. On a local
@@ -333,7 +333,49 @@ log, console logs and new crash reports are copied to
 `T850/artifacts/ios-smoke-failure` and uploaded as
 `T850-iOS-Smoke-Failure-Logs` when the smoke step fails. A launch whose
 `simctl` output is the FIFO error 17 (`Unable to establish FIFO ... Error 17,
-File exists`) is repeated once; there is no other retry.
+File exists`) is repeated once. The only other retry is the one for a launch
+that never started the app.
+
+**Launch that never started the app.** A shared GitHub machine can be stuck so
+that `simctl launch` hangs and the app never starts. The script repeats a
+launch for this reason only when all of these are true:
+
+- the launch ended at its time limit (exit 142; no other exit code counts);
+- the own log is byte for byte the copy that the script saved before this
+  launch. The app appends to this log, so lines of the self-test do not count
+  as lines of the scene launch. The script compares again after it has stopped
+  the app, so a late first line counts too;
+- the console text has no `[CRASH]` line and no line of the app;
+- no new crash report appeared.
+
+Everything else fails as before, because it can be a fault of the app. Before
+the retry the script stops the app and checks that the Simulator answers
+(`simctl get_app_container`). If it does not answer, the script shuts it down
+and boots it again, but only when the script booted it. A Simulator that was
+already booted is never shut down: if it does not answer, the run fails and
+says so. There is at most one such retry per run. The log and the GitHub step
+summary say that a retry was needed and why. If the app does not start in the
+second launch either, the failure text says `the app never started; the
+machine or Simulator was stuck`. If `simctl` reported a process id, the text
+adds that a hang of the app before its first log line is possible too.
+
+**Time limits.** `t850_run_bounded` in `macos/ci_env.sh` starts each command in
+its own process group. At the limit the group gets `TERM` and 5 s later `KILL`,
+so a command that ignores signals ends too, and so do its children. The helper
+returns at most 10 s after the limit with exit code 142. Time in which the
+machine sleeps counts. The log line `Limit of N s reached` says how many
+seconds passed and for how many of them the machine was asleep. The next line
+(`Simulator ...: exit=142, N s`) uses the normal clock of the machine. If it
+shows many more seconds, the time was lost outside the command: for example,
+that clock jumped after a pause of a virtual machine.
+
+With the values of the workflow, everything after the decision to retry takes
+at most 2560 s: stop 60, answer check 60, shutdown 120, boot 300, boot wait
+600, self-test 420, scene 600, three crash report waits 60, cleanup 180, 100
+for commands that end late and 60 for the rest. The script retries only when
+this still fits into `--total-timeout` (default 5700 s, the 95 minutes of the
+step), so at most 3140 s may have passed. After a stuck launch the
+cleanup calls have a limit of 60 s instead of `--setup-timeout`.
 
 1. `--game-selftest --unattended` must have 78 `[GameSelfTest] PASS` lines, 0
    `FAIL` lines and `Summary: 78 PASS, 0 FAIL` in the app's own log.

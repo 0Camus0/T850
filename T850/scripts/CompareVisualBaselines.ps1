@@ -44,6 +44,9 @@ foreach ($reference in @($referenceManifest.Captures)) {
         ($Apis.Count -gt 0 -and $reference.Api -notin $Apis)) {
         continue
     }
+    # Any non-captured reference status is non-comparable: failed, timeout,
+    # invalid_capture, skipped_*, replay_missing, no_backbuffer, wrong_size.
+    # ReferenceStatus carries the exact name into the report.
     if ($reference.Status -ne "captured") {
         $notComparableCount++
         $results.Add([pscustomobject]@{
@@ -58,6 +61,9 @@ foreach ($reference in @($referenceManifest.Captures)) {
     $candidate = @($candidateManifest.Captures | Where-Object {
         $_.Case -eq $reference.Case -and $_.Api -eq $reference.Api
     }) | Select-Object -First 1
+    # A non-captured candidate (including replay_missing, no_backbuffer and
+    # wrong_size) is a missing-candidate failure; CandidateStatus carries the
+    # exact name into the report.
     if (-not $candidate -or $candidate.Status -ne "captured") {
         $failureCount++
         $missingCandidateCount++

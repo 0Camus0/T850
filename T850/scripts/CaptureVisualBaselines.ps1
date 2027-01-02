@@ -358,13 +358,30 @@ $records = New-Object System.Collections.Generic.List[object]
 $failureCount = 0
 
 $manifestPath = Join-Path $runRoot "manifest.json"
-if ($Cases.Count -gt 0 -and (Test-Path -LiteralPath $manifestPath)) {
+if (Test-Path -LiteralPath $manifestPath) {
+    # Load the earlier manifest so new records replace the same Case/Api pair
+    # while records for pairs this run does not reach (including an early stop)
+    # survive. Add-BaselineRecord does the replacement as records are added.
     $existingManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    foreach ($existingRecord in @($existingManifest.Captures)) {
-        if ($existingRecord.Case -notin $Cases -or $existingRecord.Api -notin $Apis) {
-            $records.Add($existingRecord)
+    if ($existingManifest.Captures) {
+        foreach ($existingRecord in @($existingManifest.Captures)) {
+            if ($null -ne $existingRecord) {
+                $records.Add($existingRecord)
+            }
         }
     }
+}
+
+function Add-BaselineRecord {
+    param([Parameter(Mandatory = $true)]$Record)
+    # Replace an earlier record for the same Case/Api pair; records for pairs
+    # not recorded in this run stay in $records and are written back.
+    for ($index = $records.Count - 1; $index -ge 0; $index--) {
+        if ($records[$index].Case -eq $Record.Case -and $records[$index].Api -eq $Record.Api) {
+            $records.RemoveAt($index)
+        }
+    }
+    $records.Add($Record)
 }
 
 function Write-BaselineManifest {
@@ -411,7 +428,7 @@ foreach ($case in $caseDefinitions) {
             $requiredGiB = [Math]::Round($minimumVulkanAdapterRam / 1GB, 1)
             $detectedGiB = [Math]::Round(([uint64]$maximumAdapterRam) / 1GB, 1)
             Write-Warning "Skipping $($case.Id)/$api; requires ${requiredGiB} GiB VRAM, detected ${detectedGiB} GiB."
-            $records.Add([pscustomobject]@{
+            Add-BaselineRecord ([pscustomobject]@{
                 Case = $case.Id
                 Api = $api
                 Status = "skipped_hardware_limit"
@@ -427,7 +444,7 @@ foreach ($case in $caseDefinitions) {
                 Remove-Item -LiteralPath $caseDir -Recurse -Force
             }
             Write-Warning "Skipping $($case.Id)/$api; missing: $($missingAssets -join ', ')"
-            $records.Add([pscustomobject]@{
+            Add-BaselineRecord ([pscustomobject]@{
                 Case = $case.Id
                 Api = $api
                 Status = "skipped_missing_assets"
@@ -472,7 +489,13 @@ foreach ($case in $caseDefinitions) {
             $sourceApi = if ($ReplayApi) { $ReplayApi } else { $api }
             $replaySnapshot = Join-Path (Join-Path (Join-Path (Join-Path $OutputRoot $ReplayFromRunSet) $case.Id) $sourceApi) "snapshot.json"
             if (-not (Test-Path -LiteralPath $replaySnapshot)) {
-                throw "Replay snapshot not found: $replaySnapshot"
+                $message = "Replay snapshot not found: $replaySnapshot"
+                $failureCount++
+                Add-BaselineRecord ([pscustomobject]@{
+                    Case = $case.Id; Api = $api; Status = "replay_missing"; Error = $message; Note = $case.Note
+                })
+                Write-BaselineManifest
+                throw "$($case.Id)/${api}: $message"
             }
             $arguments += @("--replaySnapshot", $replaySnapshot)
             $captureMode = "snapshot_replay"
@@ -494,7 +517,7 @@ foreach ($case in $caseDefinitions) {
             $message = "Timed out after $TimeoutSeconds seconds."
             if (-not $treeStopped) { $message += " Process $stoppedPid is still running after tree stop." }
             $failureCount++
-            $records.Add([pscustomobject]@{
+            Add-BaselineRecord ([pscustomobject]@{
                 Case = $case.Id; Api = $api; Status = "timeout"; Error = $message; Note = $case.Note
             })
             if (-not $ContinueOnError) {
@@ -510,7 +533,7 @@ foreach ($case in $caseDefinitions) {
         if ($exitCode -ne 0 -or -not $dumpDir) {
             $message = "ExitCode=$exitCode; new dump directory found=$([bool]$dumpDir)."
             $failureCount++
-            $records.Add([pscustomobject]@{
+            Add-BaselineRecord ([pscustomobject]@{
                 Case = $case.Id; Api = $api; Status = "failed"; Error = $message; Note = $case.Note
             })
             if (-not $ContinueOnError) {
@@ -522,11 +545,29 @@ foreach ($case in $caseDefinitions) {
 
         $backBuffer = Join-Path $dumpDir.FullName "RT_Dump_BackBuffer.ppm"
         if (-not (Test-Path -LiteralPath $backBuffer)) {
-            throw "$($case.Id)/$api did not produce RT_Dump_BackBuffer.ppm in $($dumpDir.FullName)"
+            $message = "$($case.Id)/$api did not produce RT_Dump_BackBuffer.ppm in $($dumpDir.FullName)"
+            $failureCount++
+            Add-BaselineRecord ([pscustomobject]@{
+                Case = $case.Id; Api = $api; Status = "no_backbuffer"; Error = $message; Note = $case.Note
+            })
+            if (-not $ContinueOnError) {
+                Write-BaselineManifest
+                throw "$($case.Id)/${api}: $message"
+            }
+            continue
         }
         $dimensions = Get-PpmDimensions -Path $backBuffer
         if ($dimensions.Width -ne $Width -or $dimensions.Height -ne $Height) {
-            throw "$($case.Id)/$api produced $($dimensions.Width)x$($dimensions.Height), expected ${Width}x${Height}."
+            $message = "$($case.Id)/$api produced $($dimensions.Width)x$($dimensions.Height), expected ${Width}x${Height}."
+            $failureCount++
+            Add-BaselineRecord ([pscustomobject]@{
+                Case = $case.Id; Api = $api; Status = "wrong_size"; Error = $message; Note = $case.Note
+            })
+            if (-not $ContinueOnError) {
+                Write-BaselineManifest
+                throw "$($case.Id)/${api}: $message"
+            }
+            continue
         }
 
         $imageStats = Get-PpmStats -Path $backBuffer
@@ -581,7 +622,7 @@ foreach ($case in $caseDefinitions) {
                 "EngineErrors=$($errorLines.Count); ImageStdDev=$($imageStats.StandardDeviation)")
             $failureCount++
         }
-        $records.Add($record)
+        Add-BaselineRecord $record
         $record | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $caseDir "capture.json") -Encoding utf8
 
         if (-not $KeepRawDumps) {

@@ -335,7 +335,7 @@ foreach ($prefix in $Prefixes) {
         }
     foreach ($file in $found) {
         $relative = $file.FullName.Substring($AssetRoot.Length).TrimStart('\', '/').Replace('\', '/')
-        # Models are published with their key relative to Models/ — that is the convention every
+        # Models are published with their key relative to Models/ - that is the convention every
         # existing model entry uses (`key: DamagedHelmet.glb`, `localRelativePath:
         # Models/DamagedHelmet.glb`) and the one runtime_assets.json and all four model downloaders
         # expect. Textures keep their Assets/-relative key.
@@ -373,7 +373,7 @@ $modelsHash = (Get-FileHash -InputStream ([IO.MemoryStream]::new($modelsManifest
 if ($texturesHash -ne $modelsHash) {
     throw "manifest.json differs between '$TexturesBucket' ($texturesHash) and '$ModelsBucket' ($modelsHash). Resolve the drift before pushing."
 }
-Write-Step "Both buckets hold the same manifest (sha256 $($texturesHash.Substring(0, 16))…)"
+Write-Step "Both buckets hold the same manifest (sha256 $($texturesHash.Substring(0, 16))...)"
 
 $manifestText = [System.Text.Encoding]::UTF8.GetString($texturesManifestBytes)
 $manifest = $manifestText | ConvertFrom-Json
@@ -577,7 +577,7 @@ foreach ($file in $toUpload) {
     }
     $uploaded++
     $uploadedBytes += $file.Size
-    Write-Step ("uploaded {0}/{1}: {2} (sha256 {3}…)" -f $uploaded, $toUpload.Count, $file.Key, $file.Sha256.Substring(0, 16))
+    Write-Step ("uploaded {0}/{1}: {2} (sha256 {3}...)" -f $uploaded, $toUpload.Count, $file.Key, $file.Sha256.Substring(0, 16))
 }
 
 # ---------------------------------------------------------------- prune objects
@@ -638,7 +638,7 @@ $finalModelsHash = (Get-FileHash -InputStream ([IO.MemoryStream]::new($finalMode
 if ($finalTexturesHash -ne $finalModelsHash) {
     throw "manifest.json drifted between buckets after publishing ($finalTexturesHash vs $finalModelsHash)"
 }
-Write-Step "Both buckets still hold the same manifest (sha256 $($finalTexturesHash.Substring(0, 16))…)"
+Write-Step "Both buckets still hold the same manifest (sha256 $($finalTexturesHash.Substring(0, 16))...)"
 
 # r2.dev serves through Cloudflare's edge cache, so the public copy can lag the bucket.
 foreach ($base in @($publicBaseTextures, $publicBaseModels)) {

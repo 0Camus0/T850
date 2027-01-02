@@ -37,6 +37,7 @@ never builds or runs anything.
 | `android-sdl` | an `SDL...` include active under `OS_ANDROID` in a source `cmake/AndroidBuild.cmake` compiles, or in a repo header such a source reaches (Android builds without SDL3 headers/library) |
 | `json`, `python` | changed JSON that does not parse, or changed Python that does not compile |
 | `skills` | every `.github/skills/*/SKILL.md` has a valid header (`name` = directory, `description` starting `Use`, `argument-hint`), has a `- \`name\`` bullet in `AGENTS.md` and a table row in the `t850-engine` router (prose mentions do not count), and has resolving relative links; `.opencode/skills` and `.claude/skills` are symlinks to `../.github/skills` |
+| `powershell-ascii` | a changed `.ps1`/`.psm1` without a byte order mark contains non-ASCII bytes (file:line); Windows PowerShell 5.1 reads BOM-less files with the ANSI code page and misreads UTF-8, so save the file as ASCII or UTF-8 with BOM; BOM files and unchanged legacy files are not flagged |
 | `whitespace` | `git diff --check` findings, except in generated files (the CRLF GL twins) |
 
 Warnings do not fail the run: locally modified machine files that are not staged, a re-frozen

@@ -149,7 +149,10 @@ probe now reports 21/21 with the four-part parallel `WgslVertexPermutationsPart*
 checks over every recorded permutation, and `WgslPartitionStaleResult` (each part reads the
 run-start marker, removes its own old result before running and writes the id it read at start;
 Sum compares each result's `run=` id with the marker, so a failed or never-started part cannot
-leave a result from another run for Sum), and scenes 3 and 6 render
+leave a result from another run for Sum; after a failed part, `ctest --rerun-failed` reruns the
+`Wgsl*PermutationsRunStart` setup test with a new run id, so the untouched parts' old ids make
+Sum fail `Stale partition result from another run` - rerun the setup test with all parts and Sum
+or run the full `ctest` suite instead), and scenes 3 and 6 render
 **pixel-identical** back buffers with
 `--shaderFlow auto` and `--shaderFlow wgsl`. Strict `wgsl` still cannot run scene 7 because the new
 fluid compute kernels are HLSL-only (no `.wgsl` twins), which fails loudly instead of rendering

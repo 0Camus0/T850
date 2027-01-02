@@ -1,5 +1,5 @@
 # T850 Engine Launcher (Release)
-# WPF GUI for launching DayScene — reads/writes config.json
+# WPF GUI for launching DayScene - reads/writes config.json
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
@@ -102,7 +102,7 @@ $xaml = @"
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
 
-        <!-- Label style (keyed — does NOT bleed into ComboBox/CheckBox/Button) -->
+        <!-- Label style (keyed - does NOT bleed into ComboBox/CheckBox/Button) -->
         <Style x:Key="LabelStyle" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource SubtextBrush}"/>
             <Setter Property="FontSize" Value="13"/>
@@ -941,7 +941,7 @@ function Set-ResolutionPreset {
     Update-Preview
 }
 
-# ── Config load/save ──
+# -- Config load/save --
 
 function Normalize-CullingMode {
     param([string]$mode)
@@ -1080,7 +1080,7 @@ function Load-Config {
             if ($cfg.dump.seconds) { $txtSeconds.Text = $cfg.dump.seconds.ToString() }
             if ($cfg.dump.frame)   { $txtFrame.Text   = $cfg.dump.frame.ToString() }
         }
-        # Logging — support both flat and nested devTools format from dev launcher
+        # Logging - support both flat and nested devTools format from dev launcher
         if ($cfg.PSObject.Properties['logLevel']) {
             foreach ($item in $cmbLogLevel.Items) {
                 if ($item.Tag -ieq $cfg.logLevel) {
@@ -1108,7 +1108,7 @@ function Load-Config {
             }
         }
     } catch {
-        # Silently ignore corrupt config — defaults will be used
+        # Silently ignore corrupt config - defaults will be used
     }
 }
 
@@ -1159,7 +1159,7 @@ function Save-Config {
     $cfg | ConvertTo-Json -Depth 3 | Set-Content $configPath -Encoding UTF8
 }
 
-# ── Helpers ──
+# -- Helpers --
 
 function Format-LauncherCommandLine {
     param(
@@ -1663,7 +1663,7 @@ function Update-SceneOptionVisibility {
     if ($sceneTag -ne "1") { $chkBenchmark.IsChecked = $false }
 }
 
-# ── Events ──
+# -- Events --
 
 $chkDump.Add_Checked({
     $pnlDumpOptions.IsEnabled = $true
@@ -1843,7 +1843,7 @@ $btnEditor.Add_Click({
     $txtStatus.Foreground = $window.FindResource("AccentBrush")
 })
 
-# ── Initialize ──
+# -- Initialize --
 
 # Scan Models folder for .glb/.gltf files and populate the dropdown
 function Populate-ModelList {

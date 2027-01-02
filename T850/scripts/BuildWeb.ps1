@@ -9,7 +9,7 @@ param(
     [int[]]$ExportScenes = @(6, 0, 1, 2, 3, 4, 5, 7),
     # Flows to export a shader package for. `auto` and `spirv` translate the HLSL (and are what the
     # browser actually runs); `wgsl` means "use the hand-written Assets/Shaders/*.wgsl twins", which
-    # exist for only some kernels — the 3D volume kernels have none, so asking for it fails the
+    # exist for only some kernels - the 3D volume kernels have none, so asking for it fails the
     # export. Pass -Flows auto,wgsl,spirv when the twins themselves are what you are testing.
     [ValidateSet('auto', 'wgsl', 'spirv')][string[]]$Flows = @('auto', 'spirv'),
     [switch]$Clean,

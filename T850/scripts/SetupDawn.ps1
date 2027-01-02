@@ -63,7 +63,7 @@ if ($Mode -ne 'Check') {
     $versionRange = if ($Architecture -eq 'ARM64') { '[17.0,19.0)' } else { '[17.0,18.0)' }
     # Windows PowerShell 5.1 hands back a JSON array as a single object, so `@(...)` wrapped it
     # once and the Where-Object below saw one item whose `installationPath` was an array of both
-    # installs — the `[version]` cast on `installationVersion` then threw. `foreach` unrolls the
+    # installs - the `[version]` cast on `installationVersion` then threw. `foreach` unrolls the
     # array in both hosts; BuildWeb.ps1 calls this script through powershell.exe 5.1.
     $parsedInstallations = & $vswhere -products '*' -version $versionRange -requires $compilerComponent -format json | ConvertFrom-Json
     $installations = @(foreach ($item in $parsedInstallations) { $item })

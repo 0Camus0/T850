@@ -90,7 +90,7 @@ $targets = @($entries | Where-Object {
 })
 
 Write-Host ''
-Write-Host "T850 hash backfill — $Manifest" -ForegroundColor Cyan
+Write-Host "T850 hash backfill - $Manifest" -ForegroundColor Cyan
 Write-Host "  entries: $($entries.Count), without a hash under $($scope -join ', '): $($targets.Count)"
 if ($targets.Count -eq 0) {
     Write-Host '  nothing to do'
@@ -115,7 +115,7 @@ foreach ($entry in $entries) {
         }
         $hashed++
         $updated++
-        Write-Host "  $key -> $($hash.Substring(0, 16))… ($size bytes)"
+        Write-Host "  $key -> $($hash.Substring(0, 16))... ($size bytes)"
     } catch {
         $failed++
         Write-Host "  FAIL $key : $($_.Exception.Message)" -ForegroundColor Red

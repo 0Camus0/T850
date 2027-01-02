@@ -1,5 +1,5 @@
 # T850 Engine Launcher
-# WPF GUI for launching DayScene — reads/writes config.json
+# WPF GUI for launching DayScene - reads/writes config.json
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
@@ -108,7 +108,7 @@ $xaml = @"
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
 
-        <!-- Label style (keyed — does NOT bleed into ComboBox/CheckBox/Button) -->
+        <!-- Label style (keyed - does NOT bleed into ComboBox/CheckBox/Button) -->
         <Style x:Key="LabelStyle" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource SubtextBrush}"/>
             <Setter Property="FontSize" Value="13"/>
@@ -1332,7 +1332,7 @@ function Format-LauncherCommandLine {
     return (('"' + $FilePath + '" ' + ($quotedArgs -join ' ')).Trim())
 }
 
-# ── Config load/save ──
+# -- Config load/save --
 
 function Normalize-CullingMode {
     param([string]$mode)
@@ -1520,7 +1520,7 @@ function Load-Config {
             }
         }
     } catch {
-        # Silently ignore corrupt config — defaults will be used
+        # Silently ignore corrupt config - defaults will be used
     }
 }
 
@@ -1578,7 +1578,7 @@ function Save-Config {
     $cfg | ConvertTo-Json -Depth 3 | Set-Content $configPath -Encoding UTF8
 }
 
-# ── Helpers ──
+# -- Helpers --
 
 function Patch-GLDriverConfig {
     param([string]$ApiTag)
@@ -1591,7 +1591,7 @@ function Patch-GLDriverConfig {
         "gl"   { "OGL" }
         default { $null }
     }
-    if (-not $desired) { return $null }  # D3D11 — no GL config change needed
+    if (-not $desired) { return $null }  # D3D11 - no GL config change needed
     if ($content -match '#define\s+GL_DRIVER_SELECTED\s+(\w+)') {
         $current = $Matches[1]
         if ($current -ne $desired) {
@@ -2895,7 +2895,7 @@ function Update-SceneOptionVisibility {
     if ($sceneTag -ne "1") { $chkBenchmark.IsChecked = $false }
 }
 
-# ── Events ──
+# -- Events --
 
 $chkDump.Add_Checked({
     $pnlDumpOptions.IsEnabled = $true
@@ -3155,7 +3155,7 @@ function Invoke-AndroidDeploy {
     }
 }
 
-# Shared build function — $buildTarget is "Build" (incremental) or "Rebuild" (clean)
+# Shared build function - $buildTarget is "Build" (incremental) or "Rebuild" (clean)
 function Invoke-Build {
     param([string]$buildTarget = "Build")
 
@@ -3327,7 +3327,7 @@ function Invoke-Build {
             } else {
                 $txtStatus.Text = "Build and local deployment succeeded - $config|$platform"
                 $txtStatus.Foreground = $window.FindResource("GreenBrush")
-                # Refresh model list — build creates symlinks to Models/ etc.
+                # Refresh model list - build creates symlinks to Models/ etc.
                 Populate-ModelList
             }
         } else {
@@ -3354,13 +3354,13 @@ function Invoke-Build {
     }
 }
 
-# BUILD button — incremental build
+# BUILD button - incremental build
 $btnBuild.Add_Click({ Invoke-Build -buildTarget "Build" })
 
-# REBUILD button — clean rebuild
+# REBUILD button - clean rebuild
 $btnRebuild.Add_Click({ Invoke-Build -buildTarget "Rebuild" })
 
-# DOWNLOAD ASSETS button — downloads only missing cloud assets
+# DOWNLOAD ASSETS button - downloads only missing cloud assets
 $btnDownloadAssets.Add_Click({
     $script:AssetDownloadInProgress = $true
     Set-LauncherBusy $true "DOWNLOADING..."
@@ -3376,7 +3376,7 @@ $btnDownloadAssets.Add_Click({
     }
 })
 
-# RUN button — launch the app with current settings (no dump override)
+# RUN button - launch the app with current settings (no dump override)
 $btnRun.Add_Click({
     if (Test-BrowserSelected) { Start-BrowserRuntime; return }
     Update-LauncherCloudAssetStatus | Out-Null
@@ -3419,7 +3419,7 @@ $btnRun.Add_Click({
     $txtStatus.Foreground = $window.FindResource("GreenBrush")
 })
 
-# EDITOR button — launch T8ditor with current graphics/resolution/log settings
+# EDITOR button - launch T8ditor with current graphics/resolution/log settings
 $btnEditor.Add_Click({
     if ((Test-WebGpuSelected) -or (Test-BrowserSelected)) {
         [System.Windows.MessageBox]::Show("WebGPU editor support is not implemented. Select another API for EDITOR.", "T850 Launcher", "OK", "Information") | Out-Null
@@ -3455,7 +3455,7 @@ $btnEditor.Add_Click({
     $txtStatus.Foreground = $window.FindResource("AccentBrush")
 })
 
-# ── Initialize ──
+# -- Initialize --
 
 # Scan Models folder for .glb/.gltf files and populate the dropdown
 function Populate-ModelList {

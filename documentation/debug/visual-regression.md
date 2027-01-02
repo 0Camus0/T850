@@ -254,7 +254,24 @@ Invalid output becomes `invalid_capture`, `failed`, or `timeout`, increments fai
 The manifest is written with the record before an uncaught throw, so a timeout without
 `-ContinueOnError` still leaves `manifest.json` containing `Status=timeout` and the script exits
 non-zero; with `-ContinueOnError` the matrix finishes and the final summary exits 1 when any
-failure was recorded.
+failure was recorded. If the case/API output directory already exists and `-Force` is not
+passed, the script stops before writing anything and leaves `manifest.json` unchanged.
+
+The manifest merges with an existing `manifest.json` for the same run set: existing records are
+loaded and a new record replaces only the earlier record for the same `Case`/`Api` pair.
+Records for pairs not recorded in this invocation survive, including pairs after an early stop
+and pairs excluded by `-Cases`/`-Apis`; a first run writes only its new records and `-Force`
+replaces the captures it runs while unrun pairs stay. The other manifest statuses are:
+
+- `replay_missing`: `-ReplayFromRunSet` found no matching `snapshot.json`. The manifest records
+  the case (replacing its old record, preserving unrun pairs) and the script stops non-zero
+  (even with `-ContinueOnError`).
+- `no_backbuffer`: the new dump directory has no `RT_Dump_BackBuffer.ppm`. It increments the
+  failure count and writes the manifest before an uncaught throw, or continues to the next case
+  with `-ContinueOnError` (the final summary then exits 1).
+- `wrong_size`: `RT_Dump_BackBuffer.ppm` dimensions differ from `-Width`/`-Height`. It has the
+  same manifest and `-ContinueOnError` rules as `no_backbuffer`.
+- `skipped_missing_assets` and `skipped_hardware_limit`: pre-launch skips, not failures.
 
 The scripts support Windows PowerShell 5.1 and PowerShell 7. The capture script caches the
 process handle (`$null = $process.Handle`) before waiting so `ExitCode` is not empty in 5.1, and
@@ -328,7 +345,12 @@ Parameters:
 | `-Cases`, `-Apis` | filters |
 | `-OutputPath` | JSON report path |
 
-A candidate is missing when no matching captured case/API exists. Reference skips become `not_comparable` with their reference status. The report JSON records `Failures`, `Compared`, `NotComparable`, `MissingCandidate` and `NoComparisons`.
+A candidate is missing when no matching captured case/API exists. Any non-captured reference
+status (`failed`, `timeout`, `invalid_capture`, `skipped_missing_assets`, `skipped_hardware_limit`,
+`replay_missing`, `no_backbuffer`, `wrong_size`) becomes `not_comparable` with that status in
+`ReferenceStatus`; any non-captured candidate becomes `missing_candidate` with its status in
+`CandidateStatus`. The report JSON records `Failures`, `Compared`, `NotComparable`,
+`MissingCandidate` and `NoComparisons`.
 
 The final line is:
 

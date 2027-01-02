@@ -183,10 +183,11 @@ Focused runs preserve unrelated manifest entries.
 The script fails or marks invalid when:
 
 - executable is missing;
+- output directory exists without `-Force` (stops before writing a manifest; existing manifest untouched);
 - process times out or exits nonzero;
 - no new dump directory appears;
-- backbuffer is missing;
-- PPM dimensions differ;
+- backbuffer is missing (`no_backbuffer`);
+- PPM dimensions differ (`wrong_size`);
 - engine logs contain `[ERROR]`, fatal error, device lost, or failed Vulkan submit;
 - image standard deviation is below 1.0 (uniform/black-like image).
 
@@ -202,6 +203,18 @@ Skips are not passes:
   the 32-bit-capped `Win32_VideoController.AdapterRAM`. Unknown adapter memory runs the case
   instead of skipping, and the manifest records `AdapterMemoryBytes`/`AdapterMemorySource`;
 - `skipped_missing_assets`: declared required files absent.
+
+The manifest merges with an existing `manifest.json` for the same run set: new records replace
+the record for the same `Case`/`Api` pair, while records for pairs not recorded now (unselected
+`-Cases`/`-Apis`, or pairs after an early stop) survive; a first run writes only new records and
+`-Force` replaces the captures it runs. The manifest statuses also include:
+
+- `replay_missing`: the `-ReplayFromRunSet` snapshot is absent; manifest written (replacing that
+  pair, preserving unrun pairs), script stops non-zero (even with `-ContinueOnError`);
+- `no_backbuffer`: the new dump has no `RT_Dump_BackBuffer.ppm`; `wrong_size`: the PPM dimensions
+  differ from `-Width`/`-Height`. Both increment the failure count and write the manifest before
+  throwing without `-ContinueOnError`; with `-ContinueOnError` they continue to the next case and
+  the final summary exits 1.
 
 The capture and compare scripts work in both Windows PowerShell 5.1 and PowerShell 7: the
 capture reads the process handle before waiting so `ExitCode` is populated in 5.1, and timeout
@@ -254,10 +267,13 @@ Final line:
 [baseline] Comparison failures=<n> compared=<n> not_comparable=<n> missing_candidate=<n>
 ```
 
-Success is `Comparison failures=0` with `compared>0`, exit 0. Reference skips are counted in
-`not_comparable` and do not fail while `compared>0`. `different` and `missing_candidate` pairs
-increment `failures`. If nothing was compared (`compared=0`) the run fails (`failures` is at
-least 1 and exit code is 1); the JSON report records `Failures`, `Compared`, `NotComparable`,
+Success is `Comparison failures=0` with `compared>0`, exit 0. Reference non-captured entries
+(`skipped_*`, `failed`, `timeout`, `invalid_capture`, `replay_missing`, `no_backbuffer`,
+`wrong_size`) are counted in `not_comparable` with the status in `ReferenceStatus` and do not
+fail while `compared>0`. A non-captured candidate is
+`missing_candidate` with `CandidateStatus`; `different` and `missing_candidate` pairs increment
+`failures`. If nothing was compared (`compared=0`) the run fails (`failures` is at least 1 and
+exit code is 1); the JSON report records `Failures`, `Compared`, `NotComparable`,
 `MissingCandidate` and `NoComparisons`.
 
 When changing the baseline scripts, run both shells (x64 Release built first):

@@ -739,6 +739,31 @@ def check_shell_pipefail(repo, lines, check):
                     "a here-string or pure bash")
 
 
+POWERSHELL_BOMS = (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")
+
+
+def check_powershell_ascii(repo, changed, check):
+    """Changed .ps1/.psm1 without a BOM must be ASCII.
+
+    Windows PowerShell 5.1 decodes a BOM-less file with the ANSI code page, so UTF-8
+    multibyte characters can supply the closing quotation mark (an em dash ends in
+    byte 0x94 == U+201D). A UTF-8 (or UTF-16) BOM makes 5.1 read UTF-8 correctly.
+    Only changed files are checked; legacy files stay untouched until edited.
+    """
+    for path in sorted(p for p in changed if p.lower().endswith((".ps1", ".psm1")) and (repo / p).is_file()):
+        try:
+            data = (repo / path).read_bytes()
+        except OSError:
+            continue
+        if data.startswith(POWERSHELL_BOMS):
+            continue
+        for number, line in enumerate(data.splitlines(), 1):
+            if any(byte >= 0x80 for byte in line):
+                check.errors.append(
+                    f"{path}:{number}: non-ASCII bytes in a PowerShell file without a byte order mark; "
+                    "save it as ASCII or UTF-8 with BOM (Windows PowerShell 5.1 misreads BOM-less UTF-8)")
+
+
 def check_skills(repo, check):
     """Every .github/skills/*/SKILL.md: valid header, listed in AGENTS.md and
     in the t850-engine router, relative links resolve, and the .opencode /
@@ -980,6 +1005,9 @@ def main():
                 py_compile.compile(str(repo / path), cfile=os.path.join(scratch, "x.pyc"), doraise=True)
             except py_compile.PyCompileError as e:
                 c.errors.append(f"{path}: {e.msg.strip().splitlines()[-1]}")
+
+    c = Check("powershell-ascii"); checks.append(c)
+    check_powershell_ascii(repo, changed, c)
 
     c = Check("whitespace"); checks.append(c)
     # cr-at-eol: the generated GL twins are CRLF on purpose, so a CR before the newline is not trailing space.

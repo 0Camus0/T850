@@ -239,6 +239,13 @@ task coverage and balance without translating shaders. Part tests have a
 900 s timeout (more than twice the slowest expected part on the
 4-core x64/ARM64 GitHub runners); the sum checks and setup tests have 120 s.
 
+Do not use `ctest --rerun-failed` for a single failed permutation part. CTest reruns the
+corpus's `Wgsl*PermutationsRunStart` fixture setup test, which writes a new random run id, while
+the untouched parts still carry the previous run id; `Wgsl*PermutationsSum` then fails with
+`Stale partition result from another run`. Run the full suite, or rerun the setup test together
+with all parts and Sum for that corpus (`ctest -R WgslVertexPermutations` /
+`ctest -R WgslRecordedPermutations`).
+
 Without a test-mode argument, the probe now uses the same WGSL-first/fallback
 policy as `LoadShaderFiles`. Explicit flow selection is available without rebuilding:
 

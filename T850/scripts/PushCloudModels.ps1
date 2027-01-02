@@ -14,10 +14,10 @@
     runtime_assets.json has no union: its entries are
 
         { "key": "Backyard/Backyard_House.glb",
-          "url": "https://pub-…r2.dev/Backyard/Backyard_House.glb",
-          "size": 5297556, "sha256": "…" }
+          "url": "https://pub-...r2.dev/Backyard/Backyard_House.glb",
+          "size": 5297556, "sha256": "..." }
 
-    where `key` is the path relative to Assets/Models/ — that is the contract all four downloaders
+    where `key` is the path relative to Assets/Models/ - that is the contract all four downloaders
     implement. `size` and `sha256` are optional to them but written here, because both
     Test-T850CloudModelFile (PowerShell) and the Deck downloader verify them, and a model that
     silently truncates is otherwise undetectable.
@@ -211,7 +211,7 @@ function Test-UnderPrefixes {
 function Get-HeaderLength {
     param($HeaderValue)
     # On PowerShell 7.6 `$response.Headers['Content-Length']` is a String[] of one element, and
-    # casting that array to [int64] throws ("Cannot convert the System.String[] value…"). A
+    # casting that array to [int64] throws ("Cannot convert the System.String[] value..."). A
     # swallowed throw here previously reported every object as unreadable, so parse explicitly.
     $text = if ($HeaderValue -is [array]) { [string]($HeaderValue | Select-Object -First 1) } else { [string]$HeaderValue }
     $parsed = [int64]0
@@ -222,7 +222,7 @@ function Get-HeaderLength {
 function Test-PublicObject {
     param([string]$Url, [int64]$Size, [int]$Attempts = 12)
     # A new object is readable through the authenticated API immediately but the public hostname
-    # lags by tens of seconds, so the budget is deliberately generous — up to about two minutes.
+    # lags by tens of seconds, so the budget is deliberately generous - up to about two minutes.
     for ($i = 0; $i -lt $Attempts; $i++) {
         try {
             $head = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 30 -ErrorAction Stop
@@ -236,7 +236,7 @@ function Test-PublicObject {
 # ---------------------------------------------------------------- scan local files
 
 Write-Host ''
-Write-Host "T850 model cloud push — $ManifestKey in '$ModelsBucket'" -ForegroundColor Cyan
+Write-Host "T850 model cloud push - $ManifestKey in '$ModelsBucket'" -ForegroundColor Cyan
 Write-Host "  root:     $RootDir"
 Write-Host "  prefixes: $($Prefixes -join ', ')"
 Write-Host "  mode:     $(if ($Check) { 'check only' } elseif ($Apply) { 'APPLY' } else { 'dry run' })"
@@ -418,7 +418,7 @@ Write-Host '  Changes' -ForegroundColor Cyan
 if ($toUpload.Count -eq 0) { Write-Step 'objects: nothing to upload' }
 foreach ($file in $toUpload) {
     $state = if ($index.ContainsKey($file.Key)) { 'replace' } else { 'new    ' }
-    Write-Step ("{0} {1} ({2:N2} MB, sha256 {3}…)" -f $state, $file.Key, ($file.Size / 1MB), $file.Sha256.Substring(0, 16))
+    Write-Step ("{0} {1} ({2:N2} MB, sha256 {3}...)" -f $state, $file.Key, ($file.Size / 1MB), $file.Sha256.Substring(0, 16))
 }
 Write-Step "objects: $($toUpload.Count) to upload, $unchanged already current"
 if ($stale.Count -gt 0) {
@@ -508,7 +508,7 @@ if ($LocalManifestPath) {
     $localExisting = if (Test-Path -LiteralPath $LocalManifestPath) { [System.IO.File]::ReadAllText($LocalManifestPath) } else { '' }
     if ($localExisting -ne $newManifestText) {
         [System.IO.File]::WriteAllText($LocalManifestPath, $newManifestText, [System.Text.UTF8Encoding]::new($false))
-        Write-Step "mirrored the manifest into $LocalManifestPath — commit it"
+        Write-Step "mirrored the manifest into $LocalManifestPath - commit it"
     } else {
         Write-Step "$LocalManifestPath was already current"
     }

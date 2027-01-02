@@ -141,6 +141,8 @@ $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $savedErrorActionPreference = $ErrorActionPreference
 try {
     $ErrorActionPreference = 'Continue'
+    # If MSBuild.exe cannot start, $LASTEXITCODE can stay empty or hold an old value.
+    $global:LASTEXITCODE = 1
     & $msbuild $slnPath /p:Configuration=$Config /p:Platform=$msbuildPlatform /t:$Action /nologo /v:minimal /m:$buildWorkers 2>&1 | ForEach-Object {
         $line = $_.ToString()
         # Color errors red, warnings yellow

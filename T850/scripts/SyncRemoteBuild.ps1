@@ -52,7 +52,7 @@ function Invoke-Remote {
 }
 
 Write-Host ''
-Write-Host "T850 remote verify — ${sshTarget}:${RemoteDir}" -ForegroundColor Cyan
+Write-Host "T850 remote verify - ${sshTarget}:${RemoteDir}" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- preflight
 
@@ -90,7 +90,7 @@ if ($exists -eq 'yes') {
 }
 $base = ''
 # `git rev-parse HEAD` on an empty repository prints the literal string "HEAD" and fails, and "HEAD"
-# resolves locally to our own HEAD — which would make the range empty and git would refuse to write
+# resolves locally to our own HEAD - which would make the range empty and git would refuse to write
 # the bundle. Only accept a real object id that exists here.
 if (-not $FullBundle -and $remoteHeadCommit -match '^[0-9a-f]{40}$') {
     $savedErrorActionPreference = $ErrorActionPreference
@@ -110,7 +110,7 @@ if (-not $FullBundle -and $remoteHeadCommit -match '^[0-9a-f]{40}$') {
 # Already current: nothing to transfer. Only the build step (if asked for) still runs.
 $alreadyCurrent = ($base -and $base -eq $localHead)
 if ($alreadyCurrent) {
-    Write-Host "  remote is already at $shortHead — nothing to sync"
+    Write-Host "  remote is already at $shortHead - nothing to sync"
 }
 
 if (-not $alreadyCurrent) {

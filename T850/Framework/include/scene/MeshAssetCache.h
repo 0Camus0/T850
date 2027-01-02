@@ -43,6 +43,27 @@ namespace t850 {
     std::vector<SubmeshCluster> clusters;
   };
 
+  // Snapshot of the mesh pools for diagnostics and --scene-reload-test.
+  // Pool bytes are element storage sizes; live bytes are the sum of ranges
+  // held by current MeshAssets; staging/gpu bytes are current allocations.
+  struct MeshAssetCacheStats {
+    std::size_t assetCount = 0;
+    std::size_t vertexPoolCount = 0;
+    std::size_t indexPoolCount = 0;
+    uint64_t vertexPoolBytes = 0;
+    uint64_t vertexPoolLiveBytes = 0;
+    uint64_t vertexPoolStagingBytes = 0;
+    uint64_t vertexPoolGpuBytes = 0;
+    uint64_t indexPoolBytes = 0;
+    uint64_t indexPoolLiveBytes = 0;
+    uint64_t indexPoolStagingBytes = 0;
+    uint64_t indexPoolGpuBytes = 0;
+    uint64_t TotalPoolBytes() const { return vertexPoolBytes + indexPoolBytes; }
+    uint64_t TotalLivePoolBytes() const { return vertexPoolLiveBytes + indexPoolLiveBytes; }
+    uint64_t TotalStagingBytes() const { return vertexPoolStagingBytes + indexPoolStagingBytes; }
+    uint64_t TotalGpuBytes() const { return vertexPoolGpuBytes + indexPoolGpuBytes; }
+  };
+
   class MeshAssetCache {
   public:
     static MeshAssetCache& Get();
@@ -75,8 +96,15 @@ namespace t850 {
     // Returns the number of pools that were dirty at the start of the pass.
     std::size_t UploadDirtyPools();
 
+    // Called once at the end of a scene load: upload any remaining dirty
+    // pools, then release their CPU staging vectors. Live allocations keep
+    // using the uploaded GPU buffers; a later asset that needs to append
+    // starts a new pool generation.
+    void SealPools();
+
     // Diagnostics.
     std::size_t Size() const;
+    MeshAssetCacheStats GetStats() const;
     void DumpToLog() const;
 
     bool LoadPreprocessCache(const std::string& sourcePath,
@@ -97,15 +125,23 @@ namespace t850 {
 
     static std::string Normalize(const std::string& path);
     void DestroyAsset(MeshAsset* asset);
+    void FreeEmptyVertexPool(uint32_t poolId);
+    void FreeEmptyIndexPool(uint32_t poolId);
 
     mutable std::mutex                                                m_mutex;
     std::unordered_map<std::string, std::unique_ptr<MeshAsset>>       m_assets;
 
-    // Pools are append-only; vertexPoolKey() builds the dedup key.
+    // Pool slots are recycled through the free-id lists. Active (unsealed)
+    // pools are reachable through the key maps; sealed generations stay
+    // reachable through the poolId stored in live MeshAssets. Offsets of
+    // live allocations never move: a released range is only reused by a
+    // later Suballocate.
     static uint64_t VertexPoolKey(uint64_t formatHash, uint32_t vertexStride);
     std::vector<std::unique_ptr<VertexPool>>                          m_vertexPools;
-    std::unordered_map<uint64_t, uint32_t>                            m_vertexPoolIndex;  // key → poolId
+    std::vector<uint32_t>                                             m_freeVertexPoolIds;
+    std::unordered_map<uint64_t, uint32_t>                            m_vertexPoolIndex;  // key → active poolId
     std::vector<std::unique_ptr<IndexPool>>                           m_indexPools;        // [0]=16-bit, [1]=32-bit (lazy)
+    std::vector<uint32_t>                                             m_freeIndexPoolIds;
     int32_t                                                           m_indexPool16 = -1;
     int32_t                                                           m_indexPool32 = -1;
   };

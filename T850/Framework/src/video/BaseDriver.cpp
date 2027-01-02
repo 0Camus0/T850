@@ -59,6 +59,32 @@ namespace t850 {
       return hash;
     }
 
+    void AppendCacheKeyPart(std::string& out, const std::string& part) {
+      out += std::to_string(part.size());
+      out += ':';
+      out += part;
+      out += ';';
+    }
+
+    std::string BuildUnkeyedShaderCacheKey(const std::string& vertexSource,
+                                           const std::string& fragmentSource,
+                                           const std::string& vertexName,
+                                           const std::string& fragmentName,
+                                           uint64_t flow,
+                                           uint32_t target) {
+      // Length-prefixed exact serialization: two different sources, names,
+      // flows or targets always produce different keys (no hash collisions).
+      std::string key;
+      key.reserve(vertexSource.size() + fragmentSource.size() + vertexName.size() + fragmentName.size() + 96);
+      AppendCacheKeyPart(key, vertexSource);
+      AppendCacheKeyPart(key, fragmentSource);
+      AppendCacheKeyPart(key, vertexName);
+      AppendCacheKeyPart(key, fragmentName);
+      AppendCacheKeyPart(key, std::to_string(flow));
+      AppendCacheKeyPart(key, std::to_string(target));
+      return key;
+    }
+
   }
 
   ShaderFamilyId BaseDriver::IdentifyShaderFamily(const std::string& vertexSource,
@@ -900,6 +926,26 @@ namespace t850 {
 
     return Textures[id];
   }
+  int BaseDriver::FindTextureByResourceKey(const std::string& key) const
+  {
+    if (key.empty()) return -1;
+    for (std::size_t i = 0; i < Textures.size(); ++i) {
+      const Texture* texture = Textures[i];
+      if (texture && texture->resourceKey == key) return static_cast<int>(i);
+    }
+    return -1;
+  }
+  ResourceTableStats BaseDriver::GetResourceTableStats() const
+  {
+    ResourceTableStats stats;
+    stats.textureSlots = Textures.size();
+    for (const Texture* texture : Textures) if (texture) ++stats.liveTextures;
+    stats.shaderSlots = m_shaders.size();
+    for (const ShaderBase* shader : m_shaders) if (shader) ++stats.liveShaders;
+    stats.renderTargetSlots = RTs.size();
+    for (const BaseRT* rt : RTs) if (rt) ++stats.liveRenderTargets;
+    return stats;
+  }
   void BaseDriver::RecordFrameSlotWaitTelemetry(double elapsedMs) {
     if (!(elapsedMs > 0.0)) return;
     static const auto scope = RuntimeTelemetry::RegisterScope("gpu.frame_slot_wait");
@@ -941,6 +987,7 @@ namespace t850 {
     }
     m_shaders.clear();
     m_shaderPrograms.Clear();
+    m_unkeyedShaderPrograms.clear();
   }
   void BaseDriver::DestroyRTs()
   {
@@ -1051,6 +1098,9 @@ namespace t850 {
       }
     }
     Textures.clear();
+    m_generatedIBLCache.skyClaimCounts.clear();
+    m_generatedIBLCache.claimSkies.clear();
+    m_generatedIBLCache.nextClaimId = 1;
   }
   void BaseDriver::DestroyTexture(int id)
   {
@@ -1082,11 +1132,17 @@ namespace t850 {
   {
     if (id >= 0 && id < (int)m_shaders.size()) {
       if (m_shaders[id] != nullptr) {
-        if (m_shaders[id]->key.isValid()) {
-          m_shaderPrograms.Erase(m_shaders[id]->programKey);
+        ShaderBase* shader = m_shaders[id];
+        if (shader->key.isValid()) {
+          m_shaderPrograms.Erase(shader->programKey);
+        } else {
+          for (auto it = m_unkeyedShaderPrograms.begin(); it != m_unkeyedShaderPrograms.end();) {
+            if (it->second.shader == shader) it = m_unkeyedShaderPrograms.erase(it);
+            else ++it;
+          }
         }
-        OnShaderDestroying(*m_shaders[id]);
-        m_shaders[id]->release();
+        OnShaderDestroying(*shader);
+        shader->release();
         m_shaders[id] = nullptr;
       }
     }
@@ -1171,9 +1227,17 @@ namespace t850 {
     if (!BaseDriverHasDevice("CreateCubeMap"))
       return -1;
     Texture *pTex = T8Device->CreateCubeMap(buff,w,h);
-    Textures.push_back(pTex);
+    if (!pTex)
+      return -1;
+    int firstFreeSlot = -1;
+    for (unsigned int i = 0; i < Textures.size(); ++i) {
+      if (!Textures[i]) { firstFreeSlot = static_cast<int>(i); break; }
+    }
+    const int slot = firstFreeSlot >= 0 ? firstFreeSlot : static_cast<int>(Textures.size());
+    if (firstFreeSlot >= 0) Textures[firstFreeSlot] = pTex;
+    else Textures.push_back(pTex);
     T8_TRACE_REGISTER_TEXTURE(pTex, "cubemap");
-    return static_cast<int>(Textures.size() - 1);
+    return slot;
   }
   int BaseDriver::CreateFloatTexture(int w, int h, const float* data)
   {
@@ -1182,10 +1246,16 @@ namespace t850 {
     Texture *pTex = T8Device->CreateFloatTexture(w, h, data);
     if (!pTex)
       return -1;
-    Textures.push_back(pTex);
-    T8_LOG_DEBUG("Float texture created -> slot %d (%dx%d)", (int)(Textures.size() - 1), w, h);
+    int firstFreeSlot = -1;
+    for (unsigned int i = 0; i < Textures.size(); ++i) {
+      if (!Textures[i]) { firstFreeSlot = static_cast<int>(i); break; }
+    }
+    const int slot = firstFreeSlot >= 0 ? firstFreeSlot : static_cast<int>(Textures.size());
+    if (firstFreeSlot >= 0) Textures[firstFreeSlot] = pTex;
+    else Textures.push_back(pTex);
+    T8_LOG_DEBUG("Float texture created -> slot %d (%dx%d)", slot, w, h);
     T8_TRACE_REGISTER_TEXTURE(pTex, "float2d");
-    return static_cast<int>(Textures.size() - 1);
+    return slot;
   }
   int BaseDriver::CreateFloatCubeMap(int size, int mipCount, const float* data)
   {
@@ -1194,10 +1264,16 @@ namespace t850 {
     Texture *pTex = T8Device->CreateFloatCubeMap(size, mipCount, data);
     if (!pTex)
       return -1;
-    Textures.push_back(pTex);
-    T8_LOG_DEBUG("Float cubemap created -> slot %d (%dx%d mips=%d)", (int)(Textures.size() - 1), size, size, mipCount);
+    int firstFreeSlot = -1;
+    for (unsigned int i = 0; i < Textures.size(); ++i) {
+      if (!Textures[i]) { firstFreeSlot = static_cast<int>(i); break; }
+    }
+    const int slot = firstFreeSlot >= 0 ? firstFreeSlot : static_cast<int>(Textures.size());
+    if (firstFreeSlot >= 0) Textures[firstFreeSlot] = pTex;
+    else Textures.push_back(pTex);
+    T8_LOG_DEBUG("Float cubemap created -> slot %d (%dx%d mips=%d)", slot, size, size, mipCount);
     T8_TRACE_REGISTER_TEXTURE(pTex, "floatcube");
-    return static_cast<int>(Textures.size() - 1);
+    return slot;
   }
   int BaseDriver::CreateShader(std::string src_vs, std::string src_fs, ShaderKey key, const std::string& vs_name, const std::string& fs_name)
   {
@@ -1206,8 +1282,10 @@ namespace t850 {
       // Target-qualified programs record the active target in permutation manifests.
       ShaderPermutationDump::SetTarget(GetActiveProfileTarget().name);
     }
+    const ShaderProgramFlow flow = GetShaderProgramFlow();
     const ShaderProgramKey programKey{
-      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, GetShaderProgramFlow(), targetId};
+      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, flow, targetId};
+    std::string unkeyedCacheKey;
     if (key.isValid()) {
       if (ShaderBase* cached = m_shaderPrograms.Find(programKey)) {
         // Already compiled — find its index
@@ -1215,6 +1293,18 @@ namespace t850 {
           if (m_shaders[i] == cached)
             return i;
         }
+      }
+    } else {
+      unkeyedCacheKey = BuildUnkeyedShaderCacheKey(
+          src_vs, src_fs, vs_name, fs_name, static_cast<uint64_t>(flow), targetId);
+      const auto it = m_unkeyedShaderPrograms.find(unkeyedCacheKey);
+      if (it != m_unkeyedShaderPrograms.end()) {
+        if (it->second.shader && it->second.index >= 0 &&
+            it->second.index < static_cast<int>(m_shaders.size()) &&
+            m_shaders[it->second.index] == it->second.shader) {
+          return it->second.index;
+        }
+        m_unkeyedShaderPrograms.erase(it);
       }
     }
     const std::string shaderName =
@@ -1233,6 +1323,9 @@ namespace t850 {
       if (key.isValid()) {
         m_shaderPrograms.Insert(programKey, shader);
         T8_LOG_DEBUG("Shader compiled: key=0x%016llX pass=%d -> idx %d", static_cast<unsigned long long>(key.bits), key.getPass(), idx);
+      } else {
+        m_unkeyedShaderPrograms.emplace(std::move(unkeyedCacheKey), UnkeyedShaderEntry{shader, idx});
+        T8_LOG_DEBUG("Shader compiled (source-keyed): idx %d name='%s / %s'", idx, vs_name.c_str(), fs_name.c_str());
       }
       T8_TRACE_REGISTER_SHADER(shader, key.bits, vs_name, fs_name);
       return idx;

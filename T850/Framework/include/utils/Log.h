@@ -20,6 +20,7 @@
  *  Each log line includes: [timestamp] [PID:TID] [RAM MB] [LEVEL] message
  */
 
+#include <cstddef>
 #include <cstdint>
 
 namespace t850 {
@@ -53,6 +54,10 @@ namespace Log {
 
   // Current max level (for macro short-circuit)
   Level GetMaxLevel();
+
+  // Current process memory in MB (Apple phys_footprint, Windows
+  // WorkingSetSize, Linux VmRSS; 0 when unavailable).
+  size_t GetProcessRAM_MB();
 
   // Optional user callback invoked for every log line (after all backends).
   // Called OUTSIDE the internal mutex, so the callback may acquire its own

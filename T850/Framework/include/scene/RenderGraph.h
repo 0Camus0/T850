@@ -4,6 +4,7 @@
 #include <scene/RenderGraphDescriptor.h>
 #include <scene/SceneProp.h>
 #include <debug/RuntimeTelemetry.h>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -50,6 +51,9 @@ namespace t850 {
     int CharlieIBL = -1;
     int CharlieLUT = -1;
     int SheenELUT = -1;
+    // Driver generated-IBL cache claim owned by the loaded scene, released by
+    // ReleaseEnvironmentIBLResources() in the scene's DestroyAssets().
+    uint64_t iblResourceClaim = 0;
 
     void SetFallback(int textureIndex) {
       Sky = textureIndex;

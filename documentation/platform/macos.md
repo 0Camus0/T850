@@ -871,8 +871,9 @@ measurements, skip semantics and release validation.
   passes 9 captures + 2 water-level checks, scenes 0–7 Vulkan dumps are
   unchanged, and `--compute-selftest`, `--fluid-selftest` and
   `--scene 7 --backyard-selftest` pass with `--api vulkan`.
-- `GetProcessRAM_MB()` in `Log.cpp` still reads Linux `/proc/self/status`, so
-  macOS log lines show `[0MB]`.
+- `Log::GetProcessRAM_MB()` reports `task_info(TASK_VM_INFO).phys_footprint`
+  on macOS and iOS (the value iOS memory limits account); Windows keeps
+  `WorkingSetSize` and Linux keeps `/proc/self/status` VmRSS.
 - The window does not request `SDL_WINDOW_HIGH_PIXEL_DENSITY`; on Retina
   displays the swapchain stays at the requested logical size. A normal macOS
   window is also clamped to the visible screen (requested 1920x1080 renders at

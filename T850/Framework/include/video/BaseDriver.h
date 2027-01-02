@@ -248,6 +248,9 @@ namespace t850 {
 
 
     std::string filepath;
+    // Stable identity for driver-cached generated textures (IBL LUTs/cube maps).
+    // Empty for ordinary file/memory/managed textures; never changes slot numbers.
+    std::string resourceKey;
     char			optname[128];
     unsigned int	size;
     unsigned int	props;
@@ -343,6 +346,24 @@ namespace t850 {
     ShaderProgramKey programKey;
   protected:
     std::string m_sourceDefines;
+  };
+
+  struct ResourceTableStats {
+    std::size_t liveTextures = 0;
+    std::size_t textureSlots = 0;
+    std::size_t liveShaders = 0;
+    std::size_t shaderSlots = 0;
+    std::size_t liveRenderTargets = 0;
+    std::size_t renderTargetSlots = 0;
+  };
+
+  // Per-driver ownership bookkeeping for generated IBL cube maps. Claim tokens
+  // live in EnvironmentMapSet; clearing DestroyTextures() resets the table so a
+  // driver restart starts empty.
+  struct GeneratedIBLCacheState {
+    std::unordered_map<std::string, int> skyClaimCounts;
+    std::unordered_map<uint64_t, std::string> claimSkies;
+    uint64_t nextClaimId = 1;
   };
 
   class BaseDriver {
@@ -618,8 +639,10 @@ namespace t850 {
     ShaderBase* GetShader(const ShaderProgramKey& key);
     ShaderBase* GetShader(ShaderKey key, ShaderFamilyId family);
     ShaderBase*	GetShaderIdx(int id);
-    size_t GetShaderProgramCount() const { return m_shaderPrograms.Size(); }
+    size_t GetShaderProgramCount() const { return m_shaderPrograms.Size() + m_unkeyedShaderPrograms.size(); }
     Texture* GetTexture(int id);
+    int FindTextureByResourceKey(const std::string& key) const;
+    ResourceTableStats GetResourceTableStats() const;
     Technique* GetTechnique(int id);
 
     void DestroyShaders();
@@ -640,6 +663,7 @@ namespace t850 {
     std::vector<ShaderBase*>	m_shaders;
     std::vector<BaseRT*>		RTs;
     std::vector<Texture*>		Textures;
+    GeneratedIBLCacheState m_generatedIBLCache;
     int							CurrentRT;
     GraphicsApi::E m_currentAPI;
 	FaceCulling	m_FaceCulling;
@@ -657,9 +681,17 @@ namespace t850 {
     void PublishPendingFrameSlotWaitTelemetry();
 
   private:
+    struct UnkeyedShaderEntry {
+      ShaderBase* shader = nullptr;
+      int index = -1;
+    };
     double m_pendingFrameSlotWaitMs = 0.0;
     bool m_hasPendingFrameSlotWaitTelemetry = false;
     ShaderProgramCache m_shaderPrograms;
+    // Callers that pass an invalid ShaderKey (ShaderKey()) are cached by the
+    // exact (vertex source, fragment source, vertex name, fragment name, flow,
+    // target) tuple so different sources can never share an entry.
+    std::unordered_map<std::string, UnkeyedShaderEntry> m_unkeyedShaderPrograms;
     std::string BuildOffscreenDebugDirectory();
     std::string BuildOffscreenDebugPath(unsigned long long frameNumber);
 

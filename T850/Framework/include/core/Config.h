@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace t850 {
 
@@ -111,6 +112,12 @@ public:
   std::string modelPath = "Models/DamagedHelmet.glb";
   std::string sceneFilePath;
   std::string sceneProfile;
+  // --scene-reload-test <frames between reloads> <count> (0 = disabled).
+  int sceneReloadTestFrames = 0;
+  int sceneReloadTestCount = 0;
+  // --scene-tour-test <frames between scene loads> <scene,scene,...>.
+  int sceneTourTestFrames = 0;
+  std::vector<int> sceneTourTestScenes;
   std::string shaderPermutationOutputPath = "shader_permutations.json";
   std::string shaderPermutationInputPath = "Shaders/shader_permutations.json";
   std::string shaderCompileCancelFile;

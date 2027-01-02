@@ -214,6 +214,32 @@ A Debug-only `Assertion failed: ... "Vulkan frame fence already signaled before 
 real fencing bug, not noise. With the fix, `WaitForGPU()` clears `m_frameSlotWaited` only when
 `!m_frameStarted` and it actually submitted empty fences.
 
+## 7d. Scene reload memory regression
+
+To reproduce a scene-reload leak or verify a reload fix without clicking any
+menu, run the scene with the built-in reload test (from the output directory):
+
+```bash
+cd T850/bin/macOS/Release
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api metal --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api vulkan --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+# scene 4 requires its scene file
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api metal --scene 4 \
+  --sceneFile Scenes/DayScene.t8scene --unattended --scene-reload-test 30 8 --logLevel info
+```
+
+It calls `App::LoadScene` like the tour, waits `<frames>` rendered frames
+between reloads, and logs `[SceneReloadTest] reload=N/count` with process
+footprint, live malloc, mesh-pool used/live/staging/GPU bytes, mesh/material
+asset counts and live Jolt body/ragdoll counts. Exit code is 1 when the last
+reload differs from the first (or when `--scene-reload-test` arguments are
+missing/invalid); 0 on `PASS`. Use it before/after a change as the reproduction
+and the regression check; scene 1 must show one physics body and flat pool
+bytes across reloads. Pressure-relief timing appears once per scene load in
+`[Memory] scene load end (...)`.
+
 ## 7c. Mali Vulkan device loss from an out-of-bounds shader load
 
 A Vulkan run that loses the device repeatedly and has no CPU crash stack can be a shader

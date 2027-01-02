@@ -29,6 +29,14 @@ namespace t850 {
     int& charlieLUTTextureIndex,
     int& sheenELUTTextureIndex);
 
+  // Release the loaded scene's generated-IBL claim (idempotent). Cube-map
+  // textures stay cached until the next Load/Purge so a same-sky reload can
+  // find them again by kind + source path + size.
+  void ReleaseEnvironmentIBLResources(BaseDriver* driver, EnvironmentMapSet& envMaps);
+
+  // Release generated cube-map textures for skies no loaded scene claims.
+  void PurgeUnusedGeneratedIBLCubeMaps(BaseDriver* driver);
+
   void UpdateSceneIBLSettings(SceneProps& props, BaseDriver* driver, const EnvironmentMapSet& envMaps);
 
 }

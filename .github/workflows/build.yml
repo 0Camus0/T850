@@ -682,7 +682,7 @@ jobs:
           path: |
             T850/Librerias/vcpkg/installed
             T850/Librerias/vcpkg/downloads
-          key: macos-vcpkg-arm64-osx-${{ hashFiles('.github/workflows/build.yml', 'T850/scripts/macos/vcpkg-triplets/**', 'T850/scripts/macos/PrepareVcpkg.sh') }}
+          key: macos-vcpkg-arm64-osx-${{ hashFiles('.github/workflows/build.yml', 'T850/CMakeLists.txt', 'T850/cmake/vcpkg-overlays-apple/**', 'T850/scripts/macos/vcpkg-triplets/**', 'T850/scripts/macos/PrepareVcpkg.sh') }}
           restore-keys: |
             macos-vcpkg-arm64-osx-
 
@@ -736,7 +736,7 @@ jobs:
           path: |
             T850/Librerias/vcpkg/installed
             T850/Librerias/vcpkg/downloads
-          key: ios-vcpkg-${{ hashFiles('.github/workflows/build.yml', 'T850/CMakeLists.txt', 'T850/scripts/ios/BuildIOS.sh') }}
+          key: ios-vcpkg-${{ hashFiles('.github/workflows/build.yml', 'T850/CMakeLists.txt', 'T850/cmake/vcpkg-overlays-apple/**', 'T850/scripts/ios/BuildIOS.sh') }}
           restore-keys: |
             ios-vcpkg-
 

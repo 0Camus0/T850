@@ -843,6 +843,62 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     else if (arg == "--sceneProfile" && i + 1 < argc) {
       cfg.sceneProfile = StripQuotes(argv[++i]);
     }
+    else if (arg == "--scene-reload-test") {
+      if (i + 2 >= argc) {
+        throw std::invalid_argument("--scene-reload-test requires <frames between reloads> <count>");
+      }
+      int frames = 0;
+      int count = 0;
+      if (!TryParseInt(argv[i + 1], frames) || !TryParseInt(argv[i + 2], count)) {
+        throw std::invalid_argument(
+            "--scene-reload-test expects integer <frames between reloads> <count>, got '" +
+            std::string(argv[i + 1]) + "' and '" + std::string(argv[i + 2]) + "'");
+      }
+      if (frames < 1 || frames > 1000000) {
+        throw std::invalid_argument("--scene-reload-test <frames between reloads> must be in 1..1000000");
+      }
+      if (count < 1 || count > 10000) {
+        throw std::invalid_argument("--scene-reload-test <count> must be in 1..10000");
+      }
+      cfg.sceneReloadTestFrames = frames;
+      cfg.sceneReloadTestCount = count;
+      i += 2;
+    }
+    else if (arg == "--scene-tour-test") {
+      if (i + 2 >= argc) {
+        throw std::invalid_argument("--scene-tour-test requires <frames between scene loads> <scene,scene,...>");
+      }
+      int frames = 0;
+      if (!TryParseInt(argv[i + 1], frames)) {
+        throw std::invalid_argument(
+            "--scene-tour-test expects integer <frames between scene loads>, got '" +
+            std::string(argv[i + 1]) + "'");
+      }
+      if (frames < 1 || frames > 1000000) {
+        throw std::invalid_argument("--scene-tour-test <frames between scene loads> must be in 1..1000000");
+      }
+      const std::string list = StripQuotes(argv[i + 2]);
+      if (list.empty()) {
+        throw std::invalid_argument("--scene-tour-test requires a non-empty comma-separated scene list");
+      }
+      std::vector<int> scenes;
+      std::size_t start = 0;
+      while (true) {
+        const std::size_t comma = list.find(',', start);
+        const std::string token = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        int sceneId = -1;
+        if (token.empty() || !TryParseInt(token.c_str(), sceneId) || sceneId < 0 || sceneId > 8) {
+          throw std::invalid_argument(
+              "--scene-tour-test expects comma-separated scene indices 0..8, got '" + list + "'");
+        }
+        scenes.push_back(sceneId);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+      }
+      cfg.sceneTourTestFrames = frames;
+      cfg.sceneTourTestScenes = std::move(scenes);
+      i += 2;
+    }
     else if (arg == "--postProcessMode" && i + 1 < argc) {
       cfg.postProcessMode = ParsePostProcessMode(argv[++i]);
     }
@@ -1012,7 +1068,16 @@ void PrintHelp() {
     << "  --minecraftEnemySpeed <0.25..6>    Set live Minecraft enemy speed after scene load\n"
     << "  --model <path>                     glTF model for Sandbox\n"
     << "  --sceneFile <path>                 T8ditor .t8scene file for Sandbox\n"
-    << "  --sceneProfile <name>              Override runtime scene profile selection\n\n"
+    << "  --sceneProfile <name>              Override runtime scene profile selection\n"
+    << "  --scene-reload-test <frames> <count>\n"
+    << "                                      Reload the current scene <count> times via App::LoadScene,\n"
+    << "                                      waiting <frames> rendered frames between reloads; logs process\n"
+    << "                                      memory, pool bytes, physics bodies and live assets after each\n"
+    << "                                      reload, then exits 1 if the last reload differs from the first\n"
+    << "  --scene-tour-test <frames> <s0,s1,...>\n"
+    << "                                      Load scenes in the listed order via App::LoadScene, waiting\n"
+    << "                                      <frames> rendered frames between loads, and log the same counters;\n"
+    << "                                      exits 1 if a repeated scene does not match its first counters\n\n"
     << "  --postProcessMode <compute|raster> Select optional post-process CS/PS implementations\n"
     << "  --orbitYaw <radians>               Override Sandbox orbit yaw after model fit\n\n"
     << "Capture/debug:\n"

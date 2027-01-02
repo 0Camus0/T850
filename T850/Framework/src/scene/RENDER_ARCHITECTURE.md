@@ -190,14 +190,20 @@ mutex-protected, dedupes by lower-cased path. Refcount management:
 GPU memory lifecycle:
 
 - **Per-format `VertexPool`** holds one big GPU `VertexBuffer` + a CPU
-  staging vector. Suballocate appends staging bytes; the explicit
-  `MeshAssetCache::UploadDirtyPools()` pass rebuilds dirty GPU buffers
-  before draw. Created on demand by the first asset whose
-  `(vertexAttribMask, stride)` produces a new key.
-- **`IndexPool`** identical but at most two instances (16-bit and
-  32-bit), keyed by IB width.
-- Pool buffers outlive any individual asset and are torn down only at
-  cache `Clear()`.
+  staging vector. Suballocate reuses a freed range when one fits, otherwise
+  appends staging bytes; the explicit `MeshAssetCache::UploadDirtyPools()` pass
+  rebuilds dirty GPU buffers before draw. Created on demand by the first asset
+  whose `(vertexAttribMask, stride)` produces a new key.
+- **`IndexPool`** identical but keyed by IB width (16-bit/32-bit); pool slots
+  are recycled through cache free-id lists.
+- `MeshAssetCache::DestroyAsset()` returns each asset's VB/IB ranges to their
+  pools without moving any live range; when the last allocation in a pool is
+  released the pool is reset and its GPU buffer is retired through
+  `BaseDriver::RetireBuffer()`.
+- `MeshAssetCache::SealPools()` is called once at the end of a scene load:
+  it uploads dirty pools and drops their CPU staging vectors (the GPU buffer
+  stays alive). A later asset that needs to append starts a new pool
+  generation, so the shared editor/hosted-Play cache never grows reload ranges.
 
 Lifecycle today:
 
@@ -216,7 +222,7 @@ Lifecycle today:
   serve only as defensive fallbacks (currently unreached).
 - `RenderMesh::Destroy()` releases the per-instance CB and calls
   `Release(asset)`; the cache decrements refs and (at 0) destroys the
-  asset's submeshes vector — pools persist across asset lifetimes.
+  asset's submeshes vector and returns its pool ranges.
 
 ### 3.3 What `RenderMesh` is now
 

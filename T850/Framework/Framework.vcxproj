@@ -127,6 +127,7 @@
     <ClInclude Include="include\physics\PhysicsTypes.h" />
     <ClInclude Include="include\utils\cil.h" />
     <ClInclude Include="include\utils\Log.h" />
+    <ClInclude Include="include\utils\PlatformMemory.h" />
     <ClInclude Include="include\utils\InputManager.h" />
     <ClInclude Include="include\utils\ResourceManager.h" />
     <ClInclude Include="include\utils\ResourceLocator.h" />
@@ -332,6 +333,7 @@
     <ClCompile Include="src\terrain\VoxelCollision.cpp" />
     <ClCompile Include="src\utils\cil.cpp" />
     <ClCompile Include="src\utils\Log.cpp" />
+    <ClCompile Include="src\utils\PlatformMemory.cpp" />
     <ClCompile Include="src\utils\InputManager.cpp" />
     <ClCompile Include="src\utils\ResourceManager.cpp" />
     <ClCompile Include="src\utils\ResourceLocator.cpp" />

@@ -250,8 +250,10 @@ namespace t850 {
     }
     m_assets.clear();
     m_vertexPools.clear();
+    m_freeVertexPoolIds.clear();
     m_vertexPoolIndex.clear();
     m_indexPools.clear();
+    m_freeIndexPoolIds.clear();
     m_indexPool16 = -1;
     m_indexPool32 = -1;
   }
@@ -313,14 +315,93 @@ namespace t850 {
 
   void MeshAssetCache::DestroyAsset(MeshAsset* asset) {
     if (!asset) return;
+    std::vector<PoolAlloc> vertexAllocs;
+    std::vector<PoolAlloc> indexAllocs;
+    auto appendUnique = [](std::vector<PoolAlloc>& list, const PoolAlloc& alloc) {
+      if (!alloc.IsValid()) return;
+      for (const PoolAlloc& existing : list) {
+        if (existing.poolId == alloc.poolId &&
+            existing.offsetElems == alloc.offsetElems &&
+            existing.count == alloc.count) {
+          return;
+        }
+      }
+      list.push_back(alloc);
+    };
+    for (const Submesh& submesh : asset->submeshes) {
+      // All submeshes of one geometry share a vertex allocation; release it once.
+      appendUnique(vertexAllocs, submesh.vbAlloc);
+      appendUnique(indexAllocs, submesh.ibAlloc);
+    }
     asset->submeshes.clear();
-    // GPU buffers (VertexPool/IndexPool) live on the cache itself,
-    // outliving any single asset. They are torn down in Clear().
+
+    for (const PoolAlloc& alloc : vertexAllocs) {
+      if (alloc.poolId < m_vertexPools.size() && m_vertexPools[alloc.poolId]) {
+        m_vertexPools[alloc.poolId]->Release(alloc.offsetElems, alloc.count);
+      }
+    }
+    for (const PoolAlloc& alloc : indexAllocs) {
+      if (alloc.poolId < m_indexPools.size() && m_indexPools[alloc.poolId]) {
+        m_indexPools[alloc.poolId]->Release(alloc.offsetElems, alloc.count);
+      }
+    }
+    // Recycle pools whose last allocation was just released. With no live
+    // allocation the pool cannot be referenced by any in-flight draw; its GPU
+    // buffer is retired and its staging freed for the next pool generation.
+    for (const PoolAlloc& alloc : vertexAllocs) FreeEmptyVertexPool(alloc.poolId);
+    for (const PoolAlloc& alloc : indexAllocs) FreeEmptyIndexPool(alloc.poolId);
+  }
+
+  void MeshAssetCache::FreeEmptyVertexPool(uint32_t poolId) {
+    if (poolId >= m_vertexPools.size()) return;
+    VertexPool* pool = m_vertexPools[poolId].get();
+    if (!pool || pool->HasAllocations()) return;
+    for (auto it = m_vertexPoolIndex.begin(); it != m_vertexPoolIndex.end();) {
+      if (it->second == poolId) it = m_vertexPoolIndex.erase(it);
+      else ++it;
+    }
+    m_vertexPools[poolId].reset();
+    m_freeVertexPoolIds.push_back(poolId);
+  }
+
+  void MeshAssetCache::FreeEmptyIndexPool(uint32_t poolId) {
+    if (poolId >= m_indexPools.size()) return;
+    IndexPool* pool = m_indexPools[poolId].get();
+    if (!pool || pool->HasAllocations()) return;
+    if (m_indexPool16 == static_cast<int32_t>(poolId)) m_indexPool16 = -1;
+    if (m_indexPool32 == static_cast<int32_t>(poolId)) m_indexPool32 = -1;
+    m_indexPools[poolId].reset();
+    m_freeIndexPoolIds.push_back(poolId);
   }
 
   std::size_t MeshAssetCache::Size() const {
     std::lock_guard<std::mutex> lk(m_mutex);
     return m_assets.size();
+  }
+
+  MeshAssetCacheStats MeshAssetCache::GetStats() const {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    MeshAssetCacheStats stats;
+    stats.assetCount = m_assets.size();
+    for (const auto& poolPtr : m_vertexPools) {
+      if (!poolPtr) continue;
+      const VertexPool& pool = *poolPtr;
+      ++stats.vertexPoolCount;
+      stats.vertexPoolBytes += pool.UsedBytes();
+      stats.vertexPoolLiveBytes += pool.LiveBytes();
+      stats.vertexPoolStagingBytes += pool.StagingBytes();
+      stats.vertexPoolGpuBytes += pool.GpuBytes();
+    }
+    for (const auto& poolPtr : m_indexPools) {
+      if (!poolPtr) continue;
+      const IndexPool& pool = *poolPtr;
+      ++stats.indexPoolCount;
+      stats.indexPoolBytes += pool.UsedBytes();
+      stats.indexPoolLiveBytes += pool.LiveBytes();
+      stats.indexPoolStagingBytes += pool.StagingBytes();
+      stats.indexPoolGpuBytes += pool.GpuBytes();
+    }
+    return stats;
   }
 
   void MeshAssetCache::DumpToLog() const {
@@ -332,20 +413,31 @@ namespace t850 {
                   a->sourcePath.c_str(), a->refCount, a->submeshes.size(),
                   a->vertexCount, a->indexCount, a->vertexStride);
     }
+    std::size_t vertexPoolCount = 0, indexPoolCount = 0;
+    for (const auto& p : m_vertexPools) if (p) ++vertexPoolCount;
+    for (const auto& p : m_indexPools) if (p) ++indexPoolCount;
     T8_LOG_INFO("[MeshAssetCache] %zu vertex pool(s), %zu index pool(s):",
-                m_vertexPools.size(), m_indexPools.size());
+                vertexPoolCount, indexPoolCount);
     for (std::size_t i = 0; i < m_vertexPools.size(); ++i) {
       const VertexPool* p = m_vertexPools[i].get();
-      T8_LOG_INFO("  VPool[%zu] format=0x%016llX stride=%u verts=%u (%u bytes)",
+      if (!p) continue;
+      T8_LOG_INFO("  VPool[%zu] format=0x%016llX stride=%u verts=%u (%u bytes, live=%u, staging=%llu, gpu=%llu%s)",
                   i,
                   static_cast<unsigned long long>(p->FormatHash()),
-                  p->VertexStride(), p->VertexCount(), p->UsedBytes());
+                  p->VertexStride(), p->VertexCount(), p->UsedBytes(), p->LiveBytes(),
+                  static_cast<unsigned long long>(p->StagingBytes()),
+                  static_cast<unsigned long long>(p->GpuBytes()),
+                  p->IsSealed() ? ", sealed" : "");
     }
     for (std::size_t i = 0; i < m_indexPools.size(); ++i) {
       const IndexPool* p = m_indexPools[i].get();
-      T8_LOG_INFO("  IPool[%zu] %s indices=%u (%u bytes)",
+      if (!p) continue;
+      T8_LOG_INFO("  IPool[%zu] %s indices=%u (%u bytes, live=%u, staging=%llu, gpu=%llu%s)",
                   i, p->Is32Bit() ? "32-bit" : "16-bit",
-                  p->IndexCount(), p->UsedBytes());
+                  p->IndexCount(), p->UsedBytes(), p->LiveBytes(),
+                  static_cast<unsigned long long>(p->StagingBytes()),
+                  static_cast<unsigned long long>(p->GpuBytes()),
+                  p->IsSealed() ? ", sealed" : "");
     }
   }
 
@@ -552,31 +644,53 @@ namespace t850 {
     uint64_t key = VertexPoolKey(formatHash, vertexStride);
     auto it = m_vertexPoolIndex.find(key);
     if (it != m_vertexPoolIndex.end()) {
-      if (outPoolId) *outPoolId = it->second;
-      return m_vertexPools[it->second].get();
+      const uint32_t id = it->second;
+      if (id < m_vertexPools.size() && m_vertexPools[id] && !m_vertexPools[id]->IsSealed()) {
+        if (outPoolId) *outPoolId = id;
+        return m_vertexPools[id].get();
+      }
+      m_vertexPoolIndex.erase(it);
     }
-    uint32_t newId = static_cast<uint32_t>(m_vertexPools.size());
-    m_vertexPools.emplace_back(std::make_unique<VertexPool>(formatHash, vertexStride));
+    uint32_t newId = 0;
+    if (!m_freeVertexPoolIds.empty()) {
+      newId = m_freeVertexPoolIds.back();
+      m_freeVertexPoolIds.pop_back();
+      m_vertexPools[newId] = std::make_unique<VertexPool>(formatHash, vertexStride);
+    } else {
+      newId = static_cast<uint32_t>(m_vertexPools.size());
+      m_vertexPools.emplace_back(std::make_unique<VertexPool>(formatHash, vertexStride));
+    }
     m_vertexPoolIndex.emplace(key, newId);
     if (outPoolId) *outPoolId = newId;
     T8_LOG_INFO("[MeshAssetCache] Created VertexPool[%u] format=0x%016llX stride=%u",
                 newId, static_cast<unsigned long long>(formatHash), vertexStride);
-    return m_vertexPools.back().get();
+    return m_vertexPools[newId].get();
   }
 
   IndexPool* MeshAssetCache::GetOrCreateIndexPool(bool ib32Bit, uint32_t* outPoolId) {
     std::lock_guard<std::mutex> lk(m_mutex);
     int32_t& slot = ib32Bit ? m_indexPool32 : m_indexPool16;
     if (slot >= 0) {
-      if (outPoolId) *outPoolId = static_cast<uint32_t>(slot);
-      return m_indexPools[slot].get();
+      if (static_cast<std::size_t>(slot) < m_indexPools.size() &&
+          m_indexPools[slot] && !m_indexPools[slot]->IsSealed()) {
+        if (outPoolId) *outPoolId = static_cast<uint32_t>(slot);
+        return m_indexPools[slot].get();
+      }
+      slot = -1;
     }
-    uint32_t newId = static_cast<uint32_t>(m_indexPools.size());
-    m_indexPools.emplace_back(std::make_unique<IndexPool>(ib32Bit));
+    uint32_t newId = 0;
+    if (!m_freeIndexPoolIds.empty()) {
+      newId = m_freeIndexPoolIds.back();
+      m_freeIndexPoolIds.pop_back();
+      m_indexPools[newId] = std::make_unique<IndexPool>(ib32Bit);
+    } else {
+      newId = static_cast<uint32_t>(m_indexPools.size());
+      m_indexPools.emplace_back(std::make_unique<IndexPool>(ib32Bit));
+    }
     slot = static_cast<int32_t>(newId);
     if (outPoolId) *outPoolId = newId;
     T8_LOG_INFO("[MeshAssetCache] Created IndexPool[%u] %s", newId, ib32Bit ? "32-bit" : "16-bit");
-    return m_indexPools.back().get();
+    return m_indexPools[newId].get();
   }
 
   VertexPool* MeshAssetCache::GetVertexPool(uint32_t poolId) {
@@ -628,6 +742,44 @@ namespace t850 {
     return dirtyCount;
   }
 
+  void MeshAssetCache::SealPools() {
+    // Upload anything still dirty before the staging vectors are dropped.
+    UploadDirtyPools();
+    std::lock_guard<std::mutex> lk(m_mutex);
+    std::size_t sealedVertex = 0;
+    std::size_t sealedIndex = 0;
+    uint64_t stagingBytes = 0;
+    for (auto& pool : m_vertexPools) {
+      if (!pool || pool->IsSealed() || !pool->HasAllocations()) continue;
+      stagingBytes += pool->StagingBytes();
+      pool->Seal();
+      ++sealedVertex;
+    }
+    for (auto& pool : m_indexPools) {
+      if (!pool || pool->IsSealed() || !pool->HasAllocations()) continue;
+      stagingBytes += pool->StagingBytes();
+      pool->Seal();
+      ++sealedIndex;
+    }
+    for (auto it = m_vertexPoolIndex.begin(); it != m_vertexPoolIndex.end();) {
+      const uint32_t id = it->second;
+      if (id < m_vertexPools.size() && m_vertexPools[id] && m_vertexPools[id]->IsSealed())
+        it = m_vertexPoolIndex.erase(it);
+      else
+        ++it;
+    }
+    if (m_indexPool16 >= 0 && static_cast<std::size_t>(m_indexPool16) < m_indexPools.size() &&
+        m_indexPools[m_indexPool16] && m_indexPools[m_indexPool16]->IsSealed())
+      m_indexPool16 = -1;
+    if (m_indexPool32 >= 0 && static_cast<std::size_t>(m_indexPool32) < m_indexPools.size() &&
+        m_indexPools[m_indexPool32] && m_indexPools[m_indexPool32]->IsSealed())
+      m_indexPool32 = -1;
+    if (sealedVertex || sealedIndex) {
+      T8_LOG_INFO("[MeshAssetCache] Sealed %zu vertex / %zu index pool(s), released %llu bytes of CPU staging",
+                  sealedVertex, sealedIndex, static_cast<unsigned long long>(stagingBytes));
+    }
+  }
+
   void MeshAssetCache::Clear() {
     std::lock_guard<std::mutex> lk(m_mutex);
     for (auto& kv : m_assets) {
@@ -635,8 +787,10 @@ namespace t850 {
     }
     m_assets.clear();
     m_vertexPools.clear();
+    m_freeVertexPoolIds.clear();
     m_vertexPoolIndex.clear();
     m_indexPools.clear();
+    m_freeIndexPoolIds.clear();
     m_indexPool16 = -1;
     m_indexPool32 = -1;
   }

@@ -5662,6 +5662,8 @@ void SceneTemplate::ResetViewInput() {
 
 void SceneTemplate::DestroyAssets() {
   m_assetsCreated = false;
+  if (pFramework && pFramework->pVideoDriver)
+    t850::ReleaseEnvironmentIBLResources(pFramework->pVideoDriver, EnvMaps);
   m_gameLogic.Shutdown();
   SceneProp.SSAOKernel.Destroy();
   bool hasPhysicsLinks = m_floorBody.IsValid();
@@ -5803,18 +5805,9 @@ void SceneTemplate::OnUpdate(float _DtSecs) {
         g_pBaseDriver->DestroyTexture(EnvMapTexIndex);
       EnvMapTexIndex = newEnvMapTexIndex;
       m_currentCubemapPath = m_pendingCubemap;
-      if (m_controlSetup.environmentDiffuseIBL.empty() && DiffuseIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(DiffuseIBLTexIndex);
-        DiffuseIBLTexIndex = -1;
-      }
-      if (m_controlSetup.environmentSpecularIBL.empty() && SpecularIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SpecularIBLTexIndex);
-        SpecularIBLTexIndex = -1;
-      }
-      if (m_controlSetup.environmentSheenIBL.empty() && SheenIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SheenIBLTexIndex);
-        SheenIBLTexIndex = -1;
-      }
+      if (m_controlSetup.environmentDiffuseIBL.empty()) DiffuseIBLTexIndex = -1;
+      if (m_controlSetup.environmentSpecularIBL.empty()) SpecularIBLTexIndex = -1;
+      if (m_controlSetup.environmentSheenIBL.empty()) SheenIBLTexIndex = -1;
       EnvMaps.SetFallback(EnvMapTexIndex);
       LoadEnvironmentIBLResources(
         g_pBaseDriver,

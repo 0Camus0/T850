@@ -107,6 +107,7 @@ set(T850_ANDROID_FRAMEWORK_SOURCES
   ${T850_SOURCE_DIR}/Framework/src/navigation/NavigationDebugRenderer.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/AndroidAssets.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/Log.cpp
+  ${T850_SOURCE_DIR}/Framework/src/utils/PlatformMemory.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/InputManager.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ResourceManager.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ResourceLocator.cpp

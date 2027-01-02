@@ -19,7 +19,11 @@
 #include <core/Config.h>
 #include <utils/InputManager.h>
 #include <utils/Log.h>
+#include <utils/PlatformMemory.h>
 #include <video/BaseDriver.h>
+#include <scene/MeshAssetCache.h>
+#include <scene/MaterialAsset.h>
+#include <scene/IBLResources.h>
 
 #include <imgui.h>
 #include <imgui/DevGuiContext.h>
@@ -225,6 +229,9 @@ void EditorApp::ClosePlayScene(bool restoreEditorScene) {
     m_playScene->OnDestoryScene();
   }
   m_playScene.reset();
+  if (pFramework && pFramework->pVideoDriver) {
+    t850::PurgeUnusedGeneratedIBLCubeMaps(pFramework->pVideoDriver);
+  }
   m_playSceneWindow.Reset(false);
   m_playSceneLoaded = false;
   m_playSceneHasVisibleObjects = false;
@@ -345,6 +352,18 @@ bool EditorApp::EnsurePlaySceneRuntimeLoaded() {
   m_playScene->SetRenderSize(m_playSceneViewport.Width(), m_playSceneViewport.Height());
   m_playScene->SetFinalOutputRT(m_playSceneViewport.Handle());
   m_playScene->OnLoadScene();
+  // End of the hosted Play scene load: drop mesh-pool CPU staging and ask the
+  // allocator to return free pages (same one-shot hook as App::FinishSceneLoad).
+  t850::MeshAssetCache::Get().SealPools();
+  {
+    const auto reliefStart = std::chrono::steady_clock::now();
+    const size_t reclaimed = t850::platform::ReleaseFreeMemory();
+    const double reliefMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - reliefStart).count();
+    T8_LOG_INFO("[Memory] Play Scene load end: pressure relief %.3fms reclaimed=%.2fMB",
+                reliefMs, static_cast<double>(reclaimed) / (1024.0 * 1024.0));
+  }
+  t850::PurgeUnusedGeneratedIBLCubeMaps(pFramework->pVideoDriver);
   if (m_playScene->m_meshCount <= 0 || !m_playScene->GameLogicReady()) {
     m_playScene->OnDestoryScene();
     m_playScene.reset();
@@ -356,6 +375,20 @@ bool EditorApp::EnsurePlaySceneRuntimeLoaded() {
   }
   m_playSceneLoaded = true;
   m_playSceneStatus.clear();
+  {
+    const t850::MeshAssetCacheStats poolStats = t850::MeshAssetCache::Get().GetStats();
+    const t850::ResourceTableStats resourceStats = pFramework->pVideoDriver->GetResourceTableStats();
+    T8_LOG_INFO("[PlaySceneResources] loaded api=%s poolBytes=%llu assets=%zu materialAssets=%zu physicsBodies=%zu ragdolls=%zu textures=%zu textureSlots=%zu shaders=%zu shaderSlots=%zu renderTargets=%zu renderTargetSlots=%zu",
+                pFramework->pVideoDriver->ApiTag(),
+                static_cast<unsigned long long>(poolStats.TotalPoolBytes()),
+                t850::MeshAssetCache::Get().Size(),
+                t850::MaterialAssetCache::Get().Size(),
+                m_playScenePhysics.GetLiveBodyCount(),
+                m_playScenePhysics.GetLiveRagdollCount(),
+                resourceStats.liveTextures, resourceStats.textureSlots,
+                resourceStats.liveShaders, resourceStats.shaderSlots,
+                resourceStats.liveRenderTargets, resourceStats.renderTargetSlots);
+  }
   T8_LOG_INFO("[T8ditor] Play Scene launched authored scene from '%s'", m_playSceneTempPath.c_str());
   return true;
 }

@@ -209,6 +209,47 @@ defects are fixed; residual image differences are not silently treated as passes
 See the [runtime handoff](../rendering/webgpu-runtime-summary.md) for current
 measurements, accepted exceptions, native checkpoint caveats and remaining work.
 
+## Scene reload memory test
+
+`--scene-reload-test <frames> <count>` reloads the current scene `<count>` times
+through `App::LoadScene` (the same transition path used by the tour) and waits
+`<frames>` rendered frames between reloads. It accepts every scene index 0–8;
+scene 4 (`SceneTemplate`) still needs its usual `--sceneFile`. Missing or
+non-integer arguments, or values outside `frames 1..1000000` / `count 1..10000`,
+fail before startup with a diagnostic and exit code 1.
+
+After every reload the test logs one `[SceneReloadTest]` line with:
+
+- `processMB` (`Log::GetProcessRAM_MB()`: `phys_footprint` on Apple);
+- `mallocLiveMB` (`malloc_zone_statistics().size_in_use` on Apple, `mallinfo2`
+  on glibc; 0 where unavailable);
+- `poolBytes` / `poolLiveBytes` / `poolStagingBytes` / `poolGpuBytes` from
+  `MeshAssetCache::GetStats()`, plus live vertex/index pool counts;
+- `assets` (`MeshAssetCache::Size()`) and `materialAssets`
+  (`MaterialAssetCache::Size()`);
+- `physicsBodies` / `ragdolls` (`JoltPhysicsSystem::GetLiveBodyCount()` /
+  `GetLiveRagdollCount()`).
+
+The last reload must match the first for every pool byte count, asset count,
+material count, physics-body count and ragdoll count; otherwise the process
+logs `[SceneReloadTest] FAIL` and exits 1 (0 on `PASS`). At the end of each
+scene load `App::FinishSceneLoad()` calls `MeshAssetCache::SealPools()` (uploads
+dirty pools and drops their CPU staging) and then the platform
+`ReleaseFreeMemory()` once (Apple `malloc_zone_pressure_relief(nullptr, 0)`,
+glibc `malloc_trim(0)`, no-op elsewhere), logging its elapsed milliseconds and
+before/after footprint and live-malloc totals. It is never called per frame.
+The T8ditor hosted Play load (`PlayScenePanel.cpp`,
+`EnsurePlaySceneRuntimeLoaded`) runs the same one-shot `SealPools()` plus
+`ReleaseFreeMemory()` hook and logs `[Memory] Play Scene load end`.
+
+```bash
+cd T850/bin/macOS/Release
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api metal --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api vulkan --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+```
+
 ## Diagnostic test hooks
 
 | Variable | Effect |

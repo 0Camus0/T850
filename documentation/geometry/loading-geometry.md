@@ -376,7 +376,10 @@ flowchart TD
 
 ### Mesh pools
 
-`VertexPool` and `IndexPool` are shared buffer owners:
+`VertexPool` and `IndexPool` are shared buffer owners; their ranges are reused
+when a `MeshAsset` is released and empty pools are retired through
+`BaseDriver::RetireBuffer()`. `MeshAssetCache::SealPools()` runs once per scene
+load and frees the CPU staging vectors while keeping the uploaded GPU buffers:
 
 - `VertexPool` is grouped by vertex format hash and vertex stride.
 - `IndexPool` is grouped by index width: 16-bit or 32-bit.

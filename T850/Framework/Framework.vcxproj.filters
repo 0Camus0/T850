@@ -581,6 +581,9 @@
     <ClInclude Include="include\utils\Log.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
+    <ClInclude Include="include\utils\PlatformMemory.h">
+      <Filter>Header Files\utils</Filter>
+    </ClInclude>
     <ClInclude Include="include\utils\SPIRVReflection.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
@@ -1205,6 +1208,9 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="src\utils\Log.cpp">
+      <Filter>Source Files\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utils\PlatformMemory.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\scene\WireframeArrow.cpp">

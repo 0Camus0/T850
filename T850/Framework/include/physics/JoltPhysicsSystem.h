@@ -2,6 +2,7 @@
 
 #include <physics/PhysicsTypes.h>
 
+#include <cstddef>
 #include <vector>
 
 namespace t850 {
@@ -53,6 +54,12 @@ public:
 
   bool IsAvailable() const;
   bool IsInitialized() const;
+
+  // Diagnostic counters for scene-reload tests: live handles owned by this
+  // system (destroyed bodies/ragdolls are not counted even though their slot
+  // indices are recycled).
+  std::size_t GetLiveBodyCount() const;
+  std::size_t GetLiveRagdollCount() const;
 
 private:
   struct Impl;

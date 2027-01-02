@@ -96,6 +96,7 @@ src/simulation/FluidDebugRenderer.cpp
   src/terrain/VoxelCollision.cpp
   src/utils/cil.cpp
   src/utils/Log.cpp
+  src/utils/PlatformMemory.cpp
   src/utils/InputManager.cpp
   src/utils/ResourceManager.cpp
   src/utils/ResourceLocator.cpp

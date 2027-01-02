@@ -996,11 +996,81 @@ namespace {
     }
   }
 
+  std::string MakeIBLLutKey(IBLCacheKind kind, int resolution, int sampleCount) {
+    std::string key = "ibl:lut:";
+    key += CacheKindName(kind);
+    key += ":size=";
+    key += std::to_string(resolution);
+    key += "x";
+    key += std::to_string(resolution);
+    key += ":samples=";
+    key += std::to_string(sampleCount);
+    return key;
+  }
+
+  // Cube-map identity: kind + source sky path + size (plus mip count, which is
+  // deterministic from kind/size; sample counts are fixed per kind). The source
+  // path is length-prefixed so paths containing delimiters stay unambiguous.
+  std::string MakeIBLCubeKey(IBLCacheKind kind, const std::string& sourcePath, int size, int mipCount) {
+    std::string key = "ibl:cube:";
+    key += CacheKindName(kind);
+    key += ":size=";
+    key += std::to_string(size);
+    key += ":mips=";
+    key += std::to_string(mipCount);
+    key += ":srcLen=";
+    key += std::to_string(sourcePath.size());
+    key += ":";
+    key += sourcePath;
+    return key;
+  }
+
+  void TagGeneratedTexture(BaseDriver* driver, int slot, const std::string& key) {
+    if (!driver || slot < 0) return;
+    if (Texture* texture = driver->GetTexture(slot)) texture->resourceKey = key;
+  }
+
+  bool DestroyGeneratedCubeKey(BaseDriver* driver, IBLCacheKind kind, const std::string& sourcePath,
+                               int size, int mipCount) {
+    if (!driver) return false;
+    const int slot = driver->FindTextureByResourceKey(MakeIBLCubeKey(kind, sourcePath, size, mipCount));
+    if (slot < 0) return false;
+    driver->DestroyTexture(slot);
+    T8_LOG_INFO("[IBL] Released %s texture slot=%d sky='%s'", CacheKindName(kind), slot, sourcePath.c_str());
+    return true;
+  }
+
+  void DestroyGeneratedCubeSet(BaseDriver* driver, const std::string& sourcePath) {
+    if (!driver) return;
+    DestroyGeneratedCubeKey(driver, IBLCacheKind::DiffuseCube, sourcePath, GeneratedDiffuseSize, 1);
+    const int specularMips = GeneratedSpecularMipCount(GeneratedSpecularSize);
+    DestroyGeneratedCubeKey(driver, IBLCacheKind::SpecularCube, sourcePath, GeneratedSpecularSize, specularMips);
+    DestroyGeneratedCubeKey(driver, IBLCacheKind::CharlieCube, sourcePath, GeneratedSpecularSize, specularMips);
+  }
+
+  void PurgeZeroClaimSkiesExcept(BaseDriver* driver, const std::string& keepSkyPath, bool purgeKeep) {
+    if (!driver) return;
+    auto& skyClaimCounts = driver->m_generatedIBLCache.skyClaimCounts;
+    for (auto it = skyClaimCounts.begin(); it != skyClaimCounts.end();) {
+      if (it->second <= 0 && (purgeKeep || it->first != keepSkyPath)) {
+        DestroyGeneratedCubeSet(driver, it->first);
+        it = skyClaimCounts.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
 }
 
 int CreateGGXBrdfLUTTexture(BaseDriver* driver, int resolution, int sampleCount) {
   if (!driver || resolution <= 0 || sampleCount <= 0)
     return -1;
+
+  const std::string cacheKey = MakeIBLLutKey(IBLCacheKind::GGXBrdfLUT, resolution, sampleCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing GGX BRDF LUT: slot=%d %dx%d samples=%d", existing, resolution, resolution, sampleCount);
+    return existing;
+  }
 
   std::vector<float> lutData;
   bool fromCache = LoadCachedFloatImage(IBLCacheKind::GGXBrdfLUT, resolution, resolution, sampleCount, lutData);
@@ -1009,9 +1079,11 @@ int CreateGGXBrdfLUTTexture(BaseDriver* driver, int resolution, int sampleCount)
     SaveCachedFloatImage(IBLCacheKind::GGXBrdfLUT, resolution, resolution, sampleCount, lutData);
   }
   int textureIndex = driver->CreateFloatTexture(resolution, resolution, lutData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] %s GGX BRDF LUT: slot=%d %dx%d samples=%d",
                 fromCache ? "Loaded cached" : "Generated", textureIndex, resolution, resolution, sampleCount);
+  }
   return textureIndex;
 }
 
@@ -1019,14 +1091,22 @@ int CreateCachedGeneratedFloatImageTexture(BaseDriver* driver, IBLCacheKind kind
   if (!driver || resolution <= 0 || sampleCount <= 0)
     return -1;
 
+  const std::string cacheKey = MakeIBLLutKey(kind, resolution, sampleCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing %s: slot=%d %dx%d samples=%d", label, existing, resolution, resolution, sampleCount);
+    return existing;
+  }
+
   std::vector<float> lutData;
   if (!LoadCachedFloatImage(kind, resolution, resolution, sampleCount, lutData))
     return -1;
 
   int textureIndex = driver->CreateFloatTexture(resolution, resolution, lutData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Loaded cached %s: slot=%d %dx%d samples=%d",
                 label, textureIndex, resolution, resolution, sampleCount);
+  }
   return textureIndex;
 }
 
@@ -1034,23 +1114,39 @@ int CreateCachedGeneratedDiffuseIBLTexture(BaseDriver* driver, const std::string
   if (!driver || sourcePath.empty())
     return -1;
 
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::DiffuseCube, sourcePath, GeneratedDiffuseSize, 1);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing Lambertian diffuse cubemap: slot=%d %dx%d sky='%s'", existing, GeneratedDiffuseSize, GeneratedDiffuseSize, sourcePath.c_str());
+    return existing;
+  }
+
   std::vector<float> cubemapData;
   if (!LoadCachedFloatCube(IBLCacheKind::DiffuseCube, sourcePath, GeneratedDiffuseSize, 1, GeneratedLambertianSamples, cubemapData))
     return -1;
 
   int textureIndex = driver->CreateFloatCubeMap(GeneratedDiffuseSize, 1, cubemapData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Loaded cached Lambertian diffuse cubemap: slot=%d %dx%d samples=%d", textureIndex, GeneratedDiffuseSize, GeneratedDiffuseSize, GeneratedLambertianSamples);
+  }
   return textureIndex;
 }
 
 int CreateGeneratedDiffuseIBLTexture(BaseDriver* driver, const SourceCubemap& source, const std::string& sourcePath) {
+  if (!driver)
+    return -1;
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::DiffuseCube, sourcePath, GeneratedDiffuseSize, 1);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing Lambertian diffuse cubemap: slot=%d %dx%d sky='%s'", existing, GeneratedDiffuseSize, GeneratedDiffuseSize, sourcePath.c_str());
+    return existing;
+  }
   std::vector<float> cubemapData;
   GenerateFilteredDiffuseCubemap(source, GeneratedDiffuseSize, GeneratedLambertianSamples, cubemapData);
   if (!sourcePath.empty())
     SaveCachedFloatCube(IBLCacheKind::DiffuseCube, sourcePath, GeneratedDiffuseSize, 1, GeneratedLambertianSamples, cubemapData);
   int textureIndex = driver->CreateFloatCubeMap(GeneratedDiffuseSize, 1, cubemapData.data());
   if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Generated Lambertian diffuse cubemap: slot=%d %dx%d samples=%d", textureIndex, GeneratedDiffuseSize, GeneratedDiffuseSize, GeneratedLambertianSamples);
   }
   return textureIndex;
@@ -1061,24 +1157,40 @@ int CreateCachedGeneratedSpecularIBLTexture(BaseDriver* driver, const std::strin
     return -1;
 
   int mipCount = GeneratedSpecularMipCount(GeneratedSpecularSize);
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::SpecularCube, sourcePath, GeneratedSpecularSize, mipCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing GGX specular cubemap: slot=%d %dx%d mips=%d sky='%s'", existing, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, sourcePath.c_str());
+    return existing;
+  }
+
   std::vector<float> cubemapData;
   if (!LoadCachedFloatCube(IBLCacheKind::SpecularCube, sourcePath, GeneratedSpecularSize, mipCount, GeneratedGGXSamples, cubemapData))
     return -1;
 
   int textureIndex = driver->CreateFloatCubeMap(GeneratedSpecularSize, mipCount, cubemapData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Loaded cached GGX specular cubemap: slot=%d %dx%d mips=%d samples=%d", textureIndex, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, GeneratedGGXSamples);
+  }
   return textureIndex;
 }
 
 int CreateGeneratedSpecularIBLTexture(BaseDriver* driver, const SourceCubemap& source, const std::string& sourcePath) {
+  if (!driver)
+    return -1;
   int mipCount = GeneratedSpecularMipCount(GeneratedSpecularSize);
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::SpecularCube, sourcePath, GeneratedSpecularSize, mipCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing GGX specular cubemap: slot=%d %dx%d mips=%d sky='%s'", existing, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, sourcePath.c_str());
+    return existing;
+  }
   std::vector<float> cubemapData;
   GenerateFilteredSpecularCubemap(source, GeneratedSpecularSize, mipCount, GeneratedGGXSamples, cubemapData);
   if (!sourcePath.empty())
     SaveCachedFloatCube(IBLCacheKind::SpecularCube, sourcePath, GeneratedSpecularSize, mipCount, GeneratedGGXSamples, cubemapData);
   int textureIndex = driver->CreateFloatCubeMap(GeneratedSpecularSize, mipCount, cubemapData.data());
   if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Generated GGX specular cubemap: slot=%d %dx%d mips=%d samples=%d", textureIndex, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, GeneratedGGXSamples);
   }
   return textureIndex;
@@ -1089,24 +1201,40 @@ int CreateCachedGeneratedCharlieIBLTexture(BaseDriver* driver, const std::string
     return -1;
 
   int mipCount = GeneratedSpecularMipCount(GeneratedSpecularSize);
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::CharlieCube, sourcePath, GeneratedSpecularSize, mipCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing Charlie sheen cubemap: slot=%d %dx%d mips=%d sky='%s'", existing, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, sourcePath.c_str());
+    return existing;
+  }
+
   std::vector<float> cubemapData;
   if (!LoadCachedFloatCube(IBLCacheKind::CharlieCube, sourcePath, GeneratedSpecularSize, mipCount, GeneratedCharlieSamples, cubemapData))
     return -1;
 
   int textureIndex = driver->CreateFloatCubeMap(GeneratedSpecularSize, mipCount, cubemapData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Loaded cached Charlie sheen cubemap: slot=%d %dx%d mips=%d samples=%d", textureIndex, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, GeneratedCharlieSamples);
+  }
   return textureIndex;
 }
 
 int CreateGeneratedCharlieIBLTexture(BaseDriver* driver, const SourceCubemap& source, const std::string& sourcePath) {
+  if (!driver)
+    return -1;
   int mipCount = GeneratedSpecularMipCount(GeneratedSpecularSize);
+  const std::string cacheKey = MakeIBLCubeKey(IBLCacheKind::CharlieCube, sourcePath, GeneratedSpecularSize, mipCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing Charlie sheen cubemap: slot=%d %dx%d mips=%d sky='%s'", existing, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, sourcePath.c_str());
+    return existing;
+  }
   std::vector<float> cubemapData;
   GenerateFilteredCharlieCubemap(source, GeneratedSpecularSize, mipCount, GeneratedCharlieSamples, cubemapData);
   if (!sourcePath.empty())
     SaveCachedFloatCube(IBLCacheKind::CharlieCube, sourcePath, GeneratedSpecularSize, mipCount, GeneratedCharlieSamples, cubemapData);
   int textureIndex = driver->CreateFloatCubeMap(GeneratedSpecularSize, mipCount, cubemapData.data());
   if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] Generated Charlie sheen cubemap: slot=%d %dx%d mips=%d samples=%d", textureIndex, GeneratedSpecularSize, GeneratedSpecularSize, mipCount, GeneratedCharlieSamples);
   }
   return textureIndex;
@@ -1116,6 +1244,12 @@ int CreateCharlieLUTTexture(BaseDriver* driver, int resolution = 256, int sample
   if (!driver || resolution <= 0 || sampleCount <= 0)
     return -1;
 
+  const std::string cacheKey = MakeIBLLutKey(IBLCacheKind::CharlieLUT, resolution, sampleCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing Charlie LUT: slot=%d %dx%d samples=%d", existing, resolution, resolution, sampleCount);
+    return existing;
+  }
+
   std::vector<float> lutData;
   bool fromCache = LoadCachedFloatImage(IBLCacheKind::CharlieLUT, resolution, resolution, sampleCount, lutData);
   if (!fromCache) {
@@ -1123,15 +1257,23 @@ int CreateCharlieLUTTexture(BaseDriver* driver, int resolution = 256, int sample
     SaveCachedFloatImage(IBLCacheKind::CharlieLUT, resolution, resolution, sampleCount, lutData);
   }
   int textureIndex = driver->CreateFloatTexture(resolution, resolution, lutData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] %s Charlie LUT: slot=%d %dx%d samples=%d",
                 fromCache ? "Loaded cached" : "Generated", textureIndex, resolution, resolution, sampleCount);
+  }
   return textureIndex;
 }
 
 int CreateSheenELUTTexture(BaseDriver* driver, int resolution = 256, int sampleCount = 128) {
   if (!driver || resolution <= 0 || sampleCount <= 0)
     return -1;
+
+  const std::string cacheKey = MakeIBLLutKey(IBLCacheKind::SheenELUT, resolution, sampleCount);
+  if (const int existing = driver->FindTextureByResourceKey(cacheKey); existing >= 0) {
+    T8_LOG_INFO("[IBL] Reusing sheen E LUT: slot=%d %dx%d samples=%d", existing, resolution, resolution, sampleCount);
+    return existing;
+  }
 
   std::vector<float> lutData;
   bool fromCache = LoadCachedFloatImage(IBLCacheKind::SheenELUT, resolution, resolution, sampleCount, lutData);
@@ -1140,10 +1282,33 @@ int CreateSheenELUTTexture(BaseDriver* driver, int resolution = 256, int sampleC
     SaveCachedFloatImage(IBLCacheKind::SheenELUT, resolution, resolution, sampleCount, lutData);
   }
   int textureIndex = driver->CreateFloatTexture(resolution, resolution, lutData.data());
-  if (textureIndex >= 0)
+  if (textureIndex >= 0) {
+    TagGeneratedTexture(driver, textureIndex, cacheKey);
     T8_LOG_INFO("[IBL] %s sheen E LUT: slot=%d %dx%d samples=%d",
                 fromCache ? "Loaded cached" : "Generated", textureIndex, resolution, resolution, sampleCount);
+  }
   return textureIndex;
+}
+
+void ReleaseEnvironmentIBLResources(BaseDriver* driver, EnvironmentMapSet& envMaps) {
+  if (envMaps.iblResourceClaim == 0) return;
+  if (driver) {
+    auto& cache = driver->m_generatedIBLCache;
+    auto it = cache.claimSkies.find(envMaps.iblResourceClaim);
+    if (it != cache.claimSkies.end()) {
+      auto countIt = cache.skyClaimCounts.find(it->second);
+      if (countIt != cache.skyClaimCounts.end()) {
+        if (countIt->second > 0) --countIt->second;
+      }
+      cache.claimSkies.erase(it);
+    }
+  }
+  envMaps.iblResourceClaim = 0;
+}
+
+void PurgeUnusedGeneratedIBLCubeMaps(BaseDriver* driver) {
+  if (!driver) return;
+  PurgeZeroClaimSkiesExcept(driver, std::string(), true);
 }
 
 void LoadEnvironmentIBLResources(
@@ -1165,6 +1330,15 @@ void LoadEnvironmentIBLResources(
 #else
   constexpr bool allowRuntimeGeneratedIBL = true;
 #endif
+
+  std::string skyTexturePath;
+  if (envMaps.Sky >= 0) {
+    if (Texture* skyTexture = driver->GetTexture(envMaps.Sky))
+      skyTexturePath = skyTexture->filepath;
+  }
+  // Generated cube maps are identified by kind + source sky path + size. The
+  // sky path is the loaded sky texture's filepath.
+  const std::string skyKey = skyTexturePath;
 
   auto loadTextureOnce = [&](int& textureIndex, const std::string& path, const char* label) {
     if (textureIndex >= 0) {
@@ -1197,10 +1371,28 @@ void LoadEnvironmentIBLResources(
       envMaps.CharlieIBL = sheenTextureIndex;
   }
 
-  std::string skyTexturePath;
-  if (driver && envMaps.Sky >= 0) {
-    if (Texture* skyTexture = driver->GetTexture(envMaps.Sky))
-      skyTexturePath = skyTexture->filepath;
+  const bool needGeneratedCubeMaps =
+      diffuseTextureIndex < 0 || specularTextureIndex < 0 || sheenTextureIndex < 0;
+
+  // Claim/release sky lifetime. A same-sky reload keeps its claim alive from
+  // the previous load, while switching skies releases the old claim. Cube maps
+  // of zero-claim skies other than the incoming sky are released before new
+  // ones are created so live slots and the Textures table stay stable.
+  auto& iblCache = driver->m_generatedIBLCache;
+  if (envMaps.iblResourceClaim != 0) {
+    auto claimIt = iblCache.claimSkies.find(envMaps.iblResourceClaim);
+    const bool sameSky = claimIt != iblCache.claimSkies.end() && claimIt->second == skyKey;
+    if (!sameSky || !needGeneratedCubeMaps) {
+      ReleaseEnvironmentIBLResources(driver, envMaps);
+    }
+  }
+  PurgeZeroClaimSkiesExcept(driver, skyKey, !needGeneratedCubeMaps);
+  if (needGeneratedCubeMaps && envMaps.iblResourceClaim == 0) {
+    uint64_t token = iblCache.nextClaimId++;
+    if (token == 0) token = iblCache.nextClaimId++;
+    iblCache.claimSkies[token] = skyKey;
+    ++iblCache.skyClaimCounts[skyKey];
+    envMaps.iblResourceClaim = token;
   }
 
   if (diffuseTextureIndex < 0) {
@@ -1278,6 +1470,8 @@ void LoadEnvironmentIBLResources(
     envMaps.CharlieLUT = charlieLUTTextureIndex;
   if (sheenELUTTextureIndex >= 0)
     envMaps.SheenELUT = sheenELUTTextureIndex;
+
+  PurgeUnusedGeneratedIBLCubeMaps(driver);
 }
 
 void UpdateSceneIBLSettings(SceneProps& props, BaseDriver* driver, const EnvironmentMapSet& envMaps) {

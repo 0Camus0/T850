@@ -81,6 +81,33 @@ containing `--launcher`. For an assembled-package smoke test, extract a Windows
 ZIP, run `node web/server.mjs --launcher`, and require `/launcher.html`, its ES
 module, COOP/COEP headers and `/assets/index.json` to load successfully.
 
+## Scene Reload Memory Test
+
+`--scene-reload-test <frames> <count>` exercises repeated `App::LoadScene`
+transitions of the current scene. Run it from the executable output directory
+with `--unattended` and `--logLevel info`:
+
+```bash
+cd T850/bin/macOS/Release
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api metal --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api vulkan --scene 1 \
+  --unattended --scene-reload-test 30 8 --logLevel info
+# scene 4 needs its scene file
+../../../scripts/macos/run-safe.sh 300 ./DayScene --api metal --scene 4 \
+  --sceneFile Scenes/DayScene.t8scene --unattended --scene-reload-test 30 8 --logLevel info
+```
+
+Each reload logs `[SceneReloadTest] reload=N/count ...` with process footprint,
+live malloc, mesh-pool bytes (used/live/CPU staging/GPU), live mesh/material
+assets and Jolt body/ragdoll counts. The final line is `PASS` (exit 0) only
+when the last reload matches the first reload for all pool byte counts, asset
+counts and body/ragdoll counts; otherwise it logs `FAIL` and exits 1. Every
+scene load also logs one `[Memory] scene load end (...): pressure relief
+<ms> ...` line. Run the sweep for every scene 0–8 on Metal and MoltenVK; live
+malloc must stay flat within 5 MB from the second reload onward, and the
+picture before and after a reload must be identical.
+
 ## Gameplay Self-Tests
 
 Build x64, then run the matching executable:

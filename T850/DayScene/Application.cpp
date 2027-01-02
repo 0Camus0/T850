@@ -30,6 +30,8 @@
 #include <core/EngineContext.h>
 #include <scene/MeshAssetCache.h>
 #include <scene/MaterialAsset.h>
+#include <scene/IBLResources.h>
+#include <utils/PlatformMemory.h>
 #include <imgui/DevGuiContext.h>
 #include <imgui.h>
 #if defined(OS_LINUX) || defined(OS_MAC) || defined(OS_WEB)
@@ -405,11 +407,31 @@ void App::InitVars() {
   if (!g_config.sceneFilePath.empty() && g_config.startScene < 0) {
     sceneIdx = 0;
   }
+  m_reloadTestFrames = g_config.sceneReloadTestFrames;
+  m_reloadTestTotal = g_config.sceneReloadTestCount;
+  m_reloadTestActive = m_reloadTestTotal > 0 && m_reloadTestFrames > 0;
+  m_reloadTestArmedLogged = false;
+  m_reloadTestCompleted = 0;
+  m_reloadTestFrameCounter = 0;
+  m_reloadTestInReload = false;
+  m_reloadTestBaselineValid = false;
+  m_reloadTestProcessBaselineValid = false;
+  m_reloadTestProcessBytesAtReload2 = 0;
+  m_tourTestFrames = g_config.sceneTourTestFrames;
+  m_tourTestScenes = g_config.sceneTourTestScenes;
+  m_tourTestActive = m_tourTestFrames > 0 && !m_tourTestScenes.empty();
+  m_tourTestArmedLogged = false;
+  m_tourTestInReload = false;
+  m_tourTestMismatch = false;
+  m_tourTestFrameCounter = 0;
+  m_tourTestStep = 0;
+  m_tourTestFirstVisits.clear();
   // Benchmark defaults to the DayScene benchmark scene, but an explicit
   // --scene <index> on the command line must win over that default.
   if (g_config.flags.benchmark && m_scenes.size() > 1 && !g_config.startSceneExplicit) {
     sceneIdx = 1;
   }
+  m_currentSceneId = sceneIdx;
   m_actualScene = m_scenes[sceneIdx].get();
   m_actualScene->InitVars();
 
@@ -442,12 +464,19 @@ void App::LoadScene(int id) {
     T8_LOG_ERROR("[App] Ignoring invalid scene id %d (available scenes=%zu)", id, m_scenes.size());
     return;
   }
+  m_currentSceneId = id;
 
   if (m_actualScene != nullptr) {
     T8_LOG_INFO("[App] Scene transition begin: target=%d api=%s", id,
                 pFramework->pVideoDriver->ApiTag());
     FadeFX(0.5, true);
     pFramework->UnloadScene(*m_actualScene);
+    // Scene transitions replace every scene-owned render target; clear any
+    // per-handle null slots left by DestroyRenderTargets so the next scene's
+    // render-target slot count is identical regardless of visited scenes.
+    if (pFramework && pFramework->pVideoDriver) {
+      pFramework->pVideoDriver->DestroyRTs();
+    }
   }
 
   m_actualScene = m_scenes[id].get();
@@ -457,8 +486,246 @@ void App::LoadScene(int id) {
   m_devLayer.SetActiveScene(m_actualScene);
 #endif
   FadeFX(0.5,false);
+  FinishSceneLoad("scene transition");
   T8_LOG_INFO("[App] Scene transition complete: target=%d api=%s", id,
               pFramework->pVideoDriver->ApiTag());
+}
+
+void App::FinishSceneLoad(const char* reason) {
+  t850::MeshAssetCache::Get().SealPools();
+  const size_t liveBefore = t850::platform::GetLiveMallocBytes();
+  const size_t processBefore = t850::Log::GetProcessRAM_MB();
+  const auto reliefStart = std::chrono::steady_clock::now();
+  const size_t reclaimed = t850::platform::ReleaseFreeMemory();
+  const auto reliefEnd = std::chrono::steady_clock::now();
+  const double reliefMs = std::chrono::duration<double, std::milli>(reliefEnd - reliefStart).count();
+  const size_t liveAfter = t850::platform::GetLiveMallocBytes();
+  const size_t processAfter = t850::Log::GetProcessRAM_MB();
+  T8_LOG_INFO("[Memory] scene load end (%s): pressure relief %.3fms reclaimed=%.2fMB liveMalloc=%.2fMB->%.2fMB process=%zuMB->%zuMB",
+              reason ? reason : "scene", reliefMs,
+              static_cast<double>(reclaimed) / (1024.0 * 1024.0),
+              static_cast<double>(liveBefore) / (1024.0 * 1024.0),
+              static_cast<double>(liveAfter) / (1024.0 * 1024.0),
+              processBefore, processAfter);
+  t850::PurgeUnusedGeneratedIBLCubeMaps(pFramework && pFramework->pVideoDriver ? pFramework->pVideoDriver : nullptr);
+}
+
+void App::RunSceneReloadTestStep() {
+  if (!m_reloadTestActive || m_creatingAssets || fading || m_reloadTestInReload) return;
+  if (!m_actualScene || m_reloadTestCompleted >= m_reloadTestTotal) return;
+  ++m_reloadTestFrameCounter;
+  if (m_reloadTestFrameCounter < m_reloadTestFrames) return;
+  m_reloadTestFrameCounter = 0;
+  m_reloadTestInReload = true;
+  ++m_reloadTestCompleted;
+  const int reloadIndex = m_reloadTestCompleted;
+  const int sceneId = m_currentSceneId;
+  LoadScene(sceneId);
+  m_reloadTestInReload = false;
+
+  const t850::MeshAssetCacheStats poolStats = t850::MeshAssetCache::Get().GetStats();
+  const std::size_t meshAssets = t850::MeshAssetCache::Get().Size();
+  const std::size_t materialAssets = t850::MaterialAssetCache::Get().Size();
+  const std::size_t physicsBodies = m_physics.GetLiveBodyCount();
+  const std::size_t ragdolls = m_physics.GetLiveRagdollCount();
+  const std::size_t processMB = t850::Log::GetProcessRAM_MB();
+  const std::size_t processBytes = t850::platform::GetProcessMemoryBytes();
+  const double mallocLiveMB = static_cast<double>(t850::platform::GetLiveMallocBytes()) / (1024.0 * 1024.0);
+  const uint64_t poolBytes = poolStats.TotalPoolBytes();
+  const uint64_t poolLiveBytes = poolStats.TotalLivePoolBytes();
+  const uint64_t poolStagingBytes = poolStats.TotalStagingBytes();
+  const uint64_t poolGpuBytes = poolStats.TotalGpuBytes();
+  const t850::ResourceTableStats resourceStats = (pFramework && pFramework->pVideoDriver)
+      ? pFramework->pVideoDriver->GetResourceTableStats() : t850::ResourceTableStats{};
+  const char* apiTag = (pFramework && pFramework->pVideoDriver) ? pFramework->pVideoDriver->ApiTag() : "?";
+  if (reloadIndex == 2 && !m_reloadTestProcessBaselineValid) {
+    m_reloadTestProcessBytesAtReload2 = processBytes;
+    m_reloadTestProcessBaselineValid = true;
+  }
+  const double processGrowthFromReload2MB = m_reloadTestProcessBaselineValid
+      ? (static_cast<double>(processBytes) - static_cast<double>(m_reloadTestProcessBytesAtReload2)) / (1024.0 * 1024.0)
+      : 0.0;
+  T8_LOG_INFO("[SceneReloadTest] reload=%d/%d scene=%d api=%s processMB=%zu mallocLiveMB=%.2f poolBytes=%llu poolLiveBytes=%llu poolStagingBytes=%llu poolGpuBytes=%llu vPools=%zu iPools=%zu assets=%zu materialAssets=%zu physicsBodies=%zu ragdolls=%zu textures=%zu textureSlots=%zu shaders=%zu shaderSlots=%zu renderTargets=%zu renderTargetSlots=%zu processGrowthFromReload2MB=%.1f",
+              reloadIndex, m_reloadTestTotal, sceneId, apiTag,
+              processMB, mallocLiveMB,
+              static_cast<unsigned long long>(poolBytes),
+              static_cast<unsigned long long>(poolLiveBytes),
+              static_cast<unsigned long long>(poolStagingBytes),
+              static_cast<unsigned long long>(poolGpuBytes),
+              poolStats.vertexPoolCount, poolStats.indexPoolCount,
+              meshAssets, materialAssets, physicsBodies, ragdolls,
+              resourceStats.liveTextures, resourceStats.textureSlots,
+              resourceStats.liveShaders, resourceStats.shaderSlots,
+              resourceStats.liveRenderTargets, resourceStats.renderTargetSlots,
+              processGrowthFromReload2MB);
+
+  bool matchesBaseline = true;
+  if (!m_reloadTestBaselineValid) {
+    m_reloadTestBaselinePoolBytes = poolBytes;
+    m_reloadTestBaselinePoolLiveBytes = poolLiveBytes;
+    m_reloadTestBaselinePoolStagingBytes = poolStagingBytes;
+    m_reloadTestBaselinePoolGpuBytes = poolGpuBytes;
+    m_reloadTestBaselineMeshAssets = meshAssets;
+    m_reloadTestBaselineMaterialAssets = materialAssets;
+    m_reloadTestBaselineBodies = physicsBodies;
+    m_reloadTestBaselineRagdolls = ragdolls;
+    m_reloadTestBaselineLiveTextures = resourceStats.liveTextures;
+    m_reloadTestBaselineTextureSlots = resourceStats.textureSlots;
+    m_reloadTestBaselineLiveShaders = resourceStats.liveShaders;
+    m_reloadTestBaselineShaderSlots = resourceStats.shaderSlots;
+    m_reloadTestBaselineLiveRenderTargets = resourceStats.liveRenderTargets;
+    m_reloadTestBaselineRenderTargetSlots = resourceStats.renderTargetSlots;
+    m_reloadTestBaselineValid = true;
+  } else {
+    matchesBaseline =
+        poolBytes == m_reloadTestBaselinePoolBytes &&
+        poolLiveBytes == m_reloadTestBaselinePoolLiveBytes &&
+        poolStagingBytes == m_reloadTestBaselinePoolStagingBytes &&
+        poolGpuBytes == m_reloadTestBaselinePoolGpuBytes &&
+        meshAssets == m_reloadTestBaselineMeshAssets &&
+        materialAssets == m_reloadTestBaselineMaterialAssets &&
+        physicsBodies == m_reloadTestBaselineBodies &&
+        ragdolls == m_reloadTestBaselineRagdolls &&
+        resourceStats.liveTextures == m_reloadTestBaselineLiveTextures &&
+        resourceStats.textureSlots == m_reloadTestBaselineTextureSlots &&
+        resourceStats.liveShaders == m_reloadTestBaselineLiveShaders &&
+        resourceStats.shaderSlots == m_reloadTestBaselineShaderSlots &&
+        resourceStats.liveRenderTargets == m_reloadTestBaselineLiveRenderTargets &&
+        resourceStats.renderTargetSlots == m_reloadTestBaselineRenderTargetSlots;
+  }
+
+  if (reloadIndex >= m_reloadTestTotal) {
+    if (matchesBaseline) {
+      T8_LOG_INFO("[SceneReloadTest] PASS reloads=%d scene=%d poolBytes=%llu assets=%zu materialAssets=%zu physicsBodies=%zu ragdolls=%zu textures=%zu textureSlots=%zu shaders=%zu shaderSlots=%zu renderTargets=%zu renderTargetSlots=%zu processGrowthFromReload2MB=%.1f",
+                  reloadIndex, sceneId,
+                  static_cast<unsigned long long>(poolBytes), meshAssets, materialAssets,
+                  physicsBodies, ragdolls,
+                  resourceStats.liveTextures, resourceStats.textureSlots,
+                  resourceStats.liveShaders, resourceStats.shaderSlots,
+                  resourceStats.liveRenderTargets, resourceStats.renderTargetSlots,
+                  processGrowthFromReload2MB);
+    } else {
+      T8_LOG_ERROR("[SceneReloadTest] FAIL last reload differs from first: poolBytes=%llu (first=%llu) poolLiveBytes=%llu (first=%llu) poolStagingBytes=%llu (first=%llu) poolGpuBytes=%llu (first=%llu) assets=%zu (first=%zu) materialAssets=%zu (first=%zu) physicsBodies=%zu (first=%zu) ragdolls=%zu (first=%zu) textures=%zu (first=%zu) textureSlots=%zu (first=%zu) shaders=%zu (first=%zu) shaderSlots=%zu (first=%zu) renderTargets=%zu (first=%zu) renderTargetSlots=%zu (first=%zu) processGrowthFromReload2MB=%.1f",
+                   static_cast<unsigned long long>(poolBytes),
+                   static_cast<unsigned long long>(m_reloadTestBaselinePoolBytes),
+                   static_cast<unsigned long long>(poolLiveBytes),
+                   static_cast<unsigned long long>(m_reloadTestBaselinePoolLiveBytes),
+                   static_cast<unsigned long long>(poolStagingBytes),
+                   static_cast<unsigned long long>(m_reloadTestBaselinePoolStagingBytes),
+                   static_cast<unsigned long long>(poolGpuBytes),
+                   static_cast<unsigned long long>(m_reloadTestBaselinePoolGpuBytes),
+                   meshAssets, m_reloadTestBaselineMeshAssets,
+                   materialAssets, m_reloadTestBaselineMaterialAssets,
+                   physicsBodies, m_reloadTestBaselineBodies,
+                   ragdolls, m_reloadTestBaselineRagdolls,
+                   resourceStats.liveTextures, m_reloadTestBaselineLiveTextures,
+                   resourceStats.textureSlots, m_reloadTestBaselineTextureSlots,
+                   resourceStats.liveShaders, m_reloadTestBaselineLiveShaders,
+                   resourceStats.shaderSlots, m_reloadTestBaselineShaderSlots,
+                   resourceStats.liveRenderTargets, m_reloadTestBaselineLiveRenderTargets,
+                   resourceStats.renderTargetSlots, m_reloadTestBaselineRenderTargetSlots,
+                   processGrowthFromReload2MB);
+    }
+    const int exitCode = matchesBaseline ? 0 : 1;
+    // Flush stdout now so the PASS/FAIL line is not split by driver teardown
+    // messages (MoltenVK prints to stderr while DestroyDriver runs).
+    std::fflush(nullptr);
+    pFramework->pVideoDriver->FlushGPUResources();
+    DestroyAssets();
+    pFramework->pVideoDriver->DestroyDriver();
+    t850::Log::Shutdown();
+    std::fflush(nullptr);
+    _exit(exitCode);
+  }
+}
+
+void App::RunSceneTourTestStep() {
+  if (!m_tourTestActive || m_creatingAssets || fading || m_tourTestInReload) return;
+  if (m_tourTestStep >= m_tourTestScenes.size()) return;
+  ++m_tourTestFrameCounter;
+  if (m_tourTestFrameCounter < m_tourTestFrames) return;
+  m_tourTestFrameCounter = 0;
+  m_tourTestInReload = true;
+  const int sceneId = m_tourTestScenes[m_tourTestStep];
+  if (sceneId < 0 || sceneId >= static_cast<int>(m_scenes.size())) {
+    T8_LOG_ERROR("[SceneTourTest] invalid scene id %d", sceneId);
+    m_tourTestInReload = false;
+    m_tourTestMismatch = true;
+    LoadScene(m_currentSceneId);
+    std::fflush(nullptr);
+    DestroyAssets();
+    pFramework->pVideoDriver->DestroyDriver();
+    t850::Log::Shutdown();
+    std::fflush(nullptr);
+    _exit(1);
+  }
+  LoadScene(sceneId);
+  m_tourTestInReload = false;
+
+  const t850::MeshAssetCacheStats poolStats = t850::MeshAssetCache::Get().GetStats();
+  const t850::ResourceTableStats resourceStats = (pFramework && pFramework->pVideoDriver)
+      ? pFramework->pVideoDriver->GetResourceTableStats() : t850::ResourceTableStats{};
+  SceneTourCounters counters;
+  counters.sceneId = sceneId;
+  counters.poolBytes = poolStats.TotalPoolBytes();
+  counters.poolLiveBytes = poolStats.TotalLivePoolBytes();
+  counters.poolStagingBytes = poolStats.TotalStagingBytes();
+  counters.poolGpuBytes = poolStats.TotalGpuBytes();
+  counters.meshAssets = t850::MeshAssetCache::Get().Size();
+  counters.materialAssets = t850::MaterialAssetCache::Get().Size();
+  counters.physicsBodies = m_physics.GetLiveBodyCount();
+  counters.ragdolls = m_physics.GetLiveRagdollCount();
+  counters.liveTextures = resourceStats.liveTextures;
+  counters.textureSlots = resourceStats.textureSlots;
+  counters.liveShaders = resourceStats.liveShaders;
+  counters.shaderSlots = resourceStats.shaderSlots;
+  counters.liveRenderTargets = resourceStats.liveRenderTargets;
+  counters.renderTargetSlots = resourceStats.renderTargetSlots;
+  const std::size_t processMB = t850::Log::GetProcessRAM_MB();
+  const double mallocLiveMB = static_cast<double>(t850::platform::GetLiveMallocBytes()) / (1024.0 * 1024.0);
+  const char* apiTag = (pFramework && pFramework->pVideoDriver) ? pFramework->pVideoDriver->ApiTag() : "?";
+  bool matchedFirst = true;
+  bool repeated = false;
+  for (const SceneTourCounters& first : m_tourTestFirstVisits) {
+    if (first.sceneId != sceneId) continue;
+    repeated = true;
+    matchedFirst = (first == counters);
+    break;
+  }
+  if (!repeated) {
+    m_tourTestFirstVisits.push_back(counters);
+  } else if (!matchedFirst) {
+    m_tourTestMismatch = true;
+  }
+  T8_LOG_INFO("[SceneTourTest] step=%zu/%zu scene=%d api=%s repeated=%d match=%d processMB=%zu mallocLiveMB=%.2f poolBytes=%llu poolLiveBytes=%llu poolStagingBytes=%llu poolGpuBytes=%llu assets=%zu materialAssets=%zu physicsBodies=%zu ragdolls=%zu textures=%zu textureSlots=%zu shaders=%zu shaderSlots=%zu renderTargets=%zu renderTargetSlots=%zu",
+              m_tourTestStep + 1, m_tourTestScenes.size(), sceneId, apiTag,
+              repeated ? 1 : 0, matchedFirst ? 1 : 0,
+              processMB, mallocLiveMB,
+              static_cast<unsigned long long>(counters.poolBytes),
+              static_cast<unsigned long long>(counters.poolLiveBytes),
+              static_cast<unsigned long long>(counters.poolStagingBytes),
+              static_cast<unsigned long long>(counters.poolGpuBytes),
+              counters.meshAssets, counters.materialAssets, counters.physicsBodies, counters.ragdolls,
+              counters.liveTextures, counters.textureSlots,
+              counters.liveShaders, counters.shaderSlots,
+              counters.liveRenderTargets, counters.renderTargetSlots);
+
+  ++m_tourTestStep;
+  if (m_tourTestStep >= m_tourTestScenes.size()) {
+    const bool passed = !m_tourTestMismatch;
+    if (passed) {
+      T8_LOG_INFO("[SceneTourTest] PASS steps=%zu scenes=%zu", m_tourTestStep, m_tourTestScenes.size());
+    } else {
+      T8_LOG_ERROR("[SceneTourTest] FAIL repeated scene counters differ from first visit");
+    }
+    std::fflush(nullptr);
+    pFramework->pVideoDriver->FlushGPUResources();
+    DestroyAssets();
+    pFramework->pVideoDriver->DestroyDriver();
+    t850::Log::Shutdown();
+    std::fflush(nullptr);
+    _exit(passed ? 0 : 1);
+  }
 }
 
 void App::LoadAssets()
@@ -485,6 +752,18 @@ void App::CreateAssets() {
   if (!m_actualScene) {
     T8_LOG_ERROR("[App] CreateAssets skipped: active scene is null");
     return;
+  }
+  if (m_reloadTestActive && !m_reloadTestArmedLogged) {
+    T8_LOG_INFO("[SceneReloadTest] armed scene=%d frames=%d count=%d api=%s",
+                m_currentSceneId, m_reloadTestFrames, m_reloadTestTotal,
+                pFramework && pFramework->pVideoDriver ? pFramework->pVideoDriver->ApiTag() : "?");
+    m_reloadTestArmedLogged = true;
+  }
+  if (m_tourTestActive && !m_tourTestArmedLogged) {
+    T8_LOG_INFO("[SceneTourTest] armed frames=%d scenes=%zu api=%s",
+                m_tourTestFrames, m_tourTestScenes.size(),
+                pFramework && pFramework->pVideoDriver ? pFramework->pVideoDriver->ApiTag() : "?");
+    m_tourTestArmedLogged = true;
   }
   m_imguiVisible = g_config.flags.guiOnStart;
   if (g_config.flags.benchmarkMatrix) {
@@ -555,6 +834,7 @@ void App::CreateAssets() {
   if (g_config.benchmarkHoldFrame <= 0) EnsureGpuTimestampProfiler(0);
 #endif
   m_creatingAssets = false;
+  if (!loadingCancelled) FinishSceneLoad("initial");
 }
 
 #if T850_ENABLE_GPU_PROFILING
@@ -785,6 +1065,8 @@ void App::OnUpdate() {
     _exit(0);
   #endif
      }
+  if (m_reloadTestActive) RunSceneReloadTestStep();
+  if (m_tourTestActive) RunSceneTourTestStep();
 }
 
 bool App::RunOffscreenBenchmarkFastPath(float initialDtSecs) {

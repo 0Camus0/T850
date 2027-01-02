@@ -2005,6 +2005,24 @@ bool JoltPhysicsSystem::IsInitialized() const {
   return m_initialized;
 }
 
+std::size_t JoltPhysicsSystem::GetLiveBodyCount() const {
+  if (!m_initialized || !m_impl) return 0;
+  std::size_t count = 0;
+  for (const Impl::BodySlot& slot : m_impl->bodies) {
+    if (slot.alive) ++count;
+  }
+  return count;
+}
+
+std::size_t JoltPhysicsSystem::GetLiveRagdollCount() const {
+  if (!m_initialized || !m_impl) return 0;
+  std::size_t count = 0;
+  for (const Impl::RagdollSlot& slot : m_impl->ragdolls) {
+    if (slot.alive) ++count;
+  }
+  return count;
+}
+
 } // namespace t850
 
 #else
@@ -2128,6 +2146,14 @@ bool JoltPhysicsSystem::IsAvailable() const {
 
 bool JoltPhysicsSystem::IsInitialized() const {
   return false;
+}
+
+std::size_t JoltPhysicsSystem::GetLiveBodyCount() const {
+  return 0;
+}
+
+std::size_t JoltPhysicsSystem::GetLiveRagdollCount() const {
+  return 0;
 }
 
 } // namespace t850

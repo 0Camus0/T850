@@ -3841,6 +3841,16 @@ void MinecraftScene::OnDestoryScene() {
 }
 
 void MinecraftScene::DestroyAssets() {
+  if (pFramework && pFramework->pVideoDriver)
+    t850::ReleaseEnvironmentIBLResources(pFramework->pVideoDriver, EnvMaps);
+  EnvMaps = {};
+  EnvMapTexIndex = -1;
+  DiffuseIBLTexIndex = -1;
+  SpecularIBLTexIndex = -1;
+  BrdfLUTTexIndex = -1;
+  SheenIBLTexIndex = -1;
+  CharlieLUTTexIndex = -1;
+  SheenELUTTexIndex = -1;
   if (m_navMeshBuildFuture.valid()) m_navMeshBuildFuture.wait();
   m_pendingNavMeshBuild.reset();
   if (m_chunkGenerationFuture.valid()) m_chunkGenerationFuture.wait();
@@ -5501,6 +5511,9 @@ void MinecraftScene::ApplyPendingCubemap() {
     EnvMapTexIndex = newEnvMapTexIndex;
     m_currentCubemapPath = m_pendingCubemap;
     EnvMaps.SetFallback(EnvMapTexIndex);
+    DiffuseIBLTexIndex = -1;
+    SpecularIBLTexIndex = -1;
+    SheenIBLTexIndex = -1;
     LoadEnvironmentIBLResources(
       g_pBaseDriver, {}, EnvMaps,
       DiffuseIBLTexIndex, SpecularIBLTexIndex, BrdfLUTTexIndex,

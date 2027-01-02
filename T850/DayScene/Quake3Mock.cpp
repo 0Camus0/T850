@@ -5971,6 +5971,16 @@ void Quake3Mock::ResetViewInput() {
 }
 
 void Quake3Mock::DestroyAssets() {
+  if (pFramework && pFramework->pVideoDriver)
+    t850::ReleaseEnvironmentIBLResources(pFramework->pVideoDriver, EnvMaps);
+  EnvMaps = {};
+  EnvMapTexIndex = -1;
+  DiffuseIBLTexIndex = -1;
+  SpecularIBLTexIndex = -1;
+  BrdfLUTTexIndex = -1;
+  SheenIBLTexIndex = -1;
+  CharlieLUTTexIndex = -1;
+  SheenELUTTexIndex = -1;
   SceneProp.SSAOKernel.Destroy();
   bool hasPhysicsLinks = m_floorBody.IsValid();
   const int meshCount = (std::max)(m_meshCount, Meshes[0].pBase ? 1 : 0);
@@ -6090,18 +6100,9 @@ void Quake3Mock::OnUpdate(float _DtSecs) {
         g_pBaseDriver->DestroyTexture(EnvMapTexIndex);
       EnvMapTexIndex = newEnvMapTexIndex;
       m_currentCubemapPath = m_pendingCubemap;
-      if (m_controlSetup.environmentDiffuseIBL.empty() && DiffuseIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(DiffuseIBLTexIndex);
-        DiffuseIBLTexIndex = -1;
-      }
-      if (m_controlSetup.environmentSpecularIBL.empty() && SpecularIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SpecularIBLTexIndex);
-        SpecularIBLTexIndex = -1;
-      }
-      if (m_controlSetup.environmentSheenIBL.empty() && SheenIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SheenIBLTexIndex);
-        SheenIBLTexIndex = -1;
-      }
+      if (m_controlSetup.environmentDiffuseIBL.empty()) DiffuseIBLTexIndex = -1;
+      if (m_controlSetup.environmentSpecularIBL.empty()) SpecularIBLTexIndex = -1;
+      if (m_controlSetup.environmentSheenIBL.empty()) SheenIBLTexIndex = -1;
       EnvMaps.SetFallback(EnvMapTexIndex);
       LoadEnvironmentIBLResources(
         g_pBaseDriver,

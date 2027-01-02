@@ -1,5 +1,6 @@
 #include <pch.h>
 #include <utils/Log.h>
+#include <utils/PlatformMemory.h>
 #include <Config.h>
 
 #include <cstdio>
@@ -86,27 +87,8 @@ namespace Log {
 #endif
   }
 
-  static size_t GetProcessRAM_MB() {
-#if defined(OS_ANDROID) || defined(__EMSCRIPTEN__) || defined(OS_IOS)
-    // iOS has no /proc; Android uses logcat and Emscripten has no process status file.
-    return 0;
-#elif defined(OS_WINDOWS)
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)))
-      return pmc.WorkingSetSize / (1024 * 1024);
-#else
-    // Linux: read /proc/self/status VmRSS
-    std::ifstream f("/proc/self/status");
-    std::string line;
-    while (std::getline(f, line)) {
-      if (line.rfind("VmRSS:", 0) == 0) {
-        size_t kb = 0;
-        sscanf(line.c_str(), "VmRSS: %zu kB", &kb);
-        return kb / 1024;
-      }
-    }
-#endif
-    return 0;
+  size_t GetProcessRAM_MB() {
+    return platform::GetProcessMemoryBytes() / (1024 * 1024);
   }
 
 #ifdef OS_WINDOWS

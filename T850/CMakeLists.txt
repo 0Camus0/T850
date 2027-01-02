@@ -199,14 +199,10 @@ function(t850_ensure_vcpkg)
 
 	if(NOT WIN32)
 		if(APPLE AND T850_PLATFORM_IOS)
-			# iOS overlay: the imgui port restricts its Metal binding to osx; allow ios, and
-			# pin the vcpkg iOS triplets to the iphoneos/iphonesimulator SDKs + min version.
-			set(T850_VCPKG_IOS_OVERLAY_DIR ${CMAKE_BINARY_DIR}/vcpkg-ios-overlays)
-			file(MAKE_DIRECTORY ${T850_VCPKG_IOS_OVERLAY_DIR})
-			file(COPY ${T850_VCPKG_SOURCE_DIR}/ports/imgui DESTINATION ${T850_VCPKG_IOS_OVERLAY_DIR})
-			file(READ ${T850_VCPKG_IOS_OVERLAY_DIR}/imgui/vcpkg.json T850_IMGUI_PORT_JSON)
-			string(REPLACE "\"supports\": \"osx\"" "\"supports\": \"osx | ios\"" T850_IMGUI_PORT_JSON "${T850_IMGUI_PORT_JSON}")
-			file(WRITE ${T850_VCPKG_IOS_OVERLAY_DIR}/imgui/vcpkg.json "${T850_IMGUI_PORT_JSON}")
+			# Apple imgui overlay: allows the Metal binding on ios and builds
+			# imgui_impl_metal.mm with -fobjc-arc; pin the vcpkg iOS triplets to the
+			# iphoneos/iphonesimulator SDKs + min version.
+			set(T850_VCPKG_IOS_OVERLAY_DIR ${T850_SOURCE_DIR}/cmake/vcpkg-overlays-apple)
 			set(T850_VCPKG_IOS_TRIPLET_DIR ${CMAKE_BINARY_DIR}/vcpkg-ios-triplets)
 			file(MAKE_DIRECTORY ${T850_VCPKG_IOS_TRIPLET_DIR})
 			set(T850_IOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
@@ -261,7 +257,9 @@ set(VCPKG_OSX_DEPLOYMENT_TARGET ${T850_IOS_DEPLOYMENT_TARGET})
 		endif()
 		file(MAKE_DIRECTORY ${T850_VCPKG_MANIFEST_DIR})
 		set(T850_VCPKG_OVERLAY_ARGS "")
-		if(NOT APPLE)
+		if(APPLE)
+			set(T850_VCPKG_OVERLAY_ARGS --overlay-ports=${T850_SOURCE_DIR}/cmake/vcpkg-overlays-apple)
+		else()
 			set(T850_VCPKG_LINUX_OVERLAY_DIR ${CMAKE_BINARY_DIR}/vcpkg-linux-overlays)
 			file(MAKE_DIRECTORY ${T850_VCPKG_LINUX_OVERLAY_DIR})
 			file(COPY ${T850_VCPKG_SOURCE_DIR}/ports/imgui DESTINATION ${T850_VCPKG_LINUX_OVERLAY_DIR})

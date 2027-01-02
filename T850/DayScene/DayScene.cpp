@@ -2079,6 +2079,37 @@ void DayScene::DrawAndroidVirtualControls(bool guiVisible) {
 void DayScene::DestroyAssets() {
   m_sceneAssetsReady = false;
   ActiveCam = nullptr;
+  if (pFramework && pFramework->pVideoDriver)
+    t850::ReleaseEnvironmentIBLResources(pFramework->pVideoDriver, EnvMaps);
+  EnvMaps = {};
+  EnvMapTexIndex = -1;
+  DiffuseIBLTexIndex = -1;
+  SpecularIBLTexIndex = -1;
+  BrdfLUTTexIndex = -1;
+  SheenIBLTexIndex = -1;
+  CharlieLUTTexIndex = -1;
+  SheenELUTTexIndex = -1;
+  // Authored static triangle-mesh bodies are attached to Meshes[] by
+  // CreateAssets(); release them before the instances are cleared so a
+  // scene reload does not leave invisible bodies (and Jolt shapes) behind
+  // or leak them into the next scene's world.
+  bool hasPhysicsLinks = false;
+  for (auto& instance : Meshes) {
+    hasPhysicsLinks = hasPhysicsLinks || instance.HasPhysicsRagdoll() || instance.HasPhysicsBody();
+  }
+  if (hasPhysicsLinks) {
+    t850::EngineContext* engineContext = GetEngineContext();
+    if (!engineContext) engineContext = &t850::GetEngineContext();
+    if (engineContext && engineContext->physics) {
+      for (auto& instance : Meshes) {
+        if (instance.HasPhysicsRagdoll())
+          engineContext->physics->DestroyRagdoll(instance.GetPhysicsRagdoll());
+        if (instance.HasPhysicsBody())
+          engineContext->physics->DestroyBody(instance.GetPhysicsBody());
+      }
+    }
+    for (auto& instance : Meshes) instance.ClearPhysicsLinks();
+  }
   if (m_benchmarkOffscreenOutputRT >= 0 && pFramework && pFramework->pVideoDriver) {
     pFramework->pVideoDriver->DestroyRT(m_benchmarkOffscreenOutputRT);
     m_benchmarkOffscreenOutputRT = -1;
@@ -2173,18 +2204,9 @@ void DayScene::OnUpdate(float _DtSecs) {
       if (EnvMapTexIndex >= 0 && EnvMapTexIndex != newEnvMapTexIndex)
         g_pBaseDriver->DestroyTexture(EnvMapTexIndex);
       EnvMapTexIndex = newEnvMapTexIndex;
-      if (m_sceneSetup.environmentDiffuseIBL.empty() && DiffuseIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(DiffuseIBLTexIndex);
-        DiffuseIBLTexIndex = -1;
-      }
-      if (m_sceneSetup.environmentSpecularIBL.empty() && SpecularIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SpecularIBLTexIndex);
-        SpecularIBLTexIndex = -1;
-      }
-      if (m_sceneSetup.environmentSheenIBL.empty() && SheenIBLTexIndex >= 0) {
-        g_pBaseDriver->DestroyTexture(SheenIBLTexIndex);
-        SheenIBLTexIndex = -1;
-      }
+      if (m_sceneSetup.environmentDiffuseIBL.empty()) DiffuseIBLTexIndex = -1;
+      if (m_sceneSetup.environmentSpecularIBL.empty()) SpecularIBLTexIndex = -1;
+      if (m_sceneSetup.environmentSheenIBL.empty()) SheenIBLTexIndex = -1;
       EnvMaps.SetFallback(EnvMapTexIndex);
       LoadEnvironmentIBLResources(
         g_pBaseDriver,

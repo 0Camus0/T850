@@ -537,6 +537,8 @@ void BackyardScene::DestroyAssets() {
   m_instances.clear();
   m_primitiveIndices.clear();
   PrimitiveMgr.DestroyPrimitives();
+  if (pFramework && pFramework->pVideoDriver)
+    t850::ReleaseEnvironmentIBLResources(pFramework->pVideoDriver, m_envMaps);
   m_envMaps = t850::EnvironmentMapSet{};
   if (pFramework && pFramework->pVideoDriver) {
     m_renderContainer.Destroy(pFramework->pVideoDriver);

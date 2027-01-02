@@ -317,15 +317,15 @@ void DrawCameraGizmo(EditorLineRenderer& lines, const XMATRIX44& vp,
                      (float)cam.type };
   uint64_t h = HashFloats(params, 12);
 
-  if (cam.gizmo.vb == nullptr || cam.gizmo.hash != h) {
+  if (!cam.gizmo.vb || !cam.gizmo.ib || cam.gizmo.hash != h) {
     std::vector<float> verts;
     std::vector<unsigned short> idx;
     BuildFrustumGeometry(cam, verts, idx);
     if (verts.empty() || idx.empty()) return;
-    cam.gizmo.vb = EditorLineRenderer::CreatePositionVB(verts.data(), (unsigned)(verts.size() / 4));
-    cam.gizmo.ib = EditorLineRenderer::CreateIndexBuffer16(idx.data(), (unsigned)idx.size());
-    cam.gizmo.count = (unsigned)idx.size();
-    cam.gizmo.hash = h;
+    cam.gizmo.Replace(
+        EditorLineRenderer::CreatePositionVB(verts.data(), (unsigned)(verts.size() / 4)),
+        EditorLineRenderer::CreateIndexBuffer16(idx.data(), (unsigned)idx.size()),
+        (unsigned)idx.size(), h);
   }
   if (!cam.gizmo.vb || !cam.gizmo.ib) return;
 
@@ -347,7 +347,7 @@ void DrawLightGizmo(EditorLineRenderer& lines, const XMATRIX44& vp,
                      lt.radius, (float)lt.type };
   uint64_t h = HashFloats(params, 8);
 
-  if (lt.gizmo.vb == nullptr || lt.gizmo.hash != h) {
+  if (!lt.gizmo.vb || !lt.gizmo.ib || lt.gizmo.hash != h) {
     std::vector<float> verts;
     std::vector<unsigned short> idx;
 
@@ -373,10 +373,10 @@ void DrawLightGizmo(EditorLineRenderer& lines, const XMATRIX44& vp,
     }
 
     if (verts.empty() || idx.empty()) return;
-    lt.gizmo.vb = EditorLineRenderer::CreatePositionVB(verts.data(), (unsigned)(verts.size() / 4));
-    lt.gizmo.ib = EditorLineRenderer::CreateIndexBuffer16(idx.data(), (unsigned)idx.size());
-    lt.gizmo.count = (unsigned)idx.size();
-    lt.gizmo.hash = h;
+    lt.gizmo.Replace(
+        EditorLineRenderer::CreatePositionVB(verts.data(), (unsigned)(verts.size() / 4)),
+        EditorLineRenderer::CreateIndexBuffer16(idx.data(), (unsigned)idx.size()),
+        (unsigned)idx.size(), h);
   }
   if (!lt.gizmo.vb || !lt.gizmo.ib) return;
 

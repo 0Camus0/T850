@@ -14,6 +14,13 @@ public:
   WebGPUDriver();
   ~WebGPUDriver() override;
   const char* ApiTag() const override { return "webgpu"; }
+  uint32_t FramesInFlight() const override {
+#ifdef __EMSCRIPTEN__
+    return 6;
+#else
+    return 3;
+#endif
+  }
   const char* ProviderTag() const override { return "Dawn"; }
   const char* UnderlyingBackendTag() const override {
 #ifdef __EMSCRIPTEN__
@@ -29,6 +36,11 @@ public:
   bool SupportsComputeTextures() const override { return true; }
   bool SupportsComputeTextures3D() const override;
   unsigned MaxRenderTargetColorAttachments() const override;
+  uint32_t MaxComputeStorageBuffersPerStage() const override;
+  uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const override;
+  bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                      uint32_t storageTextures) const override;
+  bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override;
   int SurfaceColorFormat() const override;
   void InitDriver() override;
   std::unique_ptr<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override;

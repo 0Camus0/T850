@@ -18,10 +18,12 @@
 #include <SDL3/SDL.h>
 #include <iostream>
 #include <string>
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <filesystem>
 #include <cstring>
+#include <cstdlib>
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -52,6 +54,23 @@ namespace t850 {
 
     void HashCombine(uint64_t& hash, uint64_t value) {
       hash ^= value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2);
+    }
+
+    UINT D3D12FramesInFlightEnv() {
+      const char* value = std::getenv("T850_D3D12_FRAMES");
+      if (!value || !value[0]) return D3D12Driver::kFramesInFlight;
+      char* end = nullptr;
+      const long parsed = std::strtol(value, &end, 10);
+      if (!end || end == value || *end != '\0') {
+        T8_LOG_ERROR("[D3D12] Invalid T850_D3D12_FRAMES='%s'; expected 1|2|3, using %u",
+                     value, D3D12Driver::kFramesInFlight);
+        return D3D12Driver::kFramesInFlight;
+      }
+      const long clamped = (std::min)((std::max)(parsed, 1L),
+                                      static_cast<long>(D3D12Driver::kBackBufferCount));
+      if (clamped != parsed)
+        T8_LOG_ERROR("[D3D12] T850_D3D12_FRAMES='%s' out of range; clamping to %ld", value, clamped);
+      return static_cast<UINT>(clamped);
     }
 
     uint64_t HashSamplerDesc(const D3D12_SAMPLER_DESC& desc) {
@@ -425,10 +444,13 @@ namespace t850 {
       LONG(x + w),
       LONG(y + h)
     };
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
+    // Record only while a frame's command list is open. Editor close resets the
+    // viewport after the final Submit (e.g. ClosePlayScene/CloseMeshEditor); issuing
+    // RSSetViewports/RSSetScissorRects on the closed list trips the D3D12 debug layer.
+    if (m_frameStarted && m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer]) {
       m_commandLists[m_currentBackBuffer]->RSSetViewports(1, &m_viewport);
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
       m_commandLists[m_currentBackBuffer]->RSSetScissorRects(1, &m_scissorRect);
+    }
   }
 
   void D3D12Driver::SetScissorRect(int x, int y, int w, int h) {
@@ -436,7 +458,7 @@ namespace t850 {
       return;
 
     m_scissorRect = { LONG(x), LONG(y), LONG(x + w), LONG(y + h) };
-    if (m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
+    if (m_frameStarted && m_currentBackBuffer < kBackBufferCount && m_commandLists[m_currentBackBuffer])
       m_commandLists[m_currentBackBuffer]->RSSetScissorRects(1, &m_scissorRect);
   }
 
@@ -574,10 +596,17 @@ namespace t850 {
     hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence));
     if (FAILED(hr)) { T8_LOG_ERROR("[D3D12] CreateFence failed hr=0x%08X", hr); return; }
     m_nextFenceValue = 1;
-    for (UINT i = 0; i < kBackBufferCount; i++) m_frameFenceValues[i] = 0;
+    m_framesInFlight = D3D12FramesInFlightEnv();
+    for (UINT i = 0; i < kBackBufferCount; i++) {
+      m_frameFenceValues[i] = 0;
+      m_submittedFences[i] = 0;
+    }
+    m_submittedFrames = 0;
+    m_frameSlotWaited = false;
     m_fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     T8_LOG_INFO("[D3D12] Command infrastructure created (%d lists + %d allocators)", kBackBufferCount, kBackBufferCount);
-    T8_LOG_INFO("[D3D12] Sync objects created (fence + %u frames in flight)", kBackBufferCount);
+    T8_LOG_INFO("[D3D12] Sync objects created (fence + %u frames in flight, %u swapchain images)",
+                FramesInFlight(), kBackBufferCount);
   }
 
   void D3D12Driver::CreateSwapChain() {
@@ -749,6 +778,13 @@ namespace t850 {
     for (const RetiredBuffer& retired : m_retiredBuffers)
       if (retired.buffer) retired.buffer->release();
     m_retiredBuffers.clear();
+    for (auto& frameSlots : m_pendingReadbacks)
+      for (PendingReadback& readback : frameSlots) {
+        readback.resource.Reset();
+        readback = PendingReadback{};
+      }
+    m_frameSerial = 0;
+    m_readbackTicketCounter = 0;
     DestroyShaders(); DestroyRTs(); DestroyTextures();
     T8_LOG_INFO("[D3D12] Pipeline cache: entries=%zu hits=%llu misses=%llu evictions=%llu",
           m_psoCache.size(), static_cast<unsigned long long>(m_psoCacheHits),
@@ -793,8 +829,11 @@ namespace t850 {
       m_fence->SetEventOnCompletion(fenceToSignal, m_fenceEvent);
       WaitForSingleObject(m_fenceEvent, INFINITE);
     }
-    for (UINT i = 0; i < kBackBufferCount; i++)
+    for (UINT i = 0; i < kBackBufferCount; i++) {
       m_frameFenceValues[i] = fenceToSignal;
+      m_submittedFences[i] = fenceToSignal;
+    }
+    m_submittedFrames = 0;
     m_pendingUploadBatches.clear();
   }
 
@@ -808,20 +847,32 @@ namespace t850 {
   //  D3D12Driver — Frame lifecycle
   // ══════════════════════════════════════════════════════
 
+  void D3D12Driver::WaitForFrameSlot() {
+    if (m_frameStarted || m_frameSlotWaited || !m_fence || m_framesInFlight == 0) return;
+    const auto started = std::chrono::steady_clock::now();
+    // The back buffer's allocator/ring/readback slots must be free, and at most m_framesInFlight
+    // present frames may be queued: the oldest submitted fence is m_framesInFlight frames back.
+    const UINT64 value = (std::max)(m_frameFenceValues[m_currentBackBuffer],
+                                    m_submittedFences[m_submittedFrames % m_framesInFlight]);
+    if (m_fence->GetCompletedValue() < value) {
+      m_fence->SetEventOnCompletion(value, m_fenceEvent);
+      WaitForSingleObject(m_fenceEvent, INFINITE);
+    }
+    m_frameSlotWaited = true;
+    RecordFrameSlotWaitTelemetry(std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count());
+  }
+
   void D3D12Driver::BeginFrame(FrameTargetMode target) {
     (void)target;
     if (m_frameStarted)
       return;
+    PublishPendingFrameSlotWaitTelemetry();
 
     {
       T8_PROFILE_CPU_SCOPE(t850::g_profiler, "D3D12_FenceWait");
       T8_TELEMETRY_SCOPE("gpu.gpu_wait");
-      // Wait for the specific backbuffer's fence to ensure its allocator is safe to reset
-      const UINT64 lastFenceForThisBuffer = m_frameFenceValues[m_currentBackBuffer];
-      if (m_fence->GetCompletedValue() < lastFenceForThisBuffer) {
-        m_fence->SetEventOnCompletion(lastFenceForThisBuffer, m_fenceEvent);
-        WaitForSingleObject(m_fenceEvent, INFINITE);
-      }
+      WaitForFrameSlot();
       m_computeKeepAlive[m_currentBackBuffer].clear();
       for (auto iterator = m_retiredBuffers.begin(); iterator != m_retiredBuffers.end();) {
         if (iterator->framesRemaining > 0) --iterator->framesRemaining;
@@ -847,17 +898,12 @@ namespace t850 {
       m_commandAllocators[m_currentBackBuffer]->Reset();
       cmdList->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_commandList = cmdList;
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-        m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      cmdList->SetDescriptorHeaps(2, heaps);
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(cmdList.Get());
     }
 
     m_cbRingOffset = 0;
     m_dynamicDescriptorOffset = 0;
-    m_lastPSO = nullptr;
-    m_lastRootSig = nullptr;
     static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     m_frameStarted = true;
   #if T850_ENABLE_GPU_PROFILING
@@ -876,6 +922,50 @@ namespace t850 {
     m_dynamicDescriptorOffset = 0;
     T8_LOG_INFO("[D3D12] BuildPipelineObjects: dynamic descriptor base = %llu",
                 (unsigned long long)m_dynamicDescriptorBase);
+  }
+
+  void D3D12Driver::InvalidatePipelineStateCache() {
+    m_lastPSO = nullptr;
+    m_lastRootSig = nullptr;
+    m_lastDescriptorHeaps[0] = nullptr;
+    m_lastDescriptorHeaps[1] = nullptr;
+    m_lastDescriptorHeapCount = 0;
+    m_graphicsRootTableMask = 0;
+  }
+
+  void D3D12Driver::BindDescriptorHeaps(ID3D12GraphicsCommandList* cmdList) {
+    if (!cmdList) return;
+    ID3D12DescriptorHeap* heaps[] = {
+      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
+      m_heaps[D3D12Heap::SAMPLER].GetHeap()
+    };
+    if (m_lastDescriptorHeapCount == 2 &&
+        m_lastDescriptorHeaps[0] == heaps[0] && m_lastDescriptorHeaps[1] == heaps[1])
+      return;
+    cmdList->SetDescriptorHeaps(2, heaps);
+    // A descriptor-heap change invalidates previously set root descriptor tables on the
+    // command list, so drop the cached graphics table handles as well.
+    m_graphicsRootTableMask = 0;
+    m_lastDescriptorHeaps[0] = heaps[0];
+    m_lastDescriptorHeaps[1] = heaps[1];
+    m_lastDescriptorHeapCount = 2;
+  }
+
+  void D3D12Driver::BindGraphicsRootDescriptorTable(ID3D12GraphicsCommandList* cmdList,
+                                                    UINT rootParameter,
+                                                    D3D12_GPU_DESCRIPTOR_HANDLE handle) {
+    if (!cmdList) return;
+    if (rootParameter >= kTrackedGraphicsRootTables) {
+      cmdList->SetGraphicsRootDescriptorTable(rootParameter, handle);
+      return;
+    }
+    const uint64_t bit = 1ull << rootParameter;
+    if ((m_graphicsRootTableMask & bit) &&
+        m_lastGraphicsRootTables[rootParameter].ptr == handle.ptr)
+      return;
+    cmdList->SetGraphicsRootDescriptorTable(rootParameter, handle);
+    m_lastGraphicsRootTables[rootParameter] = handle;
+    m_graphicsRootTableMask |= bit;
   }
 
   void D3D12Driver::TransitionBackBuffer(D3D12_RESOURCE_STATES nextState) {
@@ -972,17 +1062,9 @@ namespace t850 {
     if (!m_frameStarted) {
       return;
     }
-    // Every path below submits this frame, so async readbacks recorded in it become ready.
-    // Stamp the fence value onto them here: the back-buffer index is pinned for offscreen
-    // compute frames, so m_frameFenceValues[] would be overwritten by the next frame before
-    // anyone could read it.
-    const uint64_t completingSerial = m_frameSerial++;
-    auto stampReadbacks = [this, completingSerial](UINT64 value) {
-      for (auto& frameSlots : m_pendingReadbacks)
-        for (PendingReadback& readback : frameSlots)
-          if (readback.pending && readback.serial == completingSerial)
-            readback.fenceValue = value;
-    };
+    // Every path below submits this frame; the serial advance is the readback-delivery gate for
+    // ConsumeComputeReadback, which follows m_framesInFlight and the frame's WaitForFrameSlot.
+    ++m_frameSerial;
 #if T850_ENABLE_GPU_PROFILING
     if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
 #endif
@@ -999,12 +1081,12 @@ namespace t850 {
       const UINT64 fenceVal = m_nextFenceValue++;
       m_commandQueue->Signal(m_fence.Get(), fenceVal);
       m_frameFenceValues[m_currentBackBuffer] = fenceVal;
-      stampReadbacks(fenceVal);
     #if T850_ENABLE_GPU_PROFILING
       if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->OnSubmitted(fenceVal);
     #endif
 
       m_frameStarted = false;
+      m_frameSlotWaited = false;
       if (IsOffscreenEnabled()) {
         CompleteOffscreenFrame();
         // Offscreen frames never Present, so the swap chain's current buffer
@@ -1038,19 +1120,22 @@ namespace t850 {
       m_swapChain->Present(0, presentFlags);
     }
 
-    // Signal the fence for this frame — DON'T wait here.
-    // BeginFrame will wait only when it needs to reuse this buffer's allocator,
-    // which gives the GPU a full frame of latency to finish.
+    // Signal the fence for this present frame — DON'T wait here. WaitForFrameSlot (called before
+    // input and by BeginFrame) waits for this buffer and the oldest queued present frame.
     const UINT64 fenceVal = m_nextFenceValue++;
     m_commandQueue->Signal(m_fence.Get(), fenceVal);
     m_frameFenceValues[m_currentBackBuffer] = fenceVal;
-    stampReadbacks(fenceVal);
+    if (m_framesInFlight > 0) {
+      m_submittedFences[m_submittedFrames % m_framesInFlight] = fenceVal;
+      ++m_submittedFrames;
+    }
   #if T850_ENABLE_GPU_PROFILING
     if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->OnSubmitted(fenceVal);
   #endif
 
     m_currentBackBuffer = m_swapChain->GetCurrentBackBufferIndex();
     m_frameStarted = false;
+    m_frameSlotWaited = false;
 
     if (m_infoQueue) PollDebugMessages();
   }
@@ -1287,12 +1372,8 @@ namespace t850 {
     // Reopen the command list for any subsequent work in this frame
     m_commandAllocators[m_currentBackBuffer]->Reset();
     m_commandLists[m_currentBackBuffer]->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
-    ID3D12DescriptorHeap* heaps[] = {
-      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-      m_heaps[D3D12Heap::SAMPLER].GetHeap()
-    };
-    m_commandLists[m_currentBackBuffer]->SetDescriptorHeaps(2, heaps);
     InvalidatePipelineStateCache();
+    BindDescriptorHeaps(m_commandLists[m_currentBackBuffer].Get());
 
     // Rebind back buffer render targets, viewport, and scissor
     // (OM state is lost after command list reset)
@@ -1323,13 +1404,8 @@ namespace t850 {
     if (frameOpen) {
       m_commandAllocators[m_currentBackBuffer]->Reset();
       m_commandLists[m_currentBackBuffer]->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr);
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-        m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      m_commandLists[m_currentBackBuffer]->SetDescriptorHeaps(2, heaps);
-      m_lastPSO = nullptr;
-      m_lastRootSig = nullptr;
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(m_commandLists[m_currentBackBuffer].Get());
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_commandList = m_commandLists[m_currentBackBuffer];
       static_cast<D3D12DeviceContext*>(T8DeviceContext)->m_topologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     }

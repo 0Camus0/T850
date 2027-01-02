@@ -25,6 +25,13 @@ public:
   void SetCachePath(const std::filesystem::path& cachePath);
   const std::filesystem::path& GetCachePath() const;
 
+#if defined(OS_IOS)
+  // iOS: base path = the app bundle resource directory (SDL_GetBasePath), cache path =
+  // the per-app Application Support directory (SDL_GetPrefPath("T850", "DayScene")).
+  // Safe to call before SDL_Init and idempotent; returns false if either is unavailable.
+  bool ConfigureiOSDefaultPaths();
+#endif
+
 #ifdef OS_WEB
   void SetWebAssets(const std::string& baseUrl, const std::vector<std::string>& paths);
 #endif

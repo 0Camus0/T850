@@ -78,6 +78,8 @@ struct RuntimeTelemetryJson {
 struct RuntimeConfigJson {
   std::optional<std::string> api;
   std::optional<std::string> webgpuShaderFlow;
+  std::optional<std::string> metalShaderFlow;
+  std::optional<std::string> target;
   std::optional<int> webgpuDeviceRecoveryAttempts;
   std::optional<int> width;
   std::optional<int> height;
@@ -132,6 +134,15 @@ struct RuntimeConfigJson {
   std::optional<float> orbitYaw;
   std::optional<std::string> sceneProfile;
   std::optional<std::string> postProcessMode;
+
+  // Launcher-state keys written by scripts/Launcher*.ps1. The runtime ignores their values,
+  // but accepts them so the checked-in config.json loads via --config (and on iOS, where the
+  // bundled config.json is read at startup).
+  std::optional<std::string> targetPlatform;
+  std::optional<std::string> architecture;
+  std::optional<std::string> configuration;
+  std::optional<std::string> androidDeviceSerial;
+  std::optional<std::string> webBrowser;
 
   std::optional<DisplayJson> display;
   std::optional<ReplaySnapshotJson> replaySnapshot;

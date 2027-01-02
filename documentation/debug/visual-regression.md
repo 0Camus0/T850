@@ -146,7 +146,16 @@ At default five seconds, the timed dump occurs at deterministic frame 300. This 
 | `scene-template-nexus` | SceneTemplate + Nexus | skip when two source models are missing |
 | `voxel-streaming` | VoxelScene + generated mutable chunks | four APIs; persisted user edits are disabled in regression mode |
 
-The 2 GiB Quadro P620 audit machine records two Q3 Vulkan cases as `skipped_hardware_limit`. Nexus records four `skipped_missing_assets` entries for `nexus_wars_terrain.glb` and `marine.glb`.
+The Vulkan Q3 VRAM gate reads the display-class registry value
+`HardwareInformation.qwMemorySize` (64-bit bytes) under
+`HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<nnnn>`
+and chooses the largest adapter; `HardwareInformation.MemorySize` is the older fallback.
+It does not use `Win32_VideoController.AdapterRAM`, which is a 32-bit value capped just under
+4 GiB and could skip a 12 GB Vulkan adapter. If no adapter memory can be read, the size is
+unknown and the case runs instead of being skipped. The manifest records the detected bytes and
+source (`AdapterMemoryBytes`, `AdapterMemorySource`). The 2 GiB Quadro P620 audit machine records
+two Q3 Vulkan cases as `skipped_hardware_limit`. Nexus records four `skipped_missing_assets`
+entries for `nexus_wars_terrain.glb` and `marine.glb`.
 
 A skip is not a pass.
 
@@ -242,6 +251,20 @@ Each capture checks:
 - SHA-256 of retained backbuffer.
 
 Invalid output becomes `invalid_capture`, `failed`, or `timeout`, increments failure count, and makes the script exit 1.
+The manifest is written with the record before an uncaught throw, so a timeout without
+`-ContinueOnError` still leaves `manifest.json` containing `Status=timeout` and the script exits
+non-zero; with `-ContinueOnError` the matrix finishes and the final summary exits 1 when any
+failure was recorded.
+
+The scripts support Windows PowerShell 5.1 and PowerShell 7. The capture script caches the
+process handle (`$null = $process.Handle`) before waiting so `ExitCode` is not empty in 5.1, and
+a timeout stops the started process tree by saved PID (`taskkill /PID <pid> /T /F`, with a
+single-process `Kill()` fallback) instead of the PowerShell-7-only `Process.Kill($true)`.
+`taskkill.exe` runs with a function-local `$ErrorActionPreference = 'Continue'` so stderr from an
+already-exited process cannot become a terminating `NativeCommandError` in Windows PowerShell
+5.1 with a script-level `Stop`. The wait after the tree stop is bounded (10 s): if the process
+is still running the script warns, adds `Process <pid> is still running after tree stop.` to the
+timeout record's `Error`, and continues with the normal timeout failure.
 
 Manifest records:
 
@@ -249,8 +272,25 @@ Manifest records:
 - Git commit/dirty status;
 - executable path/SHA-256;
 - dimensions/time/fixed delta/replay source;
-- APIs and GPU info;
+- APIs, GPU info, detected adapter memory bytes/source;
 - every capture status, args, duration, image stats/hash, logs/errors, source dump, and skip details.
+
+### Windows PowerShell 5.1 and PowerShell 7
+
+Both shells must run the baseline scripts. From the source root, after building x64 Release:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\CaptureVisualBaselines.ps1 -RunSet candidate -Cases voxel-streaming -Apis d3d11 -Force -OutputRoot .\build\baseline-ps51
+pwsh -NoProfile -File .\scripts\CaptureVisualBaselines.ps1 -RunSet candidate -Cases voxel-streaming -Apis d3d11 -Force -OutputRoot .\build\baseline-ps7
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\build\baseline-ps51\candidate -CandidateRoot .\build\baseline-ps7\candidate -OutputPath .\build\baseline-ps51-vs-ps7.json
+pwsh -NoProfile -File .\scripts\CompareVisualBaselines.ps1 -ReferenceRoot .\build\baseline-ps51\candidate -CandidateRoot .\build\baseline-ps7\candidate -OutputPath .\build\baseline-ps51-vs-ps7-pwsh.json
+```
+
+Expected: captures report `ExitCode=0` in `capture.json` and `Failed=0`; both comparisons report
+`Comparison failures=0 compared=1 not_comparable=0 missing_candidate=0`, exit 0. Passing
+`-TimeoutSeconds 0` exercises the timeout path (`manifest.json` `Status=timeout`, exit 1) in
+either shell. Without `-ContinueOnError` the manifest contains the timeout record before the
+script throws; with `-ContinueOnError` the matrix completes and the final summary exits 1.
 
 ## Compare Reference and Candidate
 
@@ -288,9 +328,23 @@ Parameters:
 | `-Cases`, `-Apis` | filters |
 | `-OutputPath` | JSON report path |
 
-A candidate is missing when no matching captured case/API exists. Reference skips become `not_comparable` with their reference status.
+A candidate is missing when no matching captured case/API exists. Reference skips become `not_comparable` with their reference status. The report JSON records `Failures`, `Compared`, `NotComparable`, `MissingCandidate` and `NoComparisons`.
 
-Success is `Comparison failures=0` and exit 0.
+The final line is:
+
+```text
+[baseline] Comparison failures=<n> compared=<n> not_comparable=<n> missing_candidate=<n>
+```
+
+`compared` counts pairs that actually ran the PPM comparison; `not_comparable` counts reference
+skips; `missing_candidate` counts captured reference pairs with no captured candidate. Exit code
+is 0 only when `failures=0` and `compared>0`:
+
+- a `different` or `missing_candidate` pair increments `failures` and fails the run;
+- reference skips are counted in `not_comparable` and do not fail while at least one pair was
+  compared (documented reference skips are expected);
+- if `compared=0` (every selected pair is a reference skip, or filters select no pair), it is a
+  failure: `failures` is at least 1, a warning is printed, and the script exits 1.
 
 The 2026-08-19 final report has:
 
@@ -321,7 +375,27 @@ The Python engine compares common `.ppm` targets and reports:
 
 HTML report mode adds PPM heatmaps.
 
+For dumps from the `ios` target, the packed-emissive attachment is written as a raw
+`RT_Dump_GBuffer_Emissive.rgba` sidecar (no header) instead of a PPM; pass
+`--decode-ios-emissive` (accepted by `scripts/compare_dumps.py` and by the
+`t850_snapshot_mcp.py` `compare-frame`, `compare-snapshots`, `analyze-artifacts` and
+`generate-report` subcommands) to decode it with the CPU equivalent of
+`T850DecodeEmissive` before comparing it with a `macos` dump. A missing or invalid sidecar when
+decoding is requested is an error (`status` `missing_emissive_sidecar` / `invalid_emissive_sidecar`),
+even when no pixel differs. Final frame and deferred targets compare directly.
+
 Cross-API comparison can diagnose backend differences, but acceptance compares each API only to the same API.
+
+For fragment-depth changes (`SV_Depth`/`gl_FragDepth`/`frag_depth` removed or moved), also
+report the count of pixels whose maximum channel delta exceeds 2/255 and 8/255 per target, as
+described in the `t850-visual-regression` skill. Match the `NOISE_RAW(4x4)` log line between
+baseline and candidate on macOS Metal, use `--backyard-spawn-seed 1` for repeatable scene 7
+dumps, and compare a repeated reference run for scene 8. When testing the alpha-mask variant
+(`ShaderKey::NO_ALPHA_TEST`), cutout/MASK materials must keep the discard branch on the old
+variant and stay identical; opaque/BLEND scenes keep the same depth and shadow-map depth but
+their G-buffer color/normal targets can differ by small shader-reassociation deltas (report
+changed, >2/255 and >8/255 counts per target; scene 2 has MASK cutouts, scene 1 is all
+OPAQUE).
 
 ## Difference Diagnosis
 

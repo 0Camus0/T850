@@ -3207,8 +3207,9 @@ namespace {
 }
 
 void SandboxScene::InitVars() {
-
-
+  m_assetsCreated = false;
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
 
   // Free camera
   Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 0.1f, 5000.0f);
@@ -5617,11 +5618,15 @@ void SandboxScene::UpdateNavTestAgents(float dtSecs) {
 }
 
 void SandboxScene::CreateAssets() {
+  m_assetsCreated = false;
   if (!m_renderGraph.Load("Scenes/SandboxScene_RenderGraph.json")) {
     T8_LOG_ERROR("[SandboxScene] Failed to load render graph");
     return;
   }
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp)) {
+    T8_LOG_ERROR("[SandboxScene] Failed to create render graph targets");
+    return;
+  }
 
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
@@ -5839,6 +5844,7 @@ void SandboxScene::CreateAssets() {
       }
     }
   }
+  m_assetsCreated = true;
 }
 
 void SandboxScene::OnLoadScene() {
@@ -5857,6 +5863,7 @@ void SandboxScene::ResetViewInput() {
 }
 
 void SandboxScene::DestroyAssets() {
+  m_assetsCreated = false;
   SceneProp.SSAOKernel.Destroy();
   bool hasPhysicsLinks = m_floorBody.IsValid();
   const int meshCount = (std::max)(m_meshCount, Meshes[0].pBase ? 1 : 0);
@@ -5950,13 +5957,22 @@ void SandboxScene::DestroyAssets() {
   m_navMesh.Clear();
   m_navMeshBuildAttempted = false;
   PrimitiveMgr.DestroyPrimitives();
-  pFramework->pVideoDriver->DestroyRTs();
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  // Same ordering as DayScene::DestroyAssets: graph-owned compute
+  // pipelines/buffers first, while the driver is still alive.
+  if (pFramework && pFramework->pVideoDriver)
+    m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
+  if (pFramework && pFramework->pVideoDriver)
+    pFramework->pVideoDriver->DestroyRTs();
 }
 
 void SandboxScene::OnUpdate(float _DtSecs) {
   T8_TELEMETRY_SCOPE("sandbox.update");
   DtSecs = _DtSecs;
   SceneProp.FrameDeltaSec = DtSecs;
+  if (!m_assetsCreated)
+    return;
   {
     T8_TELEMETRY_SCOPE("sandbox.update.ragdoll_admin");
     if (!m_ragdollConfigSpeedApplied && g_config.ragdollSimulationSpeedIndex >= 0) {
@@ -15487,6 +15503,7 @@ void SandboxScene::LoadSandboxProfile(bool embeddedInScene) {
 
   const t850::SandboxProfileDesc* baseProfile = nullptr;
   const t850::SandboxProfileDesc* runtimeProfile = nullptr;
+  bool runtimeProfileFallback = false;
   int bestRuntimeScore = -1;
   for (const auto& profile : m_controlSetup.descriptor.profiles) {
     const bool modelSpecific = !profile.model.empty();
@@ -15502,10 +15519,12 @@ void SandboxScene::LoadSandboxProfile(bool embeddedInScene) {
       continue;
     }
 
-    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey);
+    bool usedFallback = false;
+    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey, &usedFallback);
     if (score > bestRuntimeScore) {
       bestRuntimeScore = score;
       runtimeProfile = &profile;
+      runtimeProfileFallback = usedFallback;
     }
   }
 
@@ -15513,13 +15532,37 @@ void SandboxScene::LoadSandboxProfile(bool embeddedInScene) {
   if (runtimeProfile && runtimeProfile != baseProfile) ApplySandboxProfileState(*runtimeProfile);
   CaptureSandboxProfileState(m_profileSavedState);
 
+  const t850::SandboxProfileDesc* appliedProfile = nullptr;
+  bool appliedFallback = false;
+  if (runtimeProfile && runtimeProfile != baseProfile) {
+    appliedProfile = runtimeProfile;
+    appliedFallback = runtimeProfileFallback;
+  } else if (baseProfile) {
+    appliedProfile = baseProfile;
+  }
+  const std::string profileScope = embeddedInScene ? m_loadedEditorScenePath : m_profileModelKey;
+  const char* appliedName = "";
+  if (appliedProfile) appliedName = appliedProfile->name.empty() ? "<unnamed>" : appliedProfile->name.c_str();
+
   const auto& runtime = t850::GetRuntimeProfileInfo();
-  T8_LOG_INFO("[SandboxScene] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d",
-              embeddedInScene ? m_loadedEditorScenePath.c_str() : m_profileModelKey.c_str(),
+  T8_LOG_INFO("[SandboxScene] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d applied='%s' fallback=%d",
+              profileScope.c_str(),
               runtime.recommendedProfile.c_str(),
               runtime.platform.c_str(),
               runtime.architecture.c_str(),
-              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0);
+              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0,
+              appliedName, appliedFallback ? 1 : 0);
+
+  const auto& profiles = m_controlSetup.descriptor.profiles;
+  if (!profiles.empty() && !baseProfile && !runtimeProfile) {
+    std::string names;
+    for (const auto& profile : profiles) {
+      if (!names.empty()) names += ", ";
+      names += profile.name.empty() ? std::string("<unnamed>") : profile.name;
+    }
+    T8_LOG_INFO("[SandboxScene] WARNING: No scene profile applied for platform '%s' (scope='%s'); profiles: %s",
+                runtime.platform.c_str(), profileScope.c_str(), names.c_str());
+  }
 }
 
 void SandboxScene::SaveSandboxProfile() {
@@ -15600,6 +15643,8 @@ void SandboxScene::SaveSandboxProfile() {
 void SandboxScene::OnDraw() {
   T8_TELEMETRY_SCOPE("sandbox.draw");
   SceneProp.ShowCullingDebug = m_showCullStats;
+  if (!m_assetsCreated)
+    return;
   static float sLuminanceReadbackAccum = 0.0f;
   if (g_sandboxConsoleOpen && SceneProp.DebugLuminanceEnabled) {
     sLuminanceReadbackAccum += DtSecs;

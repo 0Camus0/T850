@@ -1,0 +1,17 @@
+{
+  "api": "metal",
+  "metalShaderFlow": "auto",
+  "postProcessMode": "compute",
+  "display": {
+    "width": 1280,
+    "height": 720,
+    "fullscreen": false,
+    "scene": 7,
+    "title": "T850 macOS"
+  },
+  "devTools": {
+    "logLevel": "info",
+    "logToFile": true,
+    "logFile": "logs/T850.log"
+  }
+}

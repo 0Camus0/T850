@@ -823,11 +823,13 @@ float SampleLightmap(VS_OUTPUT input)
 
 void ApplyAlphaMask(inout float4 color)
 {
+#ifndef NO_ALPHA_TEST
     if (AlphaParams.x > 0.5f && AlphaParams.x < 1.5f) {
         if (color.a < AlphaParams.y)
             discard;
         color.a = 1.0f;
     }
+#endif
 }
 
 float GetPackedLightRadius(int i)
@@ -1059,7 +1061,6 @@ struct FS_OUT{
     float4 color4 : SV_TARGET4;
     float4 color5 : SV_TARGET5;
     float4 color6 : SV_TARGET6;
-    float  depth  : SV_Depth;
 };
 
 FS_OUT FS(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
@@ -1093,25 +1094,22 @@ FS_OUT FS(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace)
     float packedMaterial = clearcoatRoughness * 0.5f + (MaterialParams.z > 0.5f ? 0.5f : 0.0f);
     float lightmap = SampleLightmap(input);
     fout.color3 = float4(EncodeOctahedralNormal(geoNormal), saturate(lightmap), packedMaterial);
-    fout.depth = input.Pos.z / input.Pos.w;
     fout.color4 = float4(SampleEmissive(input, uv), 0.0f);
     fout.color5 = float4(sheenColor, sheenRoughness);
     fout.color6 = float4(dielectricF0, occlusion);
     return fout;
 }
 #elif defined(SHADOW_MAP_PASS)
-float FS(VS_OUTPUT input) : SV_Depth
+void FS(VS_OUTPUT input)
 {
     float4 color = SampleBaseColor(GetTexCoord(input, TexCoordSets.x));
     ApplyAlphaMask(color);
-    return input.Pos.z / input.Pos.w;
 }
 #elif defined(DEPTH_PRE_PASS)
-float FS(VS_OUTPUT input) : SV_Depth
+void FS(VS_OUTPUT input)
 {
     float4 color = SampleBaseColor(GetTexCoord(input, TexCoordSets.x));
     ApplyAlphaMask(color);
-    return input.Pos.z / input.Pos.w;
 }
 #else
 float4 FS(VS_OUTPUT input, bool isFrontFace : SV_IsFrontFace) : SV_TARGET

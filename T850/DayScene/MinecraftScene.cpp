@@ -44,11 +44,23 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+
 #include <utility>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <chrono>
+
+namespace {
+struct OwnedRenderMeshDeleter {
+  void operator()(t850::RenderMesh* mesh) const {
+    if (!mesh) return;
+    mesh->Destroy();
+    delete mesh;
+  }
+};
+}  // namespace
 
 using namespace t850;
 using std::string;
@@ -1483,7 +1495,7 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
   }
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1492,7 +1504,6 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1515,7 +1526,8 @@ void MinecraftScene::CreateMobMesh(int mobIndex) {
     }
   }
   const int meshIndex = m_mobMeshStartIndex + mobIndex;
-  Meshes[meshIndex].CreateInstance(mesh, &VP);
+  Meshes[meshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[meshIndex].SetVisible(mobIndex < m_mobCount);
   UpdateMobInstance(mobIndex);
   if (hasGlowingEyes && mobIndex == 0) {
@@ -1699,7 +1711,7 @@ void MinecraftScene::CreateWeaponMesh() {
   finalGeometry.Subsets.push_back(subset);
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1708,7 +1720,6 @@ void MinecraftScene::CreateWeaponMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1726,7 +1737,8 @@ void MinecraftScene::CreateWeaponMesh() {
       }
     }
   }
-  Meshes[m_weaponMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_weaponMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_weaponMeshIndex].SetVisible(false);
 }
 
@@ -1913,7 +1925,7 @@ void MinecraftScene::CreateStructureDecorationMesh() {
   finalGeometry.Subsets.push_back(subset);
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -1922,7 +1934,6 @@ void MinecraftScene::CreateStructureDecorationMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -1937,7 +1948,8 @@ void MinecraftScene::CreateStructureDecorationMesh() {
       }
     }
   }
-  Meshes[m_structureMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_structureMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_structureMeshIndex].Update();
   T8_LOG_INFO("[Minecraft] Structure decorations ready: boxes=%zu", boxCount);
 }
@@ -2118,7 +2130,7 @@ void MinecraftScene::CreateTorchBaseMesh() {
   }
   db.MeshInfo.push_back(std::move(finalGeometry));
 
-  RenderMesh* mesh = new RenderMesh();
+  std::unique_ptr<RenderMesh, OwnedRenderMeshDeleter> mesh(new RenderMesh());
   mesh->SetEngineContext(pEngineContext);
   mesh->SetSceneProps(&SceneProp);
   mesh->xFile = new xF::XDataBase(std::move(db));
@@ -2127,7 +2139,6 @@ void MinecraftScene::CreateTorchBaseMesh() {
   mesh->m_asset = MeshAssetCache::Get().Acquire(mesh->m_sourcePath, &created);
   mesh->Create();
   if (mesh->Info.empty()) {
-    delete mesh;
     return;
   }
   for (auto& info : mesh->Info) {
@@ -2146,7 +2157,8 @@ void MinecraftScene::CreateTorchBaseMesh() {
     }
   }
 
-  Meshes[m_torchMeshIndex].CreateInstance(mesh, &VP);
+  Meshes[m_torchMeshIndex].CreateInstance(mesh.get(), &VP);
+  mesh.release();
   Meshes[m_torchMeshIndex].SetVisible(true);
   Meshes[m_torchMeshIndex].Update();
   T8_LOG_INFO(
@@ -2402,12 +2414,14 @@ void MinecraftScene::BuildChunkMesh(int cx, int cz) {
       Meshes[idx].pBase->Destroy();
       delete Meshes[idx].pBase;
     }
-    mesh = new t850::MutableMesh();
-    mesh->SetEngineContext(pEngineContext);
-    mesh->SetSceneProps(&SceneProp);
-    mesh->Create();
+    std::unique_ptr<t850::MutableMesh> ownedMesh(new t850::MutableMesh());
+    ownedMesh->SetEngineContext(pEngineContext);
+    ownedMesh->SetSceneProps(&SceneProp);
+    ownedMesh->Create();
+    mesh = ownedMesh.get();
     Meshes[idx].CreateInstance(mesh, &VP);
     Meshes[idx].SetTexture(m_atlasTexture, 0);
+    ownedMesh.release();
   }
 
   std::string error;
@@ -2889,12 +2903,14 @@ void MinecraftScene::UploadChunkMesh(PendingChunk& pc) {
       Meshes[idx].pBase->Destroy();
       delete Meshes[idx].pBase;
     }
-    mesh = new t850::MutableMesh();
-    mesh->SetEngineContext(pEngineContext);
-    mesh->SetSceneProps(&SceneProp);
-    mesh->Create();
+    std::unique_ptr<t850::MutableMesh> ownedMesh(new t850::MutableMesh());
+    ownedMesh->SetEngineContext(pEngineContext);
+    ownedMesh->SetSceneProps(&SceneProp);
+    ownedMesh->Create();
+    mesh = ownedMesh.get();
     Meshes[idx].CreateInstance(mesh, &VP);
     Meshes[idx].SetTexture(m_atlasTexture, 0);
+    ownedMesh.release();
   }
   std::string error;
   if (!pc.meshSnapshot || !mesh->ReplaceSnapshot(std::move(*pc.meshSnapshot), &error, false)) {
@@ -3406,6 +3422,10 @@ bool MinecraftScene::QueryTriggerTouch(const t850::CharacterTriggerQuery& query,
 
 // ── Scene lifecycle ──────────────────────────────────────────────────
 void MinecraftScene::InitVars() {
+  // Drop stale counts from a previous load so OnUpdate()/OnDraw() never
+  // walk freed meshes after a failed LoadAuthoredScene().
+  m_renderMeshCount = 0;
+  m_meshCount = 0;
   if (!g_config.sceneFilePath.empty())
     m_sceneFilePath = g_config.sceneFilePath;
   if (!LoadAuthoredScene())
@@ -3479,23 +3499,35 @@ void MinecraftScene::InitVars() {
     SceneProp.SSAOKernel.Update();
   }
 
-  auto initCamera = [](const t850::scene::SceneCameraDesc& source, Camera& camera) {
+#if defined(OS_IOS)
+  float viewportAspect = 16.0f / 9.0f;
+  if (pFramework && pFramework->pVideoDriver &&
+      pFramework->pVideoDriver->width > 0 && pFramework->pVideoDriver->height > 0) {
+    viewportAspect = static_cast<float>(pFramework->pVideoDriver->width) /
+                     static_cast<float>(pFramework->pVideoDriver->height);
+  } else if (g_config.width > 0 && g_config.height > 0) {
+    viewportAspect = static_cast<float>(g_config.width) / static_cast<float>(g_config.height);
+  }
+#else
+  const float viewportAspect = 16.0f / 9.0f;
+#endif
+  auto initCamera = [viewportAspect](const t850::scene::SceneCameraDesc& source, Camera& camera) {
     const XVECTOR3 eye(source.position.x, source.position.y, source.position.z, 1.0f);
     if (source.type == 1)
       camera.InitOrtho(eye, source.ortho_w, source.ortho_h,
                        source.near_plane, source.far_plane, true);
     else
-      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), 16.0f / 9.0f,
+      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), viewportAspect,
                              source.near_plane, source.far_plane, true);
     camera.SetLookAt(XVECTOR3(source.target.x, source.target.y, source.target.z, 1.0f));
   };
-  auto initLightCamera = [](const t850::scene::SceneLightCameraDesc& source, Camera& camera) {
+  auto initLightCamera = [viewportAspect](const t850::scene::SceneLightCameraDesc& source, Camera& camera) {
     const XVECTOR3 eye(source.position.x, source.position.y, source.position.z, 1.0f);
     if (source.type == 1)
       camera.InitOrtho(eye, source.ortho_w, source.ortho_h,
                        source.near_plane, source.far_plane, true);
     else
-      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), 16.0f / 9.0f,
+      camera.InitPerspective(eye, Deg2Rad(source.fov_deg), viewportAspect,
                              source.near_plane, source.far_plane, true);
     camera.SetLookAt(XVECTOR3(source.target.x, source.target.y, source.target.z, 1.0f));
   };
@@ -3530,6 +3562,7 @@ void MinecraftScene::InitVars() {
 
   ActiveCam = &Cam;
   SceneProp.AddCamera(ActiveCam);
+  SceneProp.AddCamera(&SpectatorCam);
   SceneProp.pCullingCamera = &Cam;
   SceneProp.AddLightCamera(&LightCam);
 
@@ -3715,7 +3748,10 @@ void MinecraftScene::CreateAssets() {
     T8_LOG_ERROR("[Minecraft] Render graph configure failed: %s", cfgError.c_str());
     return;
   }
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp)) {
+    T8_LOG_ERROR("[Minecraft] Failed to create render graph targets");
+    return;
+  }
 
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
@@ -3834,6 +3870,10 @@ void MinecraftScene::DestroyAssets() {
   if (m_voxelDebugVB) { m_voxelDebugVB->release(); m_voxelDebugVB = nullptr; }
   if (m_voxelDebugIB) { m_voxelDebugIB->release(); m_voxelDebugIB = nullptr; }
   PrimitiveMgr.DestroyPrimitives();
+  // DestroyPrimitives() freed the quad PrimitiveBases; the per-mesh loop
+  // above already nulled Meshes[i].pBase for i < m_renderMeshCount.
+  for (auto& instance : Quads) instance.pBase = nullptr;
+  m_meshCount = 0;
   if (pFramework && pFramework->pVideoDriver) {
     m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   }
@@ -4556,7 +4596,10 @@ void MinecraftScene::ApplyShadowSettings() {
         T8_LOG_ERROR("[Minecraft] Reconfigure failed: %s", cfgError.c_str());
         return;
       }
-      m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+      if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp)) {
+        T8_LOG_ERROR("[Minecraft] Failed to recreate render graph targets after shadow reconfigure");
+        return;
+      }
       t850::sandbox::RefreshDeferredPassHandles(
         m_renderGraph, GBufferPass, DeferredPass, Extra16FPass, DepthPass,
         ShadowAccumPass, ExtraHelperPass, BloomAccumPass,

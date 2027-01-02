@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -25,6 +26,7 @@ struct ManifestEntry {
   std::string vertexShader;
   std::string fragmentShader;
   std::vector<std::string> defines;
+  std::optional<std::string> target;
 };
 
 struct ComputeManifestEntry {
@@ -34,6 +36,7 @@ struct ComputeManifestEntry {
   std::string entryPoint;
   std::string permutation;
   std::vector<std::string> defines;
+  std::optional<std::string> target;
 };
 
 struct Manifest {
@@ -56,10 +59,12 @@ struct Entry {
   std::string entryPoint;
   std::string permutationName;
   std::vector<std::string> defines;
+  std::string target;
 };
 
 std::mutex g_mutex;
 bool g_enabled = false;
+std::string g_target;
 std::filesystem::path g_outputPath;
 std::map<std::string, Entry> g_entries;
 
@@ -146,6 +151,9 @@ std::string EntryToJson(const Entry& entry) {
     out << "      \"vertexShader\": \"" << JsonEscape(entry.vertexShader) << "\",\n";
     out << "      \"fragmentShader\": \"" << JsonEscape(entry.fragmentShader) << "\",\n";
   }
+  if (!entry.target.empty()) {
+    out << "      \"target\": \"" << JsonEscape(entry.target) << "\",\n";
+  }
   out << "      \"defines\": [";
   for (size_t i = 0; i < entry.defines.size(); ++i) {
     if (i > 0) out << ", ";
@@ -175,6 +183,11 @@ bool IsEnabled() {
   return g_enabled;
 }
 
+void SetTarget(std::string target) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_target = std::move(target);
+}
+
 void Record(const ShaderKey& key,
             const std::string& vertexShader,
             const std::string& fragmentShader,
@@ -190,6 +203,7 @@ void Record(const ShaderKey& key,
   entry.vertexShader = vertexShader;
   entry.fragmentShader = fragmentShader;
   entry.defines = ParseDefines(defines);
+  entry.target = g_target;
   g_entries[entry.keyHex] = std::move(entry);
 }
 
@@ -207,6 +221,7 @@ void RecordCompute(const std::string& computeShader,
   entry.entryPoint = entryPoint;
   entry.permutationName = permutationName.empty() ? "base" : permutationName;
   entry.defines = NormalizeDefines(defines);
+  entry.target = g_target;
   entry.identity = entry.computeShader + ":" + entry.entryPoint + ":" + entry.permutationName;
   const auto existing = g_entries.find(entry.identity);
   if (existing != g_entries.end()) {

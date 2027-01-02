@@ -118,6 +118,9 @@ namespace t850 {
                          const std::vector<ComputeBindingDesc>& bindings,
                          uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) override;
     bool ReadComputeBuffer(ComputeBuffer& buffer, void* destination, size_t byteCount) override;
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override;
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override;
     // One persistent, grow-only SSBO that carries the inline buffer bindings (body lists and
     // velocities) the fluid solver passes without a ComputeBuffer object.
     GLuint EnsureInlineStorageBuffer(uint32_t byteCount, const void* data);
@@ -130,13 +133,27 @@ namespace t850 {
     // frame, so they are read once and reused.
     struct ComputeLimits {
       uint32_t maxWorkGroups[3] = {65535u, 65535u, 65535u};
+      uint32_t maxWorkGroupSize[3] = {1024u, 1024u, 64u};
+      uint32_t maxWorkGroupInvocations = 1024u;
       uint32_t maxTextureUnits = 16u;
       uint32_t maxImageUnits = 8u;
       uint32_t maxStorageBlocks = 8u;
+      uint32_t maxStorageBindings = 8u;
       uint32_t uniformBufferAlignment = 256u;
       bool initialized = false;
     };
-    const ComputeLimits& ComputeLimitsCached();
+    const ComputeLimits& ComputeLimitsCached() const;
+    // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS (cached above); GLES 3.1's
+    // minimum is 4, so this is not floored at the BaseDriver default of 8.
+    uint32_t MaxComputeStorageBuffersPerStage() const override {
+      return ComputeLimitsCached().maxStorageBlocks;
+    }
+    // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS (cached above): the valid SSBO binding
+    // points are 0 .. count-1; a kernel binding index must be below this, independent
+    // of how many SSBO blocks the stage declares.
+    uint32_t MaxComputeStorageBufferBindings() const override {
+      return ComputeLimitsCached().maxStorageBindings;
+    }
 #endif
 	void SetCullFace(FaceCulling state) override;
 #ifdef T850_RENDER_TRACE
@@ -179,7 +196,7 @@ namespace t850 {
         bool m_computeTexturesSupported = false;
         GLuint m_inlineStorageBuffer = 0;
         uint32_t m_inlineStorageBytes = 0;
-        ComputeLimits m_computeLimits;
+        mutable ComputeLimits m_computeLimits;
         GLuint m_dispatchConstantsBuffer = 0;
         uint32_t m_dispatchConstantsCapacity = 0;
         uint32_t m_dispatchConstantsOffset = 0;

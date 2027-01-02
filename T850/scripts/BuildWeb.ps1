@@ -47,6 +47,7 @@ function Invoke-LoggedNativeCommand {
     $startInfo.CreateNoWindow = $true
     $process = [Diagnostics.Process]::Start($startInfo)
     try {
+        $null = $process.Handle
         $process.WaitForExit()
         if ($process.ExitCode -ne 0) {
             if (Test-Path -LiteralPath $LogPath) { Get-Content -LiteralPath $LogPath -Tail 30 }

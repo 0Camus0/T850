@@ -560,6 +560,12 @@ void ResolveAllImages(const Document& doc,
   // Phase 3: Serial GPU upload + driver cache insertion
   T8_CPU_WORK("gpu.upload_batch");
   T8_UPLOAD_SOURCE(RuntimeTelemetry::UploadSource::AssetLoad);
+  // LoadingProgress::SetDetail can throw LoadingCancelled during a quit-during-load; end the
+  // driver's upload batch on every exit path.
+  struct UploadBatchGuard {
+    BaseDriver* driver = nullptr;
+    ~UploadBatchGuard() { if (driver) driver->EndResourceUploadBatch(); }
+  } uploadBatchGuard{g_pBaseDriver};
   if (g_pBaseDriver)
     g_pBaseDriver->BeginResourceUploadBatch();
   for (int i = 0; i < numImages; i++) {
@@ -567,8 +573,10 @@ void ResolveAllImages(const Document& doc,
                                ": uploading " + (results[i].keyName.empty() ? ImageProgressLabel(doc, i) : results[i].keyName));
     uploadImage(i);
   }
-  if (g_pBaseDriver)
+  if (g_pBaseDriver) {
     g_pBaseDriver->EndResourceUploadBatch();
+    uploadBatchGuard.driver = nullptr;
+  }
 
   T8_LOG_INFO("[glTF] Image resolution complete: %d images", numImages);
 }

@@ -35,14 +35,25 @@
 #include <utils/DeviceInfo.h>
 #include <debug/Profiler.h>
 #include <debug/RuntimeTelemetry.h>
+#include <debug/LoadingProgress.h>
 #include <navigation/NavigationSystem.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <csignal>
 #include <string>
 
 namespace {
+  volatile std::sig_atomic_t g_win32InterruptSignal = 0;
+  using Win32SignalHandler = void (*)(int);
+  Win32SignalHandler g_previousSigInt = SIG_DFL;
+  Win32SignalHandler g_previousSigTerm = SIG_DFL;
+
+  void Win32InterruptSignalHandler(int signalNumber) {
+    g_win32InterruptSignal = signalNumber;
+  }
+
   float NormalizeGamepadAxis(Sint16 value, Sint16 deadzone = 8000) {
     if (std::abs(value) <= deadzone) {
       return 0.0f;
@@ -354,6 +365,11 @@ namespace t850 {
 
   void Win32Framework::OnCreateApplication(ApplicationDesc desc) {
     aplicationDescriptor = desc;
+    if (desc.hiddenWindow) {
+      g_win32InterruptSignal = 0;
+      g_previousSigInt = std::signal(SIGINT, Win32InterruptSignalHandler);
+      g_previousSigTerm = std::signal(SIGTERM, Win32InterruptSignalHandler);
+    }
     InitGlobalThreadPool();
     RuntimeTelemetry::InitializeFromConfig(g_config);
     const navigation::NavigationBackendInfo navInfo = navigation::GetNavigationBackendInfo();
@@ -373,6 +389,11 @@ namespace t850 {
     m_inited = true;
   }
   void Win32Framework::OnDestroyApplication() {
+    if (aplicationDescriptor.hiddenWindow) {
+      std::signal(SIGINT, g_previousSigInt);
+      std::signal(SIGTERM, g_previousSigTerm);
+      g_win32InterruptSignal = 0;
+    }
     ReleaseMouseMode();
     ShutdownGamepads();
     std::string deviceFailure;
@@ -416,6 +437,7 @@ namespace t850 {
   void Win32Framework::UpdateApplication() {
     while (m_alive) {
       try {
+        if (pVideoDriver) pVideoDriver->WaitForFrameSlot();
         ProcessInput();
         pBaseApp->OnUpdate();
         if (m_deviceRecoveryPending) {
@@ -457,6 +479,18 @@ namespace t850 {
     return true;
   }
   void Win32Framework::ProcessInput() {
+    if (g_win32InterruptSignal != 0) {
+      const int signalNumber = static_cast<int>(g_win32InterruptSignal);
+      g_win32InterruptSignal = 0;
+      m_interrupted = true;
+      m_interruptReason = signalNumber == SIGINT ? "SIGINT"
+                        : signalNumber == SIGTERM ? "SIGTERM" : "signal";
+      T8_LOG_INFO("[Win32Framework] Interrupted by %s; closing", m_interruptReason);
+      ReleaseMouseMode();
+      m_alive = false;
+      LoadingProgress::RequestCancel();
+      return;
+    }
     pBaseApp->IManager.scrollDelta = 0.0f;
     SDL_Event       evento;
     while (SDL_PollEvent(&evento)) {
@@ -466,7 +500,10 @@ namespace t850 {
         if (t800key == T800K_ESCAPE) {
           // Modal UI (e.g. line-edit popup) consumes Escape; don't quit the app.
           if (!pBaseApp || !pBaseApp->IsModalActive()) {
+            m_interrupted = true;
+            m_interruptReason = "Escape";
             m_alive = false;
+            LoadingProgress::RequestCancel();
           }
         }
         if (t800key >= 0 && t800key < MAXKEYS)
@@ -481,8 +518,11 @@ namespace t850 {
       }break;
 
 	  case SDL_EVENT_QUIT: {
+      m_interrupted = true;
+      m_interruptReason = "window close";
       ReleaseMouseMode();
 		  m_alive = false;
+      LoadingProgress::RequestCancel();
 	  }break;
 
       case SDL_EVENT_WINDOW_FOCUS_LOST:
@@ -575,8 +615,11 @@ namespace t850 {
     RefreshGamepadState();
     if (pBaseApp->IManager.Gamepad.backPressed) {
       T8_LOG_INFO("[Input] Gamepad View/Back requested app close");
+      m_interrupted = true;
+      m_interruptReason = "gamepad back";
       ReleaseMouseMode();
       m_alive = false;
+      LoadingProgress::RequestCancel();
       return;
     }
     UpdateMouseMode();
@@ -727,6 +770,11 @@ namespace t850 {
 	if (aplicationDescriptor.videoMode == t850::VideoMode::FULLSCREEN) {
 		flags |= SDL_WINDOW_FULLSCREEN;
 	}
+    // Compute-only self-tests create a hidden window; the D3D11/D3D12/WebGPU swap
+    // chains still attach to its HWND. Normal runs omit SDL_WINDOW_HIDDEN.
+    if (aplicationDescriptor.hiddenWindow) {
+      flags |= SDL_WINDOW_HIDDEN;
+    }
 
     if (api == GraphicsApi::OPENGL) {
 #if defined(USING_OPENGL)
@@ -750,6 +798,11 @@ namespace t850 {
     m_pWindow = SDL_CreateWindow(title.c_str(), aplicationDescriptor.width, aplicationDescriptor.height, flags);
     if (!m_pWindow) {
       printf("Window creation failed: %s\n", SDL_GetError());
+    } else {
+      const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(m_pWindow);
+      T8_LOG_INFO("[Win32Framework] Window hidden=%d (requested=%d)",
+                  (windowFlags & SDL_WINDOW_HIDDEN) ? 1 : 0,
+                  aplicationDescriptor.hiddenWindow ? 1 : 0);
     }
 
     // Enable text input so SDL_EVENT_TEXT_INPUT events are generated for ImGui text fields.

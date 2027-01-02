@@ -1,6 +1,6 @@
 # Dependency Map
 
-Status: verified against source on 2026-08-30.
+Status: verified against source on 2026-08-30; Apple targets, scene 8, sorted PBF, self-test event pump and local validation scripts refreshed 2026-12-31.
 
 This document cross-links the subsystem documentation and shows the major class/data dependencies between architecture, assets, rendering, animation, physics, navigation, editor authoring, and scene runtime.
 
@@ -14,6 +14,10 @@ This document cross-links the subsystem documentation and shows the major class/
 - [Debug and diagnostics](debug/diagnostics.md)
 - [Loading geometry](geometry/loading-geometry.md)
 - [Shader management](rendering/shader-management.md)
+- [Native Metal backend plan](rendering/metal-backend-plan.md)
+- [Native Metal shaders](rendering/metal-shaders.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
 - [Render graph](rendering/render-graph.md)
 - [Geometry rendering flow](rendering/geometry-rendering-flow.md)
 - [Textures, samplers, and IBL](rendering/textures-and-ibl.md)
@@ -36,11 +40,15 @@ This document cross-links the subsystem documentation and shows the major class/
 | Runtime/editor ImGui, docking, platform windows, or hosted scene panels | [FrameworkImGui runtime UI](editor/imgui-system.md) | [Input, camera, and controls](input/camera-and-controls.md), [Editor overview](editor/editor-overview.md), [Platform event loop](architecture/platform-event-loop.md), [Debug and diagnostics](debug/diagnostics.md) |
 | Mesh import or asset format conversion | [Loading geometry](geometry/loading-geometry.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Animation system](animation/animation-system.md), [Jolt physics](physics/jolt-physics.md), [NavMesh and Detour](navigation/navmesh-detour.md) |
 | Shader feature bits or passes | [Shader management](rendering/shader-management.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Render graph](rendering/render-graph.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md) |
+| Mesh shader pass outputs, fragment depth, alpha-mask variant (`NO_ALPHA_TEST`), or native Metal target shaders | [Shader management](rendering/shader-management.md), [Native Metal shaders](rendering/metal-shaders.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Render graph](rendering/render-graph.md), [Visual regression](debug/visual-regression.md) |
 | Texture loading, sampler state, IBL, or cubemap profiles | [Textures, samplers, and IBL](rendering/textures-and-ibl.md) | [Resource locator and cache paths](architecture/resource-locator.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [Scene format and runtime](scenes/scene-format-and-runtime.md) |
-| Render pass order or render targets | [Render graph](rendering/render-graph.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Shader management](rendering/shader-management.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Editor overview](editor/editor-overview.md) |
-| Draw-call behavior | [Geometry rendering flow](rendering/geometry-rendering-flow.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Loading geometry](geometry/loading-geometry.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md) |
-| Skeletal animation | [Animation system](animation/animation-system.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Jolt physics](physics/jolt-physics.md) |
-| Ragdoll or character physics | [Jolt physics](physics/jolt-physics.md) | [Animation system](animation/animation-system.md), [Scene format and runtime](scenes/scene-format-and-runtime.md), [Editor overview](editor/editor-overview.md) |
+| Render pass order, render targets, or unchanged shadow-map caching | [Render graph](rendering/render-graph.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Cascaded shadow maps](rendering/cascaded-shadow-maps.md), [Shader management](rendering/shader-management.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Debug and diagnostics](debug/diagnostics.md), [Editor overview](editor/editor-overview.md) |
+| D3D12 bind caches, descriptors, or offscreen compute dispatch | [Compute shader implementation](rendering/compute-shader-implementation.md) | [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [GPU resource lifetime](../.github/skills/t850-gpu-resource-lifetime/SKILL.md) |
+| Native Metal backend, Metal shaders, Vulkan/MoltenVK SPIR-V type-name rename, frames in flight, readback delivery, `--shaderFlow` | [Native Metal backend plan](rendering/metal-backend-plan.md) | [Native Metal shaders](rendering/metal-shaders.md), [macOS build and run](platform/macos.md), [iOS build and run](platform/ios.md), [Shader management](rendering/shader-management.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md), [Compute shader implementation](rendering/compute-shader-implementation.md) |
+| Frame queue depth (`T850_METAL_FRAMES`/`T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES`), `WaitForFrameSlot` early wait, frame-bound readback delivery, readback staging shutdown, quit during loading | [Platform event loop](architecture/platform-event-loop.md), [Compute shader implementation](rendering/compute-shader-implementation.md) | [Native Metal backend plan](rendering/metal-backend-plan.md), [macOS build and run](platform/macos.md), [Debug and diagnostics](debug/diagnostics.md), [Geometry rendering flow](rendering/geometry-rendering-flow.md), [GPU resource lifetime](../.github/skills/t850-gpu-resource-lifetime/SKILL.md) |
+| Draw-call behavior, shared frame constants (including shutdown release), or `MeshDrawStateTracker` state dedupe | [Geometry rendering flow](rendering/geometry-rendering-flow.md) | [Textures, samplers, and IBL](rendering/textures-and-ibl.md), [Loading geometry](geometry/loading-geometry.md), [Shader management](rendering/shader-management.md), [Render graph](rendering/render-graph.md), [GPU resource lifetime](../.github/skills/t850-gpu-resource-lifetime/SKILL.md) |
+| Skeletal animation or key-segment search | [Animation system](animation/animation-system.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Jolt physics](physics/jolt-physics.md) |
+| Ragdoll, character physics, or Q3 collision bounds | [Jolt physics](physics/jolt-physics.md) | [Animation system](animation/animation-system.md), [Scene format and runtime](scenes/scene-format-and-runtime.md), [Editor overview](editor/editor-overview.md) |
 | NavMesh authoring/runtime pathing | [NavMesh and Detour](navigation/navmesh-detour.md) | [Jolt physics](physics/jolt-physics.md), [Scene format and runtime](scenes/scene-format-and-runtime.md), [Editor overview](editor/editor-overview.md) |
 | Mutable meshes, voxels, chunks, streaming, or terrain persistence | [Mutable voxel terrain](terrain/voxel-terrain.md) | [Geometry rendering flow](rendering/geometry-rendering-flow.md), [Resource locator](architecture/resource-locator.md), [Input and camera](input/camera-and-controls.md) |
 | Editor panels or authoring workflow | [Editor overview](editor/editor-overview.md) | [Scene format and runtime](scenes/scene-format-and-runtime.md), subsystem doc for the authored feature |
@@ -48,7 +56,12 @@ This document cross-links the subsystem documentation and shows the major class/
 | Heightmap placement cells, blockouts, and buildability | [Placement grid](terrain/placement-grid.md) | [Heightmap terrain](terrain/heightmap-terrain.md), [Navigation](navigation/navmesh-detour.md), [Editor tutorials](tutorials/README.md) |
 | `.t8scene` schema or runtime loading | [Scene format and runtime](scenes/scene-format-and-runtime.md) | [SceneSetup descriptors](scenes/scene-setup-descriptors.md), [Editor overview](editor/editor-overview.md), [Render graph](rendering/render-graph.md), [Jolt physics](physics/jolt-physics.md), [NavMesh and Detour](navigation/navmesh-detour.md) |
 | Runtime control descriptors, `SceneProps` mappings, or profiles | [SceneSetup descriptors](scenes/scene-setup-descriptors.md) | [Scene format and runtime](scenes/scene-format-and-runtime.md), [FrameworkImGui runtime UI](editor/imgui-system.md), [Textures, samplers, and IBL](rendering/textures-and-ibl.md) |
-| Runtime diagnostics, frame dumps, telemetry, or profiling | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
+| Runtime diagnostics, frame dumps, telemetry, profiling, `SelfTestEvents`, or loading quit | [Debug and diagnostics](debug/diagnostics.md) | [Platform event loop](architecture/platform-event-loop.md), affected subsystem doc |
+| Documentation links or local documentation checks | [Verification gates](testing/verification.md) | `T850/scripts/validation/check_doc_links.py`, [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md) |
+| Backyard 8 fluid config, Android/Deck device overrides, Deck quality levels (`full`/`quality`/`balanced`/`fast`) or `restDensityScale` / water-level checks | [Screen-Space Fluid Rendering in Backyard Scene 8](scenes/backyard8-screen-space-fluid.md) | [Steam Deck Build and Deployment](platform/steam-deck.md), [t850-scene-runtime-controls](../.github/skills/t850-scene-runtime-controls/SKILL.md), [t850-deck-performance](../.github/skills/t850-deck-performance/SKILL.md), [t850-profiling](../.github/skills/t850-profiling/SKILL.md), [t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md) |
+| Backyard water simulation, VOF fluid kernels, or pressure solve | [Backyard water simulation](scenes/backyard-water-simulation.md) | [Compute shader implementation](rendering/compute-shader-implementation.md), [Shader management](rendering/shader-management.md), [Backyard water remaining work](scenes/backyard-water-remaining-work.md) |
+| Compute kernel HLSL, SPIR-V validity, or WebGPU compute pipeline fallback | [Compute shader implementation](rendering/compute-shader-implementation.md) | [t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md), [t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md), [t850-error-triage](../.github/skills/t850-error-triage/SKILL.md) |
+| Vulkan/D3D12 compute readback, frame slots, or GPU timestamp profiling | [Compute shader implementation](rendering/compute-shader-implementation.md), [GPU timestamp profiling](rendering/gpu-timestamp-profiling.md) | [Debug and diagnostics](debug/diagnostics.md), [Platform event loop](architecture/platform-event-loop.md), [GPU resource lifetime](../.github/skills/t850-gpu-resource-lifetime/SKILL.md) |
 
 ## High-level class dependencies
 
@@ -92,6 +105,8 @@ classDiagram
     +CreateRT()
     +PushRT()
     +PopRT()
+    +WaitForFrameSlot()
+    +FramesInFlight()
   }
   class RenderGraph {
     +Load()
@@ -261,7 +276,7 @@ flowchart TD
   ImGuiSystem --> Loading["LoadingProgress renderer"]
 ```
 
-GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API.
+GPU profiling follows the same composition pattern: `Profiler` owns API-neutral scope accounting and `ProfilerGpuBackend` owns timestamp resources for the selected API. The opt-in `GpuTimestampProfiler` owns completion-qualified whole-frame and pass batches; on Vulkan it ends the frame in `CompleteFrame` immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback. Frame-bound compute readbacks retire only after their frame slot was waited for (per-slot wait generations on Vulkan and Metal; D3D12 after `m_framesInFlight` completed frames once `WaitForFrameSlot` has run, never an earlier fence-status poll and never waiting in `Consume`); Vulkan and D3D12 release pending readback staging buffers in `DestroyDriver()` after the GPU is idle. `BaseDriver::FramesInFlight()` returns the configured queued-frame count (Vulkan/D3D12 `T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES` default 2 beside three swapchain images, Metal `T850_METAL_FRAMES`, WebGPU 3/6, immediate 1) and is the base for caller patience. `BaseDriver::WaitForFrameSlot()` is called before input by the Win32/Linux loops for D3D12/Vulkan/Metal and by `BeginFrame` (Android Vulkan waits in `BeginFrame`; WebGPU uses the no-op default); its early wait is telemetry scope `gpu.frame_slot_wait` (buffered and published at the next `BeginFrame` with an active telemetry frame, kept pending otherwise). On Vulkan the default `T850_VULKAN_FRAMES=2` puts scene 7's ball water level one frame earlier than `=3`/pre-change (like Metal; 6 % pixels, 0.09 % >8/255), so scene 7 Vulkan pictures compare byte-for-byte only with `T850_VULKAN_FRAMES=3`; scenes 0, 1, 2, 5, 6 are identical with 2 or 3 (all six with 3).
 
 Key documents:
 
@@ -336,11 +351,112 @@ flowchart LR
   Depth --> Dispatch
 ```
 
+D3D12 skips unchanged descriptor heaps, root signatures, PSOs and graphics root
+descriptor tables; the caches reset with the command list, a graphics root-signature
+change, a descriptor-heap change (tables) and `D3D12Driver::InvalidatePipelineStateCache()`.
+In `--offscreen` mode
+`DispatchCompute` accepts the shared offscreen target that `Clear()` and `PopRT()`
+leave current.
+
 Key documents:
 
 - [Compute shader implementation](rendering/compute-shader-implementation.md)
 - [Render graph](rendering/render-graph.md)
 - [Shader management](rendering/shader-management.md)
+
+## Sorted PBF (scene 8) dependency
+
+```mermaid
+flowchart LR
+  PbfFluid["PbfFluid::Step / StepSorted / ComputeAnisotropy / ComputeWhitewater"] --> Manifest["Shaders/compute_kernels.json: pbf_sort_* / pbf_sorted_* / pbf_unsort (29 PBF kernels)"]
+  Manifest --> SortedKernels["CS_PbfSort*.hlsl/.metal/.glsl + CS_PbfSorted*.hlsl/.metal/.glsl (solver, anisotropy/whitewater/diffuse, post-cull sync) + CS_PbfUnsort.*"]
+  PbfFluid --> Limits["BaseDriver::MaxComputeUAVs / MaxComputeStorageBuffersPerStage / MaxComputeDynamicStorageBuffersPerPipelineLayout / MaxComputeStorageBufferBindings / SupportsComputeStorageBindings / SupportsComputeThreadGroup"]
+  Limits --> Gate{"All 14 kernels fit limits before creation + pipelines exist + 64/256 threadgroups?"}
+  Gate -->|yes| Sorted["Sorted-by-cell substep (SortCells/Scatter, SortedDensity/Solve, Unsort, SortedVelocity) + post-cull Sync + sorted Anisotropy/Whitewater/Diffuse on the same sorted arrays (no grid clear/build)"]
+  Gate -->|no| Grid["Fixed-capacity grid substep (ClearGrid/BuildGrid, Density/Solve/UpdateVelocity) + grid Anisotropy/Whitewater/Diffuse"]
+  Sorted --> Scene8["Scene 8 (Backyard8)"]
+  Grid --> Scene8
+```
+
+Changing a sorted kernel's bindings, constants (36-DWORD `PbfConstants` for the
+ten solver kernels and post-cull sync, 16-DWORD `PbfAnisotropyConstants` for
+sorted anisotropy, 48-DWORD `PbfWhitewaterConstants` for sorted
+whitewater/diffuse), manifest or permutation entry, or threadgroup size (64
+particle, 256 scan) touches all three shader forms,
+`PbfFluid::CreatePipelines`/`StepSorted` plus
+`ComputeAnisotropy`/`ComputeWhitewater` for the post passes, the post-cull
+`CS_PbfSortedSync` dispatch in `Step`, and the `t850-compute-kernel` skill.
+The three sorted post passes read `CellStart`, `SortedPositions`, `SortedIds`
+and final `Velocities` by original id, bind no `GridBuffer`, and run only
+while `HasSortedPostState()` holds (the last substep finished sorted and the
+sorted capacity still matches the particle count); `CS_PbfSortedSync` refreshes
+`SortedPositions` from the culled `Positions` after `CS_PbfCull`, and a
+grid-fallback substep, particle-buffer rebuild or runtime rejection of a sorted
+post dispatch (logged once, sticky until `CreatePipelines` runs again) sends the
+anisotropy/whitewater calls back to the grid path. Widest sorted bindings are
+sorted whitewater (4 UAVs + 4 read-only buffers = 8 storage buffers, 4 dynamic
+read-only) and sorted solve/velocity (5 read-only buffers); changing a driver
+limit (`MaxComputeUAVs`, `MaxComputeStorageBuffersPerStage`, WebGPU's
+dynamic-storage-buffer override, `MaxComputeStorageBufferBindings` (GL
+`GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`, checked against the highest SSBO
+binding index), `SupportsComputeStorageBindings`, `SupportsComputeThreadGroup`)
+touches the sorted enablement gate. Scene 8 GUI/quick-action restarts store a
+pending request and re-seed at the start of the next `OnUpdate` after
+`FlushGPUResources()` (scene 7 defers GUI VOF rebuilds the same way), so no
+recorded frame command buffer references a destroyed surface RT. WebGPU
+compute pipeline creation uses a validation error scope
+(`WebGPUContext::Push/PopValidationErrorScope`) so a failed pipeline returns
+null without poisoning `WebGPUContext::Health`, and the grid fallback still
+builds; uncaptured device errors still stop the app.
+Scene 8 affected docs/skills:
+[compute shader implementation](rendering/compute-shader-implementation.md),
+[whitewater and reflections](scenes/backyard8-ssfr-whitewater.md),
+[native Metal shaders](rendering/metal-shaders.md),
+[t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md),
+[t850-change-self-check](../.github/skills/t850-change-self-check/SKILL.md),
+[t850-visual-regression](../.github/skills/t850-visual-regression/SKILL.md),
+[t850-profiling](../.github/skills/t850-profiling/SKILL.md).
+
+## Compute kernel SPIR-V validation
+
+```mermaid
+flowchart LR
+  HLSL["Assets/Shaders/CS_*.hlsl"] --> Script["scripts/validation/check_compute_spirv.py"]
+  Manifest["compute_kernels.json + shader_permutations.json (entry, permutations, defines, T850_SPIRV/T850_VULKAN)"] --> Script
+  Script --> Glslang["glslangValidator -D -V -S comp -e entry --auto-map-bindings --auto-map-locations -Od --target-env vulkan1.0"]
+  Glslang --> Val["spirv-val --target-env vulkan1.0"]
+  Val -->|exit 0| Pass["All CS_*.hlsl valid"]
+  Val -->|exit 1| Fail["Names the invalid shader"]
+  Script -->|tools missing| Skip["exit 77 SKIP (never PASS)"]
+```
+
+`check_compute_spirv.py` is the automated guard for the HLSL rule "no buffer or
+texture as a function parameter" and for any glslang `-Od` SPIR-V regression. It
+runs in the `steamdeck` CI job after installing `glslang-tools` and
+`spirv-tools`, and locally wherever the tools exist (`GLSLANG`/`SPIRV_VAL` or
+`PATH`; exit 77 is SKIP, not PASS). See
+[compute shader implementation](rendering/compute-shader-implementation.md) and
+[t850-compute-kernel](../.github/skills/t850-compute-kernel/SKILL.md).
+
+## Native Metal backend flow
+
+```mermaid
+flowchart LR
+  Options["--api metal / --api vulkan, --shaderFlow auto|metal|spirv"] --> MetalDriver["MetalDriver (macOS/iOS)"]
+  MetalDriver --> FrameSlot["FrameSlot: 16 MiB const ring + 4 MiB arg ring, wait/reuse serial"]
+  MetalDriver --> MetalShader["MetalShader: native MSL or HLSL -> SPIR-V -> MSL"]
+  MetalDriver --> MetalCompute["MetalCompute: pipelines, dispatch, readback tickets"]
+  MetalCompute --> Readback["ConsumeComputeReadback delivers on slot reuse"]
+  MetalDriver --> ImGuiMetal["ImGuiMetalBackend"]
+```
+
+Key documents and skill:
+
+- [Native Metal backend plan](rendering/metal-backend-plan.md)
+- [Native Metal shaders](rendering/metal-shaders.md)
+- [macOS build and run](platform/macos.md)
+- [iOS build and run](platform/ios.md)
+- [T850 Metal backend skill](../.github/skills/t850-metal-backend/SKILL.md)
 
 ## Editor-to-runtime scene flow
 

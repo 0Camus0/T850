@@ -201,7 +201,7 @@ namespace t850 {
 
     const bool ortho = mainCamera.Ortho;
     const float aspect = mainCamera.AspectRatio > 0.0f ? mainCamera.AspectRatio : 1.0f;
-    const float halfFovTan = std::tan(mainCamera.Fov * 0.5f);
+    const float halfFovTan = std::tan(mainCamera.ProjectionFov() * 0.5f);
 
     // For each cascade, build the view-slice corners and fit an ortho light camera
     for (int c = 0; c < N; ++c) {

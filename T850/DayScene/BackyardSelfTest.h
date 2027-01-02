@@ -43,7 +43,10 @@ namespace t850 {
   };
 
   // Runs the backyard water gates against a standalone solver on the real pool grid,
-  // with no renderer. Returns 0 when every gate passes, 1 otherwise.
+  // with no renderer. Returns 0 when every gate passes, 1 otherwise. Long loops pump
+  // window-close/SIGTERM events and log progress every ~5 s at info; a quit request
+  // stops cleanly with a `[BackyardSelfTest] interrupted ...` log and returns 130 when
+  // no gate failed yet, or 1 if a failure was already recorded.
   //
   // The gates exist because the previous "verified" pass on this branch could not
   // fail: it measured volume and wall penetration but never the surface shape, so a

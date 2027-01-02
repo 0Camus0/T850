@@ -17,12 +17,72 @@
 
 namespace t8ditor {
 
-// Per-entity gizmo VB/IB cache to avoid per-frame GPU allocation
+// Per-entity gizmo VB/IB cache to avoid per-frame GPU allocation.
+// Owns its buffers: a copy starts empty (never shares pointers), a move hands
+// the buffers over, and reset/overwrite/destruction retire them through
+// BaseDriver::RetireBuffer so an in-flight frame or command list can finish.
 struct GizmoCache {
   t850::VertexBuffer* vb    = nullptr;
   t850::IndexBuffer*  ib    = nullptr;
   unsigned            count = 0;
   uint64_t            hash  = 0;  // dirty check key
+
+  GizmoCache() = default;
+  ~GizmoCache() { Reset(); }
+
+  GizmoCache(const GizmoCache&) noexcept {}
+  GizmoCache& operator=(const GizmoCache&) noexcept {
+    Reset();
+    return *this;
+  }
+  GizmoCache(GizmoCache&& other) noexcept { TakeFrom(other); }
+  GizmoCache& operator=(GizmoCache&& other) noexcept {
+    if (this != &other) {
+      Reset();
+      TakeFrom(other);
+    }
+    return *this;
+  }
+
+  void Reset() noexcept {
+    Retire(vb);
+    Retire(ib);
+    vb = nullptr;
+    ib = nullptr;
+    count = 0;
+    hash = 0;
+  }
+
+  // Adopt freshly created buffers, retiring any previous ones. The driver
+  // queues them until the current frame/command list no longer references them.
+  void Replace(t850::VertexBuffer* newVb, t850::IndexBuffer* newIb,
+               unsigned newCount, uint64_t newHash = 0) noexcept {
+    Reset();
+    vb = newVb;
+    ib = newIb;
+    count = newCount;
+    hash = newHash;
+  }
+
+private:
+  void TakeFrom(GizmoCache& other) noexcept {
+    vb = other.vb;
+    ib = other.ib;
+    count = other.count;
+    hash = other.hash;
+    other.vb = nullptr;
+    other.ib = nullptr;
+    other.count = 0;
+    other.hash = 0;
+  }
+
+  // Normal shutdown empties every cache in DestroyAssets while the driver lives.
+  // After driver teardown g_pBaseDriver is null; drop the pointer without calling
+  // a backend release that may dereference the destroyed device.
+  static void Retire(t850::Buffer* buffer) noexcept {
+    if (buffer && t850::g_pBaseDriver)
+      t850::g_pBaseDriver->RetireBuffer(buffer);
+  }
 };
 
 // ── Mesh object ──────────────────────────────────────

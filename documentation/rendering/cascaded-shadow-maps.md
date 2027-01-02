@@ -1108,6 +1108,33 @@ Keep the singular `lightCam` and `omniCams` arguments to `RenderGraph::Execute` 
 graphs during CSM migration. Do not add a raw `cascadeCams` pointer. New projections use
 `SceneProps::Shadows`; future cube migration removes dependence on `omniCams`.
 
+### 19.6 Unchanged shadow map cache
+
+`RenderGraph::Execute()` caches unchanged shadow-depth passes with the two-part key and
+state machine described in [Unchanged Shadow Map Cache](render-graph.md#unchanged-shadow-map-cache).
+Generated CSM passes are ordinary graphics mesh passes (`kind == shadow_depth`, no inputs,
+no cube faces, no environment binding), so all enabled cascade passes can be skipped
+together when both key parts match. The small part, rebuilt every frame, includes each
+generated pass's `shadow_projection_index`, `shadow_view_index`, viewport, selected view
+camera, view-projection, projection descriptors, split boundaries, atlas layout and
+transform, the lights and light cameras, shadow/quality settings, and every drawn caster's
+index/base pointer/visibility/transform/masks, skinned flags and (compared directly with
+its stored pose) bone data, and `MutableMesh::GeometryRevision()`. The large part, built
+only when the small part matches the previous frame's small part, adds the casters'
+mesh/subset/material and `MutableMesh` snapshot/material state.
+
+`Configure()` invalidates the cache, as do target recreation/resize and pass enable/disable
+changes, so the first frame after configuration or resize redraws. If any cascade input
+changes (main-camera CSM refit, light direction, cascade count/lambda/range, resolution, a
+caster transform/visibility/bone pose, or a material/mesh parameter), the map redraws:
+small-part changes redraw immediately and mark the stored large part invalid, so the first
+still frame after movement stops rebuilds/stores the large part and redraws once more
+before the following still frames keep; material changes while still are caught by the
+large-part comparison on that frame. If the projection/view set or pass shape is not a
+simple mesh pass, caching falls back to redrawing. Skipping preserves the atlas contents
+and emits `render.pass.shadow_kept` once per skipped pass; `render.pass.count` excludes
+skipped passes.
+
 ## 20. CSM fitting implementation details
 
 ### 20.1 Update policy

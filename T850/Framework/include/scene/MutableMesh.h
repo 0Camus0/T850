@@ -20,6 +20,11 @@ public:
                        bool retainCpuGeometry = true);
   bool Ready() const { return m_vertexBuffer && m_indexBuffer && m_vertexCount > 0 && m_indexCount > 0; }
   uint64_t Version() const { return m_snapshot.version; }
+  // Increments on every committed snapshot replacement (regardless of whether the
+  // caller bumped MutableMeshSnapshot::version), so render-graph caching can tell
+  // that the GPU geometry was replaced. Scene snapshots (Minecraft chunks) often
+  // leave version at 0 and have the same counts/bounds after a block edit.
+  uint64_t GeometryRevision() const { return m_geometryRevision; }
   std::size_t VertexCount() const { return m_vertexCount; }
   std::size_t IndexCount() const { return m_indexCount; }
   const AABB& LocalBounds() const { return m_snapshot.localBounds; }
@@ -35,12 +40,12 @@ public:
 private:
   bool CompileShaders();
   void RetireGeometryBuffers();
-  void FillFrameConstants(const Camera& camera, RenderMesh::MeshFrameCBuffer& frame) const;
   void FillMaterialConstants(const MutableMeshMaterial& material,
                              RenderMesh::MeshMaterialCBuffer& constants) const;
 
   MutableMeshSnapshot m_snapshot;
   std::vector<Texture*> m_materialTextures;
+  uint64_t m_geometryRevision = 0;
   std::size_t m_vertexCount = 0;
   std::size_t m_indexCount = 0;
   VertexBuffer* m_vertexBuffer = nullptr;

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <array>
+#include <cstdint>
 #include <scene/ShadowDescriptor.h>
 
 namespace t850 {
@@ -12,6 +13,7 @@ namespace t850 {
 
   struct RTDesc {
     std::string name;
+    std::string layout;                    // named colour layout (e.g. "gbuffer"); supplies color_count/color_formats
     int color_count = 1;
     std::string color_format = "RGBA8";    // default for all (used when color_formats is empty)
     std::vector<std::string> color_formats; // per-attachment formats (overrides color_format if non-empty)
@@ -164,7 +166,10 @@ namespace t850 {
     std::vector<RenderPassDesc> passes;
   };
 
-  bool LoadRenderGraphDescriptor(const std::string& path, RenderGraphDesc& desc);
+  // colorCountExplicit (optional): per render_targets[] entry, 1 when the JSON authored a
+  // color_count key (including an explicit 1), 0 when it was omitted.
+  bool LoadRenderGraphDescriptor(const std::string& path, RenderGraphDesc& desc,
+                                 std::vector<uint8_t>* colorCountExplicit = nullptr);
 
 } // namespace t850
 

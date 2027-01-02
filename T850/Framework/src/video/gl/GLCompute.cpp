@@ -251,6 +251,17 @@ bool GLComputeBuffer::Create(const ComputeBufferDesc& desc, const void* initialD
 
 std::unique_ptr<ComputePipeline> GLDriver::CreateComputePipeline(const ComputePipelineDesc& desc) {
   if (!SupportsComputeShaders()) return {};
+  const ComputeLimits& limits = ComputeLimitsCached();
+  for (const ComputeBindingLayoutDesc& binding : desc.bindings) {
+    if ((binding.type == ComputeBindingType::ReadOnlyBuffer ||
+         binding.type == ComputeBindingType::ReadWriteBuffer) &&
+        binding.bindingIndex >= limits.maxStorageBindings) {
+      T8_LOG_ERROR("[GL][Compute] Pipeline '%s' binds SSBO index %u, device supports %u "
+                   "storage-buffer binding points",
+                   desc.debugName.c_str(), binding.bindingIndex, limits.maxStorageBindings);
+      return {};
+    }
+  }
   auto pipeline = std::make_unique<GLComputePipeline>();
   return pipeline->Create(desc) ? std::move(pipeline) : nullptr;
 }
@@ -311,25 +322,47 @@ std::unique_ptr<ComputeTexture3D> GLDriver::CreateComputeTexture3D(const Compute
   return volume->Create(desc, initialData) ? std::move(volume) : nullptr;
 }
 
-const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() {
+const GLDriver::ComputeLimits& GLDriver::ComputeLimitsCached() const {
   if (!m_computeLimits.initialized) {
     for (GLuint axis = 0; axis < 3; ++axis) {
       GLint limit = 0;
       glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &limit);
       m_computeLimits.maxWorkGroups[axis] = limit > 0 ? static_cast<uint32_t>(limit) : 65535u;
+      limit = 0;
+      glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &limit);
+      m_computeLimits.maxWorkGroupSize[axis] = limit > 0 ? static_cast<uint32_t>(limit) : 1024u;
     }
     GLint value = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &value);
+    m_computeLimits.maxWorkGroupInvocations = value > 0 ? static_cast<uint32_t>(value) : 1024u;
     glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &value);
     m_computeLimits.maxTextureUnits = value > 0 ? static_cast<uint32_t>(value) : 16u;
     glGetIntegerv(GL_MAX_IMAGE_UNITS, &value);
     m_computeLimits.maxImageUnits = value > 0 ? static_cast<uint32_t>(value) : 8u;
     glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &value);
     m_computeLimits.maxStorageBlocks = value > 0 ? static_cast<uint32_t>(value) : 8u;
+    glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &value);
+    m_computeLimits.maxStorageBindings = value > 0 ? static_cast<uint32_t>(value) : 8u;
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &value);
     m_computeLimits.uniformBufferAlignment = value > 0 ? static_cast<uint32_t>(value) : 256u;
     m_computeLimits.initialized = true;
   }
   return m_computeLimits;
+}
+
+bool GLDriver::SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                              uint32_t storageTextures) const {
+  const ComputeLimits& limits = ComputeLimitsCached();
+  return readOnlyBuffers + readWriteBuffers <= limits.maxStorageBlocks &&
+         storageTextures <= limits.maxImageUnits;
+}
+
+bool GLDriver::SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const {
+  const ComputeLimits& limits = ComputeLimitsCached();
+  return x > 0u && y > 0u && z > 0u &&
+         x <= limits.maxWorkGroupSize[0] && y <= limits.maxWorkGroupSize[1] &&
+         z <= limits.maxWorkGroupSize[2] &&
+         static_cast<uint64_t>(x) * y * z <= limits.maxWorkGroupInvocations;
 }
 
 uint32_t GLDriver::AllocateDispatchConstants(const uint32_t* data, uint32_t byteCount) {
@@ -413,10 +446,11 @@ bool GLDriver::DispatchCompute(ComputePipeline& pipelineBase,
       // Inline bytes: the driver copies them into its persistent SSBO for this dispatch only.
       if (!binding.inlineData || !binding.inlineBytes || !binding.inlineStride ||
           binding.inlineBytes % binding.inlineStride) return false;
-      if (layout->bindingIndex >= limits.maxStorageBlocks) return false;
+      if (layout->bindingIndex >= limits.maxStorageBindings) return false;
     } else if (binding.type == ComputeBindingType::ReadOnlyBuffer ||
                binding.type == ComputeBindingType::ReadWriteBuffer) {
-        if (!dynamic_cast<GLComputeBuffer*>(binding.buffer) ||
+        if (layout->bindingIndex >= limits.maxStorageBindings ||
+            !dynamic_cast<GLComputeBuffer*>(binding.buffer) ||
           (binding.type == ComputeBindingType::ReadWriteBuffer &&
            binding.buffer->descriptor.access != ComputeBufferAccess::ReadWrite)) return false;
     } else if (layout->dimension == ComputeTextureDimension::Tex3D) {

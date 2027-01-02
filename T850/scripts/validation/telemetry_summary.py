@@ -11,7 +11,7 @@ frames = [f for f in data["frames"] if not f["startup"]]
 frames = frames[len(frames) // 2:]   # skip load, the scripted drop and the spawned balls landing
 
 WATCH = ["frame.total", "frame.update", "scene.update", "frame.draw", "gpu.gpu_wait",
-         "gpu.present", "frame.swap_buffers"]
+         "gpu.frame_slot_wait", "gpu.present", "frame.swap_buffers"]
 
 
 def median_of(name):

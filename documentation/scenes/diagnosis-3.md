@@ -104,7 +104,9 @@ D3D12 versus Vulkan: mean absolute difference 0.08 levels; 2,918 pixels differ b
 ### E3. D3D11: two independent failures
 
 **Native Windows.** `D3D11ComputePipeline::Create` compiles every compute kernel with
-`D3DCompile(..., "cs_5_0", ...)` (`T850/Framework/src/video/d3d11/D3D11Compute.cpp:65`).
+`D3DCompile(..., "cs_5_0", ...)` (`T850/Framework/src/video/d3d11/D3D11Compute.cpp:65`); later
+fixed by caching the compiled `cs.dxbc` in `ShaderDiskCache` (see
+[shader management](../rendering/shader-management.md)).
 `Texture2D.Sample` needs implicit derivatives, which `cs_5_0` does not have; FXC fails with
 `error X4532: cannot map expression to cs_5_0 instruction set`. `CS_ParticleShade.hlsl:156` and
 `:168` call `SceneColor.Sample(...)`. Every other engine compute kernel uses `SampleLevel`

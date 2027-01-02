@@ -15,7 +15,7 @@
 using Microsoft::WRL::ComPtr;
 #endif
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY))
 #include <video/vulkan/VulkanDeviceContext.h>
 #include <video/vulkan/VulkanDriver.h>
 #endif
@@ -322,7 +322,7 @@ private:
 };
 #endif
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY))
 class VulkanProfilerBackend final : public ProfilerGpuBackend {
 public:
   ~VulkanProfilerBackend() override {
@@ -491,7 +491,7 @@ std::unique_ptr<ProfilerGpuBackend> CreateProfilerGpuBackend(BaseDriver* driver)
 #if defined(USING_OPENGL)
   case GraphicsApi::OPENGL: return std::make_unique<OpenGLProfilerBackend>();
 #endif
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || (defined(OS_MAC) && !defined(T850_METAL_NATIVE_ONLY))
   case GraphicsApi::VULKAN: return std::make_unique<VulkanProfilerBackend>();
 #endif
   default: return nullptr;

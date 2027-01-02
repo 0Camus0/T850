@@ -40,6 +40,13 @@ public:
   void WaitForGPU();
   bool GetHealthError(std::string& diagnostic) const;
   void CheckHealth() const;
+  // Scoped validation errors keep one failed pipeline from poisoning Health
+  // (and every later CheckHealth call). Push, create GPU objects, then pop:
+  // the pop waits for Dawn's callback and returns the captured message, or
+  // an empty string when the scoped work validated. Errors that escape any
+  // scope still reach the uncaptured-error callback and Health::Fail.
+  void PushValidationErrorScope();
+  std::string PopValidationErrorScope();
   void Shutdown();
 
   wgpu::Instance instance;

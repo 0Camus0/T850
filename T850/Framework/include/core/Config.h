@@ -54,10 +54,18 @@ public:
 
 #ifdef __EMSCRIPTEN__
   std::string api = "webgpu";
+#elif defined(__APPLE__)
+  // Native Metal is the default macOS backend; pass --api vulkan for the MoltenVK fallback.
+  std::string api = "metal";
 #else
   std::string api = "d3d11";
 #endif
   std::string webgpuShaderFlow = "auto";
+  // Metal backend shader source flow: "auto" (native .metal then translator fallback),
+  // "metal" (strict native) or "spirv" (strict HLSL->SPIR-V->MSL translator).
+  std::string metalShaderFlow = "auto";
+  // Pipeline target id ("macos", "ios", "pc/x64", ...); empty = platform default.
+  std::string target;
   int webgpuDeviceRecoveryAttempts = 3;
   int width = 1280;
   int height = 720;
@@ -77,6 +85,9 @@ public:
   int profileFrames = 300;
   bool profileCpuOnly = false;
   bool profileGpu = false;
+  // Hidden loading test hook (--loadingQuitAt N; see LoadingProgress): >0 quit at the Nth
+  // loading progress call, 0 count progress calls only, -1 disabled.
+  int loadingQuitAtProgress = -1;
   int profileGpuFrames = 600;
   std::string profileGpuOutputPath = "logs/gpu_profile.json";
   GpuProfileGranularity profileGpuGranularity = GpuProfileGranularity::WholeFrame;

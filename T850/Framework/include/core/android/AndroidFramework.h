@@ -60,6 +60,9 @@ namespace t850 {
     bool m_paused = false;
     bool m_hasRuntime = false;
     bool m_surfaceActive = false;
+    // Set once OnDestroyApplication runs so a second call (e.g. after an
+    // exception in android_main) cannot double-destroy driver/telemetry.
+    bool m_destroyed = false;
     float m_lastTouchX = 0.0f;
     float m_lastTouchY = 0.0f;
     bool m_touchActive = false;

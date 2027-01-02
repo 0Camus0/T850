@@ -15,6 +15,9 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+// Tab colours use the post-1.90.9 names directly (TabActive -> TabSelected,
+// TabUnfocused -> TabDimmed, TabUnfocusedActive -> TabDimmedSelected): both
+// ImGui 1.92.7 and 1.93.1 declare the new names, so no shim/guard is needed.
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -33,7 +36,14 @@
 namespace t8ditor {
 
 // ── Module state ──────────────────────────────────────
-static t850::ImGuiSystem      s_imguiSystem;
+// Heap-owned on purpose: shutdown is explicit in DestroyAssets (ImGuiShutdown) and
+// must not depend on static-destructor order relative to the log callback mutex.
+// A static ImGuiSystem would call Shutdown() at exit and log through
+// EditorLogCallback after s_logMutex has already been destroyed.
+static t850::ImGuiSystem& EditorImGuiSystem() {
+  static t850::ImGuiSystem* system = new t850::ImGuiSystem();
+  return *system;
+}
 static bool                   s_inited = false;
 static bool                   s_showAppearanceDialog = false;
 static int                    s_editorTheme = 0;
@@ -282,9 +292,9 @@ static void ApplyArtistEditorStyle() {
     colors[ImGuiCol_ResizeGripActive] = accent;
     colors[ImGuiCol_Tab] = panel2;
     colors[ImGuiCol_TabHovered] = ImVec4(0.650f, 0.735f, 0.880f, 1.0f);
-    colors[ImGuiCol_TabActive] = ImVec4(0.710f, 0.775f, 0.890f, 1.0f);
-    colors[ImGuiCol_TabUnfocused] = ImVec4(0.880f, 0.900f, 0.935f, 1.0f);
-    colors[ImGuiCol_TabUnfocusedActive] = panel2;
+    colors[ImGuiCol_TabSelected] = ImVec4(0.710f, 0.775f, 0.890f, 1.0f);
+    colors[ImGuiCol_TabDimmed] = ImVec4(0.880f, 0.900f, 0.935f, 1.0f);
+    colors[ImGuiCol_TabDimmedSelected] = panel2;
     colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
     colors[ImGuiCol_DockingEmptyBg] = ImVec4(0.960f, 0.965f, 0.975f, 1.0f);
     colors[ImGuiCol_PlotHistogram] = ImVec4(0.870f, 0.480f, 0.120f, 1.0f);
@@ -332,7 +342,7 @@ static void ApplyArtistEditorStyle() {
     colors[ImGuiCol_SeparatorActive] = accent;
     colors[ImGuiCol_Tab] = panel2;
     colors[ImGuiCol_TabHovered] = panel3;
-    colors[ImGuiCol_TabActive] = ImVec4(0.155f, 0.175f, 0.220f, 1.0f);
+    colors[ImGuiCol_TabSelected] = ImVec4(0.155f, 0.175f, 0.220f, 1.0f);
     colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
     colors[ImGuiCol_TextSelectedBg] = ImVec4(0.980f, 0.700f, 0.180f, 0.30f);
     colors[ImGuiCol_NavHighlight] = accentHover;
@@ -385,9 +395,9 @@ static void ApplyArtistEditorStyle() {
   colors[ImGuiCol_ResizeGripActive] = accent;
   colors[ImGuiCol_Tab] = panel2;
   colors[ImGuiCol_TabHovered] = ImVec4(0.245f, 0.315f, 0.435f, 1.0f);
-  colors[ImGuiCol_TabActive] = ImVec4(0.200f, 0.270f, 0.380f, 1.0f);
-  colors[ImGuiCol_TabUnfocused] = ImVec4(0.080f, 0.090f, 0.112f, 1.0f);
-  colors[ImGuiCol_TabUnfocusedActive] = panel2;
+  colors[ImGuiCol_TabSelected] = ImVec4(0.200f, 0.270f, 0.380f, 1.0f);
+  colors[ImGuiCol_TabDimmed] = ImVec4(0.080f, 0.090f, 0.112f, 1.0f);
+  colors[ImGuiCol_TabDimmedSelected] = panel2;
   colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
   colors[ImGuiCol_DockingEmptyBg] = bg;
   colors[ImGuiCol_PlotHistogram] = warm;
@@ -416,7 +426,7 @@ bool ImGuiInit(t850::RootFramework* fw, bool enablePlatformWindows) {
   if (s_inited) return true;
   if (!fw || !fw->pVideoDriver) return false;
   s_globalLayoutPath = s_transientCapture ? std::string{} : BuildGlobalLayoutPath();
-  s_inited = s_imguiSystem.Init(fw, s_globalLayoutPath.empty() ? nullptr : s_globalLayoutPath.c_str(), true, enablePlatformWindows && !s_transientCapture);
+  s_inited = EditorImGuiSystem().Init(fw, s_globalLayoutPath.empty() ? nullptr : s_globalLayoutPath.c_str(), true, enablePlatformWindows && !s_transientCapture);
   if (s_inited) {
     s_allowCustomSceneLayout = false;
     ApplyArtistEditorStyle();
@@ -427,20 +437,20 @@ bool ImGuiInit(t850::RootFramework* fw, bool enablePlatformWindows) {
 // ── Shutdown ──────────────────────────────────────────
 void ImGuiShutdown() {
   if (!s_inited) return;
-  s_imguiSystem.Shutdown();
+  EditorImGuiSystem().Shutdown();
   s_inited = false;
 }
 
 // ── NewFrame ──────────────────────────────────────────
 void ImGuiNewFrame() {
   if (!s_inited) return;
-  s_imguiSystem.NewFrame(true);
+  EditorImGuiSystem().NewFrame(true);
 }
 
 // ── Render ────────────────────────────────────────────
 void ImGuiRender() {
   if (!s_inited) return;
-  s_imguiSystem.Render();
+  EditorImGuiSystem().Render();
   SaveGlobalLayoutIfDirty();
 }
 
@@ -460,7 +470,7 @@ void ImGuiSetNextNativeEditorWindow(float offsetX, float offsetY, float width, f
 }
 
 ImTextureID ImGuiTextureID(t850::BaseDriver* driver, t850::Texture* texture) {
-  return driver ? s_imguiSystem.GetTextureID(texture) : (ImTextureID)nullptr;
+  return driver ? EditorImGuiSystem().GetTextureID(texture) : (ImTextureID)nullptr;
 }
 
 static float ToolbarButtonWidth(const char* label, float minWidth) {
@@ -986,7 +996,7 @@ int ImGuiDrawRTDebugPanel(int selectedRT) {
       bool isSel = (selectedRT == globalIdx);
       if (isSel) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 0, 1));
 
-      ImTextureID srv = s_imguiSystem.GetTextureID(tex);
+      ImTextureID srv = EditorImGuiSystem().GetTextureID(tex);
       if (srv) {
         ImGui::Image(srv, ImVec2(140, 79));
         if (ImGui::IsItemClicked()) selectedRT = globalIdx;
@@ -1005,7 +1015,7 @@ int ImGuiDrawRTDebugPanel(int selectedRT) {
       bool isSel = (selectedRT == globalIdx);
       if (isSel) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 1, 0, 1));
 
-      ImTextureID srv = s_imguiSystem.GetTextureID(rt->pDepthTexture);
+      ImTextureID srv = EditorImGuiSystem().GetTextureID(rt->pDepthTexture);
       if (srv) {
         ImGui::Image(srv, ImVec2(140, 79));
         if (ImGui::IsItemClicked()) selectedRT = globalIdx;
@@ -1061,7 +1071,7 @@ bool ImGuizmoManipulate(const float* view, const float* proj,
 
 // ── Mouse wheel ───────────────────────────────────────
 float ImGuiConsumeWheelDelta() {
-  return s_imguiSystem.ConsumeWheelDelta();
+  return EditorImGuiSystem().ConsumeWheelDelta();
 }
 
 // ── File dialog (Win32) ───────────────────────────────

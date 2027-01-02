@@ -34,8 +34,16 @@ $requiredCollectorHash = if ($ExpectedCollectorSha256) { $ExpectedCollectorSha25
 if ($requiredCollectorHash -and $collectorHash -ne $requiredCollectorHash) { throw 'PresentMon hash mismatch.' }
 if (Test-Path $evidence) { throw "Use a fresh evidence root: $evidence" }
 if (Get-Process DayScene, PresentMon* -ErrorAction SilentlyContinue) { throw 'Renderer or collector already active.' }
-if (@(logman query -ets 2>&1 | Where-Object { $_ -match '^T850-' }).Count) { throw 'Owned ETW session already active.' }
-if (!$SkipWpr -and (wpr.exe -status 2>&1 | Out-String) -notmatch 'WPR is not recording') { throw 'WPR is already recording.' }
+$savedErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    $ownedEtwSessions = @(logman query -ets 2>&1 | Where-Object { $_ -match '^T850-' })
+    $wprStatus = if ($SkipWpr) { '' } else { wpr.exe -status 2>&1 | Out-String }
+} finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+}
+if ($ownedEtwSessions.Count) { throw 'Owned ETW session already active.' }
+if (!$SkipWpr -and $wprStatus -notmatch 'WPR is not recording') { throw 'WPR is already recording.' }
 [void][IO.Directory]::CreateDirectory($evidence)
 
 $cells = @(
@@ -80,8 +88,15 @@ function Stop-PresentMon([Diagnostics.Process]$Monitor, [string]$Session, [strin
 function Assert-EtlLossless([string]$EtlPath, [string]$Directory) {
     $xperf = Get-Command xperf.exe -ErrorAction Stop
     $statsPath = Join-Path $Directory 'xperf-tracestats.txt'
-    & $xperf.Source -i $EtlPath -a tracestats *> $statsPath
-    if ($LASTEXITCODE -ne 0) { throw "xperf tracestats failed: $EtlPath" }
+    $savedErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $xperf.Source -i $EtlPath -a tracestats *> $statsPath
+        $xperfExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
+    }
+    if ($xperfExitCode -ne 0) { throw "xperf tracestats failed: $EtlPath" }
     $stats = Get-Content $statsPath -Raw
     $lostBuffers = [regex]::Match($stats, 'Total\s+#\s+Lost\s+Buffers\s*:\s*(\d+)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
     $lostEvents = [regex]::Match($stats, 'Total\s+#\s+Lost\s+Events\s*:\s*(\d+)', [Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -137,8 +152,15 @@ function Invoke-OfflineRun($Cell, [string]$Name, [int]$Frames, [switch]$Trace) {
             if ($Trace -and $start.Success -and !$traceStarted) {
                 $traceStarted = $true
                 if (!$SkipWpr) {
-                    wpr.exe -start GPU -filemode *> (Join-Path $directory 'wpr-start.log')
-                    if ($LASTEXITCODE -ne 0) { throw 'WPR GPU start failed.' }
+                    $savedErrorActionPreference = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        wpr.exe -start GPU -filemode *> (Join-Path $directory 'wpr-start.log')
+                        $wprExitCode = $LASTEXITCODE
+                    } finally {
+                        $ErrorActionPreference = $savedErrorActionPreference
+                    }
+                    if ($wprExitCode -ne 0) { throw 'WPR GPU start failed.' }
                     $wprStarted = $true
                 }
             }
@@ -155,8 +177,15 @@ function Invoke-OfflineRun($Cell, [string]$Name, [int]$Frames, [switch]$Trace) {
         } while ([DateTime]::UtcNow -lt $deadline)
         if (!$complete.Success) { throw 'Offline benchmark timeout.' }
         if ($wprStarted) {
-            wpr.exe -stop (Join-Path $directory 'gpu.etl') "T850 offline GPU trace $($Cell.Name)" *> (Join-Path $directory 'wpr-stop.log')
-            if ($LASTEXITCODE -ne 0) { throw 'WPR GPU stop failed.' }
+            $savedErrorActionPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                wpr.exe -stop (Join-Path $directory 'gpu.etl') "T850 offline GPU trace $($Cell.Name)" *> (Join-Path $directory 'wpr-stop.log')
+                $wprExitCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $savedErrorActionPreference
+            }
+            if ($wprExitCode -ne 0) { throw 'WPR GPU stop failed.' }
             $wprStarted = $false
         }
         $traceStats = if ($Trace -and !$SkipWpr -and !$DeferEtlValidation) { Assert-EtlLossless (Join-Path $directory 'gpu.etl') $directory } else { $null }
@@ -172,7 +201,15 @@ function Invoke-OfflineRun($Cell, [string]$Name, [int]$Frames, [switch]$Trace) {
         $metadata | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $directory 'capture.json') -Encoding UTF8
         return $metadata
     } finally {
-        if ($wprStarted) { wpr.exe -cancel *> (Join-Path $directory 'wpr-cancel.log') }
+        if ($wprStarted) {
+            $savedErrorActionPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                wpr.exe -cancel *> (Join-Path $directory 'wpr-cancel.log')
+            } finally {
+                $ErrorActionPreference = $savedErrorActionPreference
+            }
+        }
         if ($process) { Stop-OwnedProcess $process; $process.Dispose() }
     }
 }

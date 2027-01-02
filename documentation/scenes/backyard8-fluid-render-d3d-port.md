@@ -40,7 +40,7 @@ splash) and 300/360 (settled pool), at 960x540 and 1920x1080.
 | Clear | `CS_FluidClear` | Clears the depth buffer to `0xFFFFFFFF`. One sentinel now serves both the float depth bits and the particle key (2.2). One thread per pixel on a width x height grid of 8x8 groups: the graph dispatches `"$window"` buffers in 2D, because a 1D grid needed 129,600 groups at 3840x2160 (limit 65,535). |
 | Scatter | `CS_FluidSplat` | Unchanged in screen-space mode (`ScreenSpace = 1`). |
 | Resolve | `CS_FluidResolve` | Empty = any non-finite bit pattern. 5x5 binomial blur of the thickness (removes lattice moire). Coverage is now an anti-alias term: `smoothstep(0, 0.7 * Radius * InvPackingFactor, thickness)`, so it reaches 1 after about a third of one particle's chord. |
-| Smooth | `CS_ParticleSmooth` | Edge-aware **a-trous** filter: each pass is a 5x5 B3-spline whose taps are `Spacing` pixels apart. The graph's passes use spacing 1, 2, 4, 8, 16 and a final spacing-1 cleanup (6 passes). Each pixel stops once the spacing exceeds half its projected radius `WorldRadius * (H/2) * P11 / z` (capped at `RadiusPx`), so the filter has a fixed **world** size. A neighbour more than `Tolerance` metres nearer or farther is another layer and is ignored. Empty pixels are never written. |
+| Smooth | `CS_ParticleSmooth` | Edge-aware **a-trous** filter: each pass is a 5x5 cubic B-spline whose taps are `Spacing` pixels apart. The graph's passes use spacing 1, 2, 4, 8, 16 and a final spacing-1 cleanup (6 passes). Each pixel stops once the spacing exceeds half its projected radius `WorldRadius * (H/2) * P11 / z` (capped at `RadiusPx`), so the filter has a fixed **world** size. A neighbour more than `Tolerance` metres nearer or farther is another layer and is ignored. Empty pixels are never written. |
 | Shade | `CS_ParticleShade` | Normals: central differences inside the surface, one-sided only across a depth jump larger than two particle radii. Refraction: Snell (`refract`, eta 1/1.33), follow the ray `min(thickness * Refraction, 2 m)` and look the scene up there; reject the sample if the scene there is in front of the water. Reflection: screen-space ray march against `GBuffer:DEPTH` (64 geometric steps, interleaved-gradient jitter, 5-step bisection, edge fade); a miss uses the sky seen on screen along the ray, else the sky from the frame's top row, else `ReflectionColor`. Paper Eq. 13 with Schlick Fresnel. Spray: a pixel whose ring 2.5 particle radii out is mostly empty fades toward lit whitewater and loses 35% alpha (`foam`). Alpha = silhouette coverage only. |
 | Composite | `PARTICLE_COMPOSITE` | Unchanged (straight alpha over `Deferred:COLOR0`). |
 
@@ -210,7 +210,7 @@ sphere's `s3` sampler get descriptor-table or root-descriptor slots like the oth
 
 ### 6.1 Compiler rules (FXC, `cs_5_0`)
 
-`D3D11Compute.cpp` compiles every kernel with `D3DCompile(..., "cs_5_0")`. The six kernels
+`D3D11Compute.cpp` compiles kernels with `D3DCompile(..., "cs_5_0")` and caches `cs.dxbc` in `ShaderDiskCache`. The six kernels
 were written for it, but nobody has compiled them with FXC yet:
 
 - No `Sample` in compute (implicit derivatives); only `SampleLevel` and `Load` are used.

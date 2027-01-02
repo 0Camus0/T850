@@ -251,7 +251,7 @@ flowchart TD
 
 | Cache | Path rule | Key/invalidation inputs |
 |---|---|---|
-| Shader disk cache | `ResolveCachePath("Shaders/.t8shadercache") / <api> / <sha1>` | cache format/version, API, driver signature, shader key bits, shader names, shader source contents. Driver metadata changes clear the API directory. |
+| Shader disk cache | `ResolveCachePath("Shaders/.t8shadercache") / <api> / <sha1>` | cache format/version, API, driver signature (includes the compiler version), graphics shader key bits and names or compute name/entry point/profile/compile flags, and shader source contents after defines. Driver metadata changes clear the API directory. |
 | Mesh preprocess cache | `<source parent>/.t8cache/<stem>_v<version>_<hash>.t8mesh`, resolved under cache root for relative sources | cache version, clustering settings, source size, source write ticks or byte hash, normalized source path; header validates source signature, settings, and metadata ranges. |
 | Jolt cooked mesh cache | `<source parent>/.t8cache/<stem>_joltmesh_v<version>_<hash>.t8jolt`, resolved under cache root for relative sources | cache version, Jolt version, platform tag, cook settings, normalized source path, vertices, indices; header validates version/Jolt/platform/counts. |
 | Generated NavMesh cache | `Navigation/.t8cache/navmesh_<key>.t8nav` under cache root | cache version, Recast/T850 build settings, query extents, auto-link settings, off-mesh validation key, vertices, indices, off-mesh links, modifiers, area costs. |

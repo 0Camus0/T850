@@ -13,11 +13,17 @@
 /T850/bin/arm64/
 /T850/bin/ARM64/
 /T850/bin/SteamDeck/
+/T850/bin/macOS/
+/T850/bin/iOS/
+/T850/bin/iOS-Simulator/
+/T850/bin/macOS-NativeOnly/
 /T850/steamdeck/package/
 /deckConfig.json
 **/cloudflare*.local.json
 
 # ── IDE / editor ──
+.claude/settings.local.json
+T850/Assets/.t850-cloud-assets.json
 /T850/.vs/
 /T850/.vscode/
 *.user

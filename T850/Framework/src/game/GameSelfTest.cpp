@@ -2,6 +2,8 @@
 
 #include <game/GameSelfTest.h>
 
+#include <utils/Log.h>
+
 #include <debug/Profiler.h>
 #include <debug/GpuTimestampProfiler.h>
 #include <debug/RuntimeTelemetry.h>
@@ -22,7 +24,9 @@
 #include <scene/RenderMesh.h>
 #include <scene/EditorSceneFile.h>
 #include <scene/SceneConversions.h>
+#include <scene/SceneProp.h>
 #include <scene/SceneRegions.h>
+#include <utils/Picking.h>
 #include <scene/MutableMeshData.h>
 #include <scene/MutableMesh.h>
 #include <scene/RenderContainer.h>
@@ -43,11 +47,13 @@
 #include <utils/ThreadPool.h>
 #include <utils/TextureMipmaps.h>
 #include <utils/ConfigRuntime.h>
+#include <utils/RuntimeProfile.h>
 #include <utils/ShaderPrecompiler.h>
 #include <utils/ShaderPermutationDump.h>
 #include <utils/ResourceLocator.h>
 #include <video/webgpu/WebGPUShaderCompiler.h>
 #include <video/MutableGraphicsStateCache.h>
+#include <video/SpirvTypeRename.h>
 #if defined(OS_WINDOWS)
 #include <video/d3d12/D3D12PipelineKey.h>
 #include <video/vulkan/VulkanPipelineKey.h>
@@ -58,11 +64,14 @@
 #include <video/TextureAtlas.h>
 #include <glaze/glaze.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1349,6 +1358,172 @@ void TestSceneConversions() {
   cameraDesc.type = 0;
   scene::ApplySceneCamera(cameraDesc, camera, 2.0f);
   Require(!camera.Ortho && camera.AspectRatio == 2.0f, "perspective camera application failed");
+  {
+    const float authoredFov = Deg2Rad(60.0f);
+    const float aspects[] = {0.46f, 1.0f, 1.7778f, 2.174f};
+    for (float aspect : aspects) {
+      Camera aspectCamera;
+      aspectCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), authoredFov, aspect, 0.1f, 1000.0f);
+      aspectCamera.Update(0.0f);
+      Require(aspectCamera.AspectRatio == aspect, "camera aspect was not stored");
+      Require(aspectCamera.Fov == authoredFov, "camera authored FOV changed");
+      // Rule off by default: every platform/editor keeps vertical FOV at every aspect.
+      Require(aspectCamera.ProjectionFov() == authoredFov,
+          "portrait horizontal-FOV rule off changed ProjectionFov");
+      XMATRIX44 originalProjection;
+      if (aspectCamera.LeftHanded)
+        XMatPerspectiveLH(originalProjection, authoredFov, aspect, 0.1f, 1000.0f);
+      else
+        XMatPerspectiveRH(originalProjection, authoredFov, aspect, 0.1f, 1000.0f);
+      Require(aspectCamera.Projection == originalProjection,
+          "portrait horizontal-FOV rule off changed the projection");
+    }
+    for (float aspect : aspects) {
+      Camera aspectCamera;
+      aspectCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), authoredFov, aspect, 0.1f, 1000.0f);
+      aspectCamera.Update(0.0f);
+      aspectCamera.SetPortraitHorizontalFov(true);
+      Require(aspectCamera.Fov == authoredFov, "portrait horizontal-FOV rule changed authored FOV");
+      const float effectiveFov = aspectCamera.ProjectionFov();
+      if (aspect >= 1.0f) {
+        Require(effectiveFov == authoredFov,
+            "portrait horizontal-FOV rule changed wide/aspect-preserving FOV");
+      } else {
+        const float expectedFov = 2.0f * std::atan(std::tan(authoredFov * 0.5f) / aspect);
+        Require(std::fabs(effectiveFov - expectedFov) <= 1e-5f,
+            "portrait horizontal-FOV rule did not preserve horizontal FOV");
+      }
+      XMATRIX44 expectedProjection;
+      if (aspectCamera.LeftHanded)
+        XMatPerspectiveLH(expectedProjection, effectiveFov, aspect, 0.1f, 1000.0f);
+      else
+        XMatPerspectiveRH(expectedProjection, effectiveFov, aspect, 0.1f, 1000.0f);
+      Require(aspectCamera.Projection == expectedProjection,
+          "portrait horizontal-FOV camera projection did not use effective FOV");
+    }
+  }
+  {
+    const auto buildEditorRay = [](const Camera& camera, float mouseX, float mouseY,
+                                   int viewW, int viewH, XVECTOR3& origin, XVECTOR3& direction) {
+      const float safeW = (std::max)(1.0f, static_cast<float>(viewW));
+      const float safeH = (std::max)(1.0f, static_cast<float>(viewH));
+      const float ndcX = 2.0f * ((mouseX + 0.5f) / safeW) - 1.0f;
+      const float ndcY = 1.0f - 2.0f * ((mouseY + 0.5f) / safeH);
+      origin = camera.Eye;
+      if (camera.Ortho) {
+        const float halfW = camera.Width * 0.5f;
+        const float halfH = camera.Height * 0.5f;
+        origin = camera.Eye + camera.Right * (ndcX * halfW) + camera.Up * (ndcY * halfH);
+        direction = camera.Look;
+      } else {
+        const float aspect = camera.AspectRatio > 0.0f ? camera.AspectRatio : safeW / safeH;
+        const float tanHalfFov = std::tan((std::max)(0.01f, camera.ProjectionFov()) * 0.5f);
+        direction = camera.Look
+            + camera.Right * (ndcX * tanHalfFov * aspect)
+            + camera.Up * (ndcY * tanHalfFov);
+      }
+      direction.Normalize();
+    };
+    for (bool rule : {false, true}) {
+      Camera pickCamera;
+      pickCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), Deg2Rad(60.0f),
+          0.46f, 0.1f, 100.0f);
+      pickCamera.SetLookAt(XVECTOR3(0.0f, 0.0f, 10.0f, 1.0f));
+      pickCamera.SetPortraitHorizontalFov(rule);
+      const int viewW = 460;
+      const int viewH = 1000;
+      const XVECTOR3 point(0.55f, 0.9f, 5.0f, 1.0f);
+      const XVECTOR3 ndc = t850::TransformPoint(point, pickCamera.VP);
+      Require(ndc.x > -1.0f && ndc.x < 1.0f && ndc.y > -1.0f && ndc.y < 1.0f &&
+              ndc.z > 0.0f && ndc.z < 1.0f, "picking test point did not project on screen");
+      const float mouseX = ((ndc.x + 1.0f) * 0.5f) * viewW - 0.5f;
+      const float mouseY = ((1.0f - ndc.y) * 0.5f) * viewH - 0.5f;
+      XVECTOR3 origin;
+      XVECTOR3 direction;
+      buildEditorRay(pickCamera, mouseX, mouseY, viewW, viewH, origin, direction);
+      const XVECTOR3 toPoint = point - origin;
+      const float along = toPoint.x * direction.x + toPoint.y * direction.y + toPoint.z * direction.z;
+      const float px = toPoint.x - direction.x * along;
+      const float py = toPoint.y - direction.y * along;
+      const float pz = toPoint.z - direction.z * along;
+      const float offAxis = std::sqrt(px * px + py * py + pz * pz);
+      Require(along > 0.0f && offAxis <= 1e-3f * along,
+          "picking ray through a projected pixel missed the point");
+    }
+  }
+  {
+    const float authoredFov = Deg2Rad(58.0f);
+    Camera viewportCamera;
+    viewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        authoredFov, 1280.0f / 720.0f, 0.1f, 1000.0f);
+    viewportCamera.Update(0.0f);
+    const XMATRIX44 unchangedProjection = viewportCamera.Projection;
+    const XMATRIX44 unchangedVP = viewportCamera.VP;
+    Require(!viewportCamera.SetViewportSize(1280, 720),
+        "unchanged 16:9 viewport was not a SetViewportSize no-op");
+    Require(viewportCamera.Projection == unchangedProjection && viewportCamera.VP == unchangedVP,
+        "SetViewportSize no-op modified projection or VP");
+    Require(viewportCamera.SetViewportSize(1206, 2622),
+        "changed viewport size did not update camera projection");
+    Require(viewportCamera.AspectRatio == static_cast<float>(1206) / static_cast<float>(2622),
+        "SetViewportSize did not store the viewport aspect");
+    Require(viewportCamera.Fov == authoredFov,
+        "SetViewportSize overwrote the authored FOV");
+    Require(viewportCamera.VP == viewportCamera.View * viewportCamera.Projection,
+        "SetViewportSize did not refresh VP");
+    Require(viewportCamera.VP != unchangedVP,
+        "SetViewportSize left the stale VP");
+    const XMATRIX44 portraitProjection = viewportCamera.Projection;
+    Require(!viewportCamera.SetViewportSize(1206, 2622),
+        "repeated viewport update was not a SetViewportSize no-op");
+    Require(viewportCamera.Projection == portraitProjection,
+        "repeated viewport update changed the projection");
+  }
+  {
+    Camera orthoCamera;
+    orthoCamera.InitOrtho(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f), 100.0f, 50.0f, 0.1f, 100.0f);
+    orthoCamera.Update(0.0f);
+    Require(orthoCamera.SetViewportSize(1080, 1920),
+        "orthographic SetViewportSize did not update projection");
+    const float expectedAspect = 1080.0f / 1920.0f;
+    Require(std::fabs(orthoCamera.AspectRatio - expectedAspect) <= 1e-6f,
+        "orthographic SetViewportSize aspect mismatch");
+    Require(std::fabs(orthoCamera.Height - 100.0f / expectedAspect) <= 1e-4f,
+        "orthographic SetViewportSize did not derive height from width");
+    Require(orthoCamera.VP == orthoCamera.View * orthoCamera.Projection,
+        "orthographic SetViewportSize did not refresh VP");
+  }
+  {
+    Camera mainViewportCamera;
+    Camera spectatorViewportCamera;
+    Camera lightViewportCamera;
+    mainViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+    spectatorViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 16.0f / 9.0f, 0.1f, 1000.0f);
+    lightViewportCamera.InitPerspective(XVECTOR3(0.0f, 0.0f, 0.0f, 1.0f),
+        Deg2Rad(60.0f), 1.0f, 0.1f, 1000.0f);
+    mainViewportCamera.Update(0.0f);
+    spectatorViewportCamera.Update(0.0f);
+    lightViewportCamera.Update(0.0f);
+    SceneProps props;
+    props.AddCamera(&mainViewportCamera);
+    props.AddCamera(&spectatorViewportCamera);
+    props.AddCamera(&spectatorViewportCamera);
+    props.pCullingCamera = &mainViewportCamera;
+    props.AddLightCamera(&lightViewportCamera);
+    ApplyViewportToSceneCameras(props, 1206, 2622);
+    const float expectedAspect = static_cast<float>(1206) / static_cast<float>(2622);
+    Require(mainViewportCamera.AspectRatio == expectedAspect &&
+            spectatorViewportCamera.AspectRatio == expectedAspect,
+        "scene camera viewport update did not cover active, spectator and culling cameras");
+    Require(lightViewportCamera.AspectRatio == 1.0f,
+        "scene camera viewport update changed a light camera");
+    Require(mainViewportCamera.PortraitHorizontalFov &&
+            spectatorViewportCamera.PortraitHorizontalFov &&
+            !lightViewportCamera.PortraitHorizontalFov,
+        "scene camera viewport update did not enable the upright rule on scene cameras only");
+  }
   for (navigation::NavTraversalType type : {navigation::NavTraversalType::Walk,
      navigation::NavTraversalType::Drop, navigation::NavTraversalType::Jump,
      navigation::NavTraversalType::JumpPad, navigation::NavTraversalType::JumpIntent}) {
@@ -1842,7 +2017,12 @@ void TestShaderFlowConfiguration() {
   try { config::ValidateConfig(invalidRecoveryBudget); }
   catch (const std::invalid_argument&) { rejectedRecoveryBudget = true; }
   Require(rejectedRecoveryBudget, "invalid WebGPU recovery budget was accepted");
+#if defined(T850_METAL_NATIVE_ONLY)
+  // Native-only builds compile out the HLSL -> SPIR-V -> MSL translator: spirv is rejected.
+  const auto modes = {"auto", "wgsl"};
+#else
   const auto modes = {"auto", "wgsl", "spirv"};
+#endif
 #ifdef __EMSCRIPTEN__
   const std::string expectedApi = "webgpu";
 #elif defined(_M_IX86)
@@ -1898,6 +2078,57 @@ void TestShaderFlowConfiguration() {
     try { parse(defaults, arguments); } catch (const std::invalid_argument&) { rejected = true; }
     Require(rejected, "Invalid or missing shader flow silently accepted");
   }
+  { Config freshDefaults; Require(freshDefaults.metalShaderFlow == "auto", "Metal shader flow must default to auto"); }
+  {
+#if defined(OS_MAC) || defined(__APPLE__)
+    // "metal" is a known graphics API only on Apple platforms (see IsKnownGraphicsApi).
+    Config metalStrict;
+    metalStrict.api = "metal";
+    parse(metalStrict, {"DayScene", "--shaderFlow", "metal", "--width", "640"});
+    Require(config::ValidateConfig(metalStrict), "Valid metal shader flow rejected");
+    Require(metalStrict.metalShaderFlow == "metal" && metalStrict.webgpuShaderFlow == "auto" &&
+            metalStrict.width == 640, "Metal-only shader flow override mis-applied");
+    Config metalSpirv;
+    metalSpirv.api = "metal";
+    parse(metalSpirv, {"DayScene", "--shaderFlow", "SPIRV"});
+#if defined(T850_METAL_NATIVE_ONLY)
+    bool metalSpirvRejected = false;
+    try { config::ValidateConfig(metalSpirv); } catch (const std::invalid_argument&) { metalSpirvRejected = true; }
+    Require(metalSpirvRejected && metalSpirv.metalShaderFlow == "spirv" &&
+            metalSpirv.webgpuShaderFlow == "spirv",
+            "Native-only Metal build accepted the translator-only spirv shader flow");
+#else
+    Require(config::ValidateConfig(metalSpirv) && metalSpirv.metalShaderFlow == "spirv" &&
+            metalSpirv.webgpuShaderFlow == "spirv", "Shared spirv shader flow override mis-applied");
+#endif
+    Config metalWgsl;
+    metalWgsl.api = "metal";
+    metalWgsl.metalShaderFlow = "wgsl";
+    bool metalWgslRejected = false;
+    try { config::ValidateConfig(metalWgsl); } catch (const std::invalid_argument&) { metalWgslRejected = true; }
+    Require(metalWgslRejected, "wgsl Metal shader flow was accepted for api=metal");
+#endif
+    Config webgpuMetal;
+    webgpuMetal.api = expectedApi;
+    webgpuMetal.webgpuShaderFlow = "metal";
+    bool webgpuMetalRejected = false;
+    try { config::ValidateConfig(webgpuMetal); } catch (const std::invalid_argument&) { webgpuMetalRejected = true; }
+    Require(webgpuMetalRejected, "metal WebGPU shader flow was accepted");
+#if defined(OS_MAC) || defined(__APPLE__)
+    Config metalJson;
+    metalJson.api = "metal";
+    config::RuntimeConfigJson metalJsonFields;
+#if defined(T850_METAL_NATIVE_ONLY)
+    const std::string jsonMetalFlow = "metal";
+#else
+    const std::string jsonMetalFlow = "spirv";
+#endif
+    metalJsonFields.metalShaderFlow = jsonMetalFlow;
+    config::ApplyConfigJson(metalJsonFields, metalJson);
+    Require(metalJson.metalShaderFlow == jsonMetalFlow && config::ValidateConfig(metalJson),
+            "Metal shader flow JSON setting ignored");
+#endif
+  }
   defaults.webgpuShaderFlow = "invalid";
   bool rejected = false;
   try { config::ValidateConfig(defaults); } catch (const std::invalid_argument&) { rejected = true; }
@@ -1936,6 +2167,81 @@ void TestShaderFlowConfiguration() {
       try { parse(gpuProfile, {"DayScene", "--profileGpuPasses", "draws"}); }
       catch (const std::invalid_argument&) { granularityRejected = true; }
       Require(granularityRejected, "Unknown GPU profile granularity was accepted");
+  {
+    Config targetConfig;
+    targetConfig.api = expectedApi;
+    parse(targetConfig, {"DayScene", "--target", "PC/X64", "--width", "640"});
+    Require(targetConfig.target == "PC/X64" && targetConfig.width == 640,
+            "--target option was not parsed or consumed another option");
+    Require(config::ValidateConfig(targetConfig) && targetConfig.target == "pc/x64",
+            "valid --target name was not normalized/accepted");
+    Config unknownTarget;
+    unknownTarget.api = expectedApi;
+    parse(unknownTarget, {"DayScene", "--target", "no_such_target"});
+    bool rejectedUnknownTarget = false;
+    std::string unknownTargetError;
+    try { config::ValidateConfig(unknownTarget); }
+    catch (const std::invalid_argument& error) {
+      rejectedUnknownTarget = true;
+      unknownTargetError = error.what();
+    }
+    Require(rejectedUnknownTarget &&
+            unknownTargetError.find("Unknown target") != std::string::npos &&
+            unknownTargetError.find("pc/x64") != std::string::npos,
+            "unknown --target was accepted or its diagnostic omitted valid targets");
+    Config targetJson;
+    targetJson.api = expectedApi;
+    config::RuntimeConfigJson targetJsonFields;
+    targetJsonFields.target = "pc/base";
+    config::ApplyConfigJson(targetJsonFields, targetJson);
+    Require(targetJson.target == "pc/base" && config::ValidateConfig(targetJson),
+            "target JSON setting was ignored or rejected");
+  }
+#if defined(OS_MAC)
+  {
+    Config iosTarget;
+    iosTarget.api = "metal";
+    parse(iosTarget, {"DayScene", "--target", "ios", "--shaderFlow", "metal"});
+    Require(config::ValidateConfig(iosTarget) && iosTarget.target == "ios" &&
+            iosTarget.metalShaderFlow == "metal",
+            "valid Apple target configuration was rejected");
+    Config iosSpirv;
+    iosSpirv.api = "metal";
+    parse(iosSpirv, {"DayScene", "--target", "ios", "--shaderFlow", "spirv"});
+    bool rejectedIosSpirv = false;
+    std::string iosSpirvError;
+    try { config::ValidateConfig(iosSpirv); }
+    catch (const std::invalid_argument& error) {
+      rejectedIosSpirv = true;
+      iosSpirvError = error.what();
+    }
+    Require(rejectedIosSpirv, "ios target accepted the spirv shader flow");
+#if !defined(T850_METAL_NATIVE_ONLY)
+    Require(iosSpirvError.find("target='ios'") != std::string::npos &&
+            iosSpirvError.find("flow='spirv'") != std::string::npos,
+            "ios spirv refusal diagnostic lost target or flow context");
+    Config iosVulkan;
+    iosVulkan.api = "vulkan";
+    parse(iosVulkan, {"DayScene", "--target", "ios", "--shaderFlow", "metal"});
+    bool rejectedIosVulkan = false;
+    std::string iosVulkanError;
+    try { config::ValidateConfig(iosVulkan); }
+    catch (const std::invalid_argument& error) {
+      rejectedIosVulkan = true;
+      iosVulkanError = error.what();
+    }
+    Require(rejectedIosVulkan &&
+            iosVulkanError.find("target='ios'") != std::string::npos &&
+            iosVulkanError.find("backend='vulkan'") != std::string::npos,
+            "ios target accepted the Vulkan backend or lost target/backend context");
+    Config macVulkan;
+    macVulkan.api = "vulkan";
+    parse(macVulkan, {"DayScene", "--target", "macos", "--shaderFlow", "spirv"});
+    Require(config::ValidateConfig(macVulkan) && macVulkan.target == "macos",
+            "macos target rejected the valid Vulkan/spirv combination");
+#endif
+  }
+#endif
 }
 
     void TestGpuTimestampBatchRing() {
@@ -1998,11 +2304,13 @@ public:
   bool depth16 = false;
   bool comparisonSamplers = false;
   ShaderProgramFlow shaderFlow = ShaderProgramFlow::Default;
+  uint32_t shaderTarget = 0;
   const char* ApiTag() const override { return apiTag; }
   bool SupportsRenderTargetMipGeneration() const override { return mipGeneration; }
   bool SupportsCubeRenderTargets() const override { return cubeTargets; }
   bool SupportsComparisonSamplers() const override { return comparisonSamplers; }
   ShaderProgramFlow GetShaderProgramFlow() const override { return shaderFlow; }
+  uint32_t GetShaderProgramTargetId() const override { return shaderTarget; }
   bool SupportsRenderTargetDepthFormat(int format) const override {
     return (format == BaseRT::FD16 && depth16) || BaseDriver::SupportsRenderTargetDepthFormat(format);
   }
@@ -2068,6 +2376,99 @@ public:
   BaseRT* CreateRT(int, int, int, int, int, bool, bool) override { return nullptr; }
 };
 
+void TestSharedFrameConstantsLifecycle() {
+  struct FakeSharedFrameBuffer final : ConstantBuffer {
+    int id = 0;
+    int releaseCalls = 0;
+    void* GetAPIObject() const override { return nullptr; }
+    void** GetAPIObjectReference() const override { return nullptr; }
+    void UpdateFromSystemCopy(const DeviceContext&) override {}
+    void UpdateFromBuffer(const DeviceContext&, const void*) override {}
+    void release() override { ++releaseCalls; }
+    void Create(const Device&, BufferDesc, void*) override {}
+    void Set(const DeviceContext&, unsigned slot = 0) override { (void)slot; }
+  };
+  std::vector<std::unique_ptr<FakeSharedFrameBuffer>> buffers;
+  int nextBufferId = 0;
+  class FakeSharedFrameDevice final : public Device {
+  public:
+    FakeSharedFrameDevice(std::vector<std::unique_ptr<FakeSharedFrameBuffer>>& buffers,
+                          int& nextBufferId) : buffers(buffers), nextBufferId(nextBufferId) {}
+    unsigned created = 0;
+    void* GetAPIObject() const override { return nullptr; }
+    void** GetAPIObjectReference() const override { return nullptr; }
+    void release() override {}
+    Buffer* CreateBuffer(BufferType::E, BufferDesc, void*) override {
+      ++created;
+      auto buffer = std::make_unique<FakeSharedFrameBuffer>();
+      buffer->id = ++nextBufferId;
+      FakeSharedFrameBuffer* raw = buffer.get();
+      buffers.push_back(std::move(buffer));
+      return raw;
+    }
+    ShaderBase* CreateShader(std::string, std::string, ShaderKey,
+                             const std::string&, const std::string&) override { return nullptr; }
+    Texture* CreateTexture(std::string) override { return nullptr; }
+    Texture* CreateTextureFromMemory(const unsigned char*, int, int, int, std::string) override { return nullptr; }
+    Texture* CreateCubeMap(const unsigned char*, int, int) override { return nullptr; }
+    Texture* CreateFloatTexture(int, int, const float*) override { return nullptr; }
+    Texture* CreateFloatCubeMap(int, int, const float*) override { return nullptr; }
+    BaseRT* CreateRT(int, int, int, int, int, bool, bool) override { return nullptr; }
+  private:
+    std::vector<std::unique_ptr<FakeSharedFrameBuffer>>& buffers;
+    int& nextBufferId;
+  };
+
+  using Shared = RenderMesh::SharedFrameConstants;
+  Shared::ReleaseAll();
+  Shared::ReleaseAll();
+  Camera camera;
+  camera.InitPerspective(XVECTOR3(0.0f, 0.0f, 5.0f), 60.0f, 16.0f / 9.0f, 0.1f, 100.0f);
+  SceneProps props;
+  const float parallax[8] = {};
+  alignas(FakeSharedFrameDevice) unsigned char storage[sizeof(FakeSharedFrameDevice)];
+  auto* firstDevice = new (storage) FakeSharedFrameDevice(buffers, nextBufferId);
+  bool fill = false;
+  auto* staticBlock = Shared::Acquire(firstDevice, Shared::Kind::Static, camera, props, parallax, fill);
+  Require(staticBlock && fill && firstDevice->created == 1 && staticBlock->gpu,
+          "shared frame cache did not create the static buffer");
+  bool reuseFill = true;
+  auto* staticAgain = Shared::Acquire(firstDevice, Shared::Kind::Static, camera, props, parallax, reuseFill);
+  Require(staticAgain == staticBlock && !reuseFill && firstDevice->created == 1,
+          "shared frame cache did not reuse the static buffer for the same key");
+  auto* mutableBlock = Shared::Acquire(firstDevice, Shared::Kind::Mutable, camera, props, parallax, fill);
+  Require(mutableBlock && fill && firstDevice->created == 2 && mutableBlock->gpu &&
+          mutableBlock->gpu != staticBlock->gpu,
+          "shared frame cache did not create a distinct mutable buffer");
+  auto* firstStaticBuffer = static_cast<FakeSharedFrameBuffer*>(staticBlock->gpu);
+  auto* firstMutableBuffer = static_cast<FakeSharedFrameBuffer*>(mutableBlock->gpu);
+  Shared::ReleaseAll();
+  Require(firstStaticBuffer->releaseCalls == 1 && firstMutableBuffer->releaseCalls == 1 &&
+          !staticBlock->gpu && !mutableBlock->gpu,
+          "shared frame cache did not release both GPU buffers");
+  Shared::ReleaseAll();
+  Require(firstStaticBuffer->releaseCalls == 1 && firstMutableBuffer->releaseCalls == 1,
+          "shared frame buffer release was not idempotent");
+
+  const auto firstAddress = reinterpret_cast<uintptr_t>(firstDevice);
+  firstDevice->~FakeSharedFrameDevice();
+  auto* secondDevice = new (storage) FakeSharedFrameDevice(buffers, nextBufferId);
+  Require(reinterpret_cast<uintptr_t>(secondDevice) == firstAddress,
+          "shared frame lifecycle fixture did not reuse the device address");
+  bool refill = false;
+  auto* secondBlock = Shared::Acquire(secondDevice, Shared::Kind::Static, camera, props, parallax, refill);
+  Require(secondBlock && refill && secondDevice->created == 1 && secondBlock->gpu &&
+          static_cast<FakeSharedFrameBuffer*>(secondBlock->gpu)->id != firstStaticBuffer->id,
+          "released shared frame cache reused a stale buffer on a new device at the same address");
+  auto* secondBuffer = static_cast<FakeSharedFrameBuffer*>(secondBlock->gpu);
+  NullTestDriver shutdownDriver;
+  shutdownDriver.DestroyShaders();
+  Require(secondBuffer->releaseCalls == 1 && !secondBlock->gpu,
+          "BaseDriver::DestroyShaders did not release the shared frame cache");
+  Shared::ReleaseAll();
+  secondDevice->~FakeSharedFrameDevice();
+}
+
 void TestShaderProgramIdentity() {
   NullTestDriver driver;
   ShaderIdentityTestDevice device;
@@ -2105,10 +2506,36 @@ void TestShaderProgramIdentity() {
       "different shader flows with equal family and permutation were aliased");
     Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(meshWgsl),
       "flow-qualified lookup did not resolve the selected shader program");
+    driver.shaderFlow = ShaderProgramFlow::Default;
+    driver.shaderTarget = 7;
+    const int meshTarget = driver.CreateShader("mesh vertex", "mesh fragment", permutation,
+                                               "Shaders/VS_Mesh.hlsl", "Shaders/FS_Mesh.hlsl");
+    Require(meshTarget >= 0 && meshTarget != mesh && meshTarget != meshWgsl &&
+            driver.GetShaderIdx(meshTarget)->programKey.target == 7,
+            "shader program cache ignored the target id");
+    Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(meshTarget),
+            "target-qualified lookup did not resolve the selected target program");
+    driver.shaderTarget = 0;
+    Require(driver.GetShader(permutation, meshFamily) == driver.GetShaderIdx(mesh),
+            "target-qualified shader program aliased the default target");
+    const ShaderProgramKey defaultTargetKey = driver.GetShaderIdx(mesh)->programKey;
+    ShaderProgramKey targetKey = defaultTargetKey;
+    targetKey.target = 7;
+    Require(!(defaultTargetKey == targetKey) &&
+            ShaderProgramKeyHash()(defaultTargetKey) != ShaderProgramKeyHash()(targetKey),
+            "ShaderProgramKey equality or hash ignored the target id");
+    ShaderProgramKey sameTargetKey = targetKey;
+    Require(sameTargetKey == targetKey &&
+            ShaderProgramKeyHash()(sameTargetKey) == ShaderProgramKeyHash()(targetKey),
+            "ShaderProgramKey equality or hash is unstable for one target id");
+    Require(ShaderProgramKey{}.target == 0 &&
+            ShaderProgramKey{meshFamily, permutation.bits, ShaderProgramFlow::Default}.target == 0,
+            "ShaderProgramKey target default changed");
   driver.DestroyShader(mesh);
     Require(driver.GetShader(driver.GetShaderIdx(quad)->programKey) == driver.GetShaderIdx(quad) &&
       driver.GetShader(driver.GetShaderIdx(meshWgsl)->programKey) == driver.GetShaderIdx(meshWgsl),
       "destroying one shader program removed another family or flow");
+  TestSharedFrameConstantsLifecycle();
   driver.DestroyShaders();
 }
 
@@ -2515,6 +2942,152 @@ void TestSceneRuntimeOwnership() {
   framework.pVideoDriver = &driver;
   framework.UnloadScene(runtime);
   Require(driver.events == std::vector<std::string>{"flush", "destroy"}, "GPU drain must precede scene destruction");
+  {
+    using t850::RuntimeProfileInfo;
+    using t850::SandboxProfileDesc;
+    const auto makeProfile = [](std::string name, std::string platform,
+                                std::string architecture = {}, std::string gpuFamily = {},
+                                std::string gpuContains = {}) {
+      SandboxProfileDesc profile;
+      profile.name = std::move(name);
+      profile.platform = std::move(platform);
+      profile.architecture = std::move(architecture);
+      profile.gpu_family = std::move(gpuFamily);
+      profile.gpu_name_contains = std::move(gpuContains);
+      return profile;
+    };
+    const auto makeRuntime = [](std::string platform, std::string architecture,
+                                std::string gpuName = {}, std::string gpuFamily = {}) {
+      RuntimeProfileInfo info;
+      info.platform = std::move(platform);
+      info.architecture = std::move(architecture);
+      info.gpuName = std::move(gpuName);
+      info.gpuFamily = std::move(gpuFamily);
+      return info;
+    };
+    struct SceneProfileGuard {
+      std::string saved = g_config.sceneProfile;
+      ~SceneProfileGuard() { g_config.sceneProfile = saved; }
+    } sceneProfileGuard;
+    g_config.sceneProfile.clear();
+
+    const auto windowsProfile = makeProfile("pc/windows", "windows");
+    const auto pcX64Profile = makeProfile("pc/x64", "windows", "x64");
+    const auto androidProfile = makeProfile("android/default", "android");
+    const auto sharedProfile = makeProfile("shared", "");
+    const auto macProfile = makeProfile("macos", "macos");
+    const auto iosProfile = makeProfile("ios", "ios");
+    const auto linuxProfile = makeProfile("linux/x64", "linux");
+
+    for (const std::string& platform : {std::string("macos"), std::string("ios")}) {
+      const auto runtime = makeRuntime(platform, "arm64", "Apple M5");
+      bool usedFallback = false;
+      Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime, "", &usedFallback) >= 0 && usedFallback,
+              platform + " did not accept the pc/windows fallback profile");
+      Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, runtime) == -1,
+              platform + " picked an android profile");
+      const SandboxProfileDesc& nativeProfile = platform == "macos" ? macProfile : iosProfile;
+      Require(t850::ScoreSceneProfileMatchForRuntime(nativeProfile, runtime) >
+              t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime),
+              platform + " native profile did not outrank the pc/windows fallback");
+      Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, runtime) >
+              t850::ScoreSceneProfileMatchForRuntime(sharedProfile, runtime),
+              platform + " fallback profile did not outrank a no-platform profile");
+      Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, runtime) >= 0,
+              platform + " rejected the pc/x64 fallback because of architecture");
+      bool pcFallback = false;
+      Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, runtime, "", &pcFallback) >= 0 && pcFallback,
+              platform + " did not mark the pc/x64 fallback as fallback");
+      bool nativeFallback = true;
+      Require(t850::ScoreSceneProfileMatchForRuntime(nativeProfile, runtime, "", &nativeFallback) >= 0 && !nativeFallback,
+              platform + " marked its native profile as fallback");
+      Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "apple"), runtime) == -1 &&
+              t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "Apple"), runtime) == -1,
+              platform + " accepted a fallback profile with GPU selectors");
+    }
+
+    const auto appleGpuRuntime = makeRuntime("macos", "arm64", "Apple M5", "apple");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "apple"), appleGpuRuntime) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "M5"), appleGpuRuntime) == -1,
+            "fallback accepted GPU selectors that matched the runtime");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, appleGpuRuntime) >= 0,
+            "macOS rejected a GPU-less pc/windows fallback profile");
+
+    const auto linuxRuntime = makeRuntime("linux", "arm64", "Mesa");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime) >= 0,
+            "linux did not accept the pc/windows fallback profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(linuxProfile, linuxRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime),
+            "linux profile did not outrank the pc/windows fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(pcX64Profile, linuxRuntime) >= 0,
+            "linux rejected the pc/x64 fallback on arm64");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, linuxRuntime) == -1,
+            "linux picked an android profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(sharedProfile, linuxRuntime),
+            "linux fallback profile did not outrank a no-platform profile");
+    bool linuxFallback = false;
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, linuxRuntime, "", &linuxFallback) >= 0 && linuxFallback,
+            "linux did not mark the pc/windows profile as fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("linux/arm64", "linux", "arm64"), makeRuntime("linux", "x64")) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("linux/arm64", "linux", "arm64"), linuxRuntime) >= 0,
+            "linux exact architecture matching changed");
+    const auto linuxGpuRuntime = makeRuntime("linux", "x64", "AMD Radeon", "amd");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "", "amd"), linuxGpuRuntime) == -1 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/windows", "windows", "x64", "", "Radeon"), linuxGpuRuntime) == -1,
+            "linux fallback accepted GPU selectors");
+
+    const auto windowsRuntime = makeRuntime("windows", "x64", "NVIDIA GeForce RTX 4090", "nvidia");
+    const auto windowsX64 = makeProfile("pc/x64", "windows", "x64");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime) >= 0,
+            "windows runtime rejected its exact profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidProfile, windowsRuntime) == -1,
+            "windows runtime picked an android profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(sharedProfile, windowsRuntime) >= 0,
+            "windows runtime rejected a no-platform profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(sharedProfile, windowsRuntime),
+            "windows platform profile did not outrank a no-platform profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/arm64", "windows", "arm64"), windowsRuntime) == -1,
+            "windows runtime accepted a mismatched architecture profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "nvidia"), windowsRuntime) >= 0 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "amd"), windowsRuntime) == -1,
+            "windows GPU family matching changed");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "", "RTX"), windowsRuntime) >= 0 &&
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("gpu", "windows", "x64", "", "Radeon"), windowsRuntime) == -1,
+            "windows GPU name matching changed");
+    bool windowsFallback = true;
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsRuntime, "", &windowsFallback) >= 0 && !windowsFallback,
+            "windows marked an exact profile as fallback");
+    auto windowsNamedRuntime = windowsRuntime;
+    windowsNamedRuntime.recommendedProfile = "pc/x64";
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsX64, windowsNamedRuntime) >
+            t850::ScoreSceneProfileMatchForRuntime(makeProfile("pc/other", "windows", "x64"), windowsNamedRuntime),
+            "windows recommended-profile preference changed");
+
+    const auto androidRuntime = makeRuntime("android", "arm64", "Adreno (TM) 750", "adreno-700");
+    const auto androidAdreno700 = makeProfile("android/adreno-700", "android", "", "adreno-700");
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidAdreno700, androidRuntime) >= 0,
+            "android runtime rejected its matching profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(windowsProfile, androidRuntime) == -1,
+            "android runtime picked a windows profile");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("android/bad", "android", "", "mali-g700"), androidRuntime) == -1,
+            "android runtime accepted a mismatched GPU family profile");
+    bool androidFallback = true;
+    Require(t850::ScoreSceneProfileMatchForRuntime(androidAdreno700, androidRuntime, "", &androidFallback) >= 0 && !androidFallback,
+            "android marked an exact profile as fallback");
+
+    g_config.sceneProfile = "pc/windows";
+    const auto sceneProfileRuntime = makeRuntime("macos", "arm64", "Apple M5");
+    bool sceneProfileFallback = false;
+    Require(t850::ScoreSceneProfileMatchForRuntime(
+              makeProfile("pc/windows", "android", "arm64", "adreno-800", "Adreno"),
+              sceneProfileRuntime, "", &sceneProfileFallback) > 0 && !sceneProfileFallback,
+            "--sceneProfile selection was not name-based or marked as fallback");
+    Require(t850::ScoreSceneProfileMatchForRuntime(makeProfile("other", "windows"), sceneProfileRuntime) == -1,
+            "--sceneProfile selection accepted a different profile name");
+    g_config.sceneProfile.clear();
+  }
 }
 
 void TestAuthoredStreamedVoxels() {
@@ -2577,6 +3150,97 @@ void TestAuthoredStreamedVoxels() {
   Require(receivedDimensions, "streaming reset retained stale chunk dimensions");
 }
 
+void TestSpirvTypeRename() {
+  using Words = std::vector<uint32_t>;
+  const auto stringWords = [](const std::string& text) {
+    Words words((text.size() + 1 + 3) / 4, 0);
+    if (!text.empty()) std::memcpy(words.data(), text.data(), text.size());
+    return words;
+  };
+  const auto appendInst = [](Words& out, uint32_t opcode, const Words& payload) {
+    out.push_back((static_cast<uint32_t>(payload.size() + 1) << 16u) | opcode);
+    out.insert(out.end(), payload.begin(), payload.end());
+  };
+  const auto appendName = [&](Words& out, uint32_t id, const std::string& name) {
+    Words payload{id};
+    const Words words = stringWords(name);
+    payload.insert(payload.end(), words.begin(), words.end());
+    appendInst(out, 5u, payload);
+  };
+  const Words header = {0x07230203u, 0x00010000u, 0x00080001u, 0x00000100u, 0u};
+  Words original = header;
+  appendInst(original, 21u, {10u, 32u, 0u});       // OpTypeInt result id 10
+  appendInst(original, 30u, {11u, 10u});           // OpTypeStruct result id 11
+  appendName(original, 10u, "Positions");          // type name, becomes Positions_t
+  appendName(original, 20u, "Positions");          // variable keeps its name
+  appendName(original, 11u, "Ab");                 // type name grows to Ab_t (extra word)
+  appendName(original, 30u, "CS");                 // entry-point id name
+  appendInst(original, 59u, {10u, 20u, 2u});       // OpVariable
+  Words entryPoint{5u, 30u};                       // GLCompute, entry id 30, name "CS"
+  const Words csName = stringWords("CS");
+  entryPoint.insert(entryPoint.end(), csName.begin(), csName.end());
+  appendInst(original, 15u, entryPoint);
+
+  Words expected = header;
+  appendInst(expected, 21u, {10u, 32u, 0u});
+  appendInst(expected, 30u, {11u, 10u});
+  appendName(expected, 10u, "Positions_t");
+  appendName(expected, 20u, "Positions");
+  appendName(expected, 11u, "Ab_t");
+  appendName(expected, 30u, "CS");
+  appendInst(expected, 59u, {10u, 20u, 2u});
+  appendInst(expected, 15u, entryPoint);
+
+  Words renamed = original;
+  RenameTypeNames(renamed);
+  Require(renamed == expected,
+    "SPIR-V type renaming changed a variable, entry point or other words");
+  Require(renamed.size() == original.size() + 1,
+    "SPIR-V type renaming did not rebuild an OpName whose length grew");
+
+  Words empty;
+  RenameTypeNames(empty);
+  Require(empty.empty(), "SPIR-V type renaming changed empty input");
+  Words shortModule = {header[0], header[1], header[2]};
+  const Words shortOriginal = shortModule;
+  RenameTypeNames(shortModule);
+  Require(shortModule == shortOriginal, "SPIR-V type renaming changed short input");
+  Words headerOnly = header;
+  RenameTypeNames(headerOnly);
+  Require(headerOnly == header, "SPIR-V type renaming changed header-only input");
+  Words truncatedBeforeType = header;
+  truncatedBeforeType.push_back((4u << 16u) | 21u);
+  truncatedBeforeType.push_back(10u);
+  truncatedBeforeType.push_back(32u);  // claims 4 words, only 3 present
+  const Words truncatedBeforeTypeOriginal = truncatedBeforeType;
+  RenameTypeNames(truncatedBeforeType);
+  Require(truncatedBeforeType == truncatedBeforeTypeOriginal,
+    "truncated SPIR-V without type ids was not left unchanged");
+  Words truncatedAfterType = header;
+  appendInst(truncatedAfterType, 21u, {10u, 32u, 0u});
+  truncatedAfterType.push_back((5u << 16u) | 5u);
+  truncatedAfterType.push_back(10u);
+  truncatedAfterType.push_back(stringWords("X").front());  // claims 5 words, only 3 present
+  RenameTypeNames(truncatedAfterType);
+  Require(truncatedAfterType.size() == header.size() + 4,
+    "truncated SPIR-V after a type id was not bounded");
+  Words zeroWordCount = header;
+  zeroWordCount.push_back(0u);
+  zeroWordCount.push_back(11u);
+  const Words zeroOriginal = zeroWordCount;
+  RenameTypeNames(zeroWordCount);
+  Require(zeroWordCount == zeroOriginal, "zero-word SPIR-V instruction was not left unchanged");
+  Words unterminatedName = header;
+  appendInst(unterminatedName, 21u, {10u, 32u, 0u});
+  unterminatedName.push_back((4u << 16u) | 5u);
+  unterminatedName.push_back(10u);
+  unterminatedName.push_back(0x41414141u);
+  unterminatedName.push_back(0x41414141u);
+  RenameTypeNames(unterminatedName);
+  Require(unterminatedName.size() == header.size() + 4 + 5 && unterminatedName[0] == header[0],
+    "unterminated OpName broke SPIR-V type renaming");
+}
+
 void TestShaderPrecompilerContract() {
   TempSceneFiles files;
   const auto manifest = files.Add("_permutations.json");
@@ -2588,7 +3252,7 @@ void TestShaderPrecompilerContract() {
   }
   {
     std::ofstream output(manifest);
-    output << R"({"version":2,"permutations":{"0x0000000000000001":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"},"0x0000000000000002":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"}},"compute_permutations":{"CS_Arithmetic.hlsl:CS:base":{"key":"CS_Arithmetic.hlsl:CS:base","kind":"compute","computeShader":"CS_Arithmetic.hlsl","entryPoint":"CS","permutation":"base","defines":[]}}})";
+    output << R"({"version":2,"permutations":{"0x0000000000000001":{"vertexShader":"missing.vs","fragmentShader":"missing.fs","target":"ios"},"0x0000000000000002":{"vertexShader":"missing.vs","fragmentShader":"missing.fs"}},"compute_permutations":{"CS_Arithmetic.hlsl:CS:base":{"key":"CS_Arithmetic.hlsl:CS:base","kind":"compute","computeShader":"CS_Arithmetic.hlsl","entryPoint":"CS","permutation":"base","defines":[],"target":"ios"}}})";
   }
   NullTestDriver driver;
   ShaderPrecompileRequest request;
@@ -2639,6 +3303,7 @@ void TestShaderPrecompilerContract() {
 
     const auto recorded = files.Add("_recorded.json").string();
     ShaderPermutationDump::Begin(recorded);
+    ShaderPermutationDump::SetTarget("");
     ShaderKey key;
     key.bits = 1;
     ShaderPermutationDump::Record(key, "quoted\"vertex.hlsl", "fragment.hlsl", "#define FORWARD_PASS\n");
@@ -2652,8 +3317,9 @@ void TestShaderPrecompilerContract() {
     std::string merged;
     Require(ResourceLocator::Instance().ReadText(recorded, merged) &&
       merged.find("0x0000000000000001") != std::string::npos &&
-      merged.find("0x0000000000000002") != std::string::npos,
-      "recording discarded earlier permutations");
+      merged.find("0x0000000000000002") != std::string::npos &&
+      merged.find("\"target\"") == std::string::npos,
+      "recording discarded earlier permutations or emitted an empty target");
     ShaderPermutationDump::Begin(recorded);
     ShaderPermutationDump::RecordCompute("Shaders/CS_Blur.hlsl", "CS", "horizontal", {"B", "A", "A"});
     ShaderPermutationDump::RecordCompute("CS_Blur.hlsl", "CS", "horizontal", {"A", "B"});
@@ -2673,6 +3339,46 @@ void TestShaderPrecompilerContract() {
     Require(ResourceLocator::Instance().WriteText(recorded, original) && ShaderPermutationDump::Flush(),
       "cannot recover recorder after failed merge");
     Require(rejectedMerge && preserved, "recorder overwrote malformed input");
+
+    const auto targetManifest = files.Add("_recorded_target.json").string();
+    ShaderPermutationDump::Begin(targetManifest);
+    ShaderPermutationDump::SetTarget("ios");
+    ShaderKey targetedKey;
+    targetedKey.bits = 3;
+    ShaderPermutationDump::Record(targetedKey, "targeted_vs.hlsl", "targeted_fs.hlsl", "#define FORWARD_PASS\n");
+    ShaderPermutationDump::RecordCompute("Shaders/CS_Blur.hlsl", "CS", "vertical", {"B"});
+    Require(ShaderPermutationDump::Flush(), "cannot flush target-qualified manifest");
+    const auto hasTargetIos = [](const std::string& text) {
+      return text.find("\"target\": \"ios\"") != std::string::npos ||
+             text.find("\"target\":\"ios\"") != std::string::npos;
+    };
+    std::string targetedText;
+    Require(ResourceLocator::Instance().ReadText(targetManifest, targetedText) &&
+      targetedText.find("\"0x0000000000000003\":") != std::string::npos &&
+      hasTargetIos(targetedText) &&
+      targetedText.find("@ios") == std::string::npos,
+      "target-qualified manifest lost its hex key or target field");
+    ShaderPermutationDump::Begin(targetManifest);
+    ShaderPermutationDump::SetTarget("");
+    ShaderKey untargetedKey;
+    untargetedKey.bits = 4;
+    ShaderPermutationDump::Record(untargetedKey, "plain_vs.hlsl", "plain_fs.hlsl", "");
+    Require(ShaderPermutationDump::Flush(), "cannot merge targeted and default manifest entries");
+    std::string targetedMerged;
+    Require(ResourceLocator::Instance().ReadText(targetManifest, targetedMerged) &&
+      targetedMerged.find("\"0x0000000000000003\":") != std::string::npos &&
+      targetedMerged.find("\"0x0000000000000004\":") != std::string::npos &&
+      hasTargetIos(targetedMerged),
+      "merging target-qualified manifest discarded target metadata or hex keys");
+    const auto countTargetFields = [](const std::string& text) {
+      size_t count = 0;
+      for (size_t pos = text.find("\"target\""); pos != std::string::npos;
+           pos = text.find("\"target\"", pos + 1)) ++count;
+      return count;
+    };
+    Require(countTargetFields(targetedMerged) == 2,
+      "target field was emitted for entries without a recorded target");
+    ShaderPermutationDump::SetTarget("");
   #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
     const auto packageRoot = files.Add("_web_packages");
     std::filesystem::create_directories(packageRoot);
@@ -2747,6 +3453,7 @@ void TestShaderPrecompilerContract() {
         }
         std::filesystem::remove_all(packageRoot);
   #endif
+  TestSpirvTypeRename();
 }
 
 void TestTextureMipmaps() {
@@ -3085,7 +3792,162 @@ void TestGraphMeshPreparation() {
     "unready mutable mesh claimed drawable work");
   NullTestPrimitive unknown;
   Require(unknown.MayDrawInPass(PassType::FORWARD), "unknown primitive must conservatively remain drawable");
+
+  // ---- Unchanged shadow-map cache (render-graph pass level) ----
+  {
+    class ShadowCacheTestMesh final : public RenderMesh {
+    public:
+      unsigned draws = 0;
+      void Draw(float*, float*) override { ++draws; }
+    } shadowPrimitive;
+    shadowPrimitive.Info.resize(1);
+    shadowPrimitive.Info[0].SubSets.resize(1);
+    RenderMesh::SubSetInfo& shadowSubset = shadowPrimitive.Info[0].SubSets[0];
+    shadowSubset.AlphaMode = 0;
+    shadowSubset.TransmissionFactor = 0.0f;
+    shadowSubset.key = ShaderKey(ShaderKey::HAS_NORMALS | ShaderKey::HAS_TEXCOORD0);
+    MaterialAsset shadowMaterial;
+    shadowMaterial.params.alphaMode = 0;
+    shadowMaterial.params.transmissionFactor = 0.0f;
+    shadowSubset.matAsset = &shadowMaterial;
+
+    PrimitiveInst shadowMesh;
+    shadowMesh.CreateInstance(&shadowPrimitive, &viewProjection);
+    shadowMesh.Update();
+    Camera shadowMainCam;
+    Camera shadowLightCam;
+    XMatIdentity(shadowLightCam.View);
+    XMatIdentity(shadowLightCam.Projection);
+    XMatIdentity(shadowLightCam.VP);
+
+    const auto shadowPath = files.Add("_shadow_cache.json");
+    {
+      std::ofstream output(shadowPath);
+      output << R"({
+        "render_targets": [
+          {"name":"DepthPass","color_count":0,"color_format":"NONE","depth_format":"F32","size":[64,64]}
+        ],
+        "passes": [{
+          "name":"Shadow Depth","target":"DepthPass","clear":true,
+          "state":{"depth_stencil":"READ_WRITE","cull_face":"BACK_FACES"},
+          "camera":"light",
+          "draws":[{"type":"mesh","mesh_indices":[],"signature":"SHADOW_MAP_PASS"}],
+          "post_state":{"cull_face":"FRONT_FACES"}
+        }]
+      })";
+      output.close();
+    }
+    RenderGraph shadowGraph;
+    Require(shadowGraph.Load(shadowPath.string()), "shadow cache fixture did not load");
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not allocate");
+    const auto clearEvents = [&]() {
+      return static_cast<unsigned>(std::count(driver.events.begin(), driver.events.end(), "clear"));
+    };
+    const auto runShadow = [&]() {
+      driver.events.clear();
+      shadowGraph.Execute(&driver, props, &shadowMesh, 1, quads, &shadowMainCam, &shadowLightCam,
+                          nullptr, environment, -1);
+    };
+
+    runShadow();
+    Require(shadowPrimitive.draws == 1 && clearEvents() == 1,
+      "first shadow pass did not draw and clear its map");
+    runShadow();
+    Require(shadowPrimitive.draws == 2 && clearEvents() == 1,
+      "first still frame did not build/store the large part and redraw");
+    runShadow();
+    Require(shadowPrimitive.draws == 2 && clearEvents() == 0,
+      "unchanged shadow map was redrawn or cleared");
+
+    const auto expectRedraw = [&](const char* message) {
+      const unsigned before = shadowPrimitive.draws;
+      runShadow();
+      Require(shadowPrimitive.draws == before + 1, message);
+    };
+    const auto expectKeep = [&](const char* message) {
+      const unsigned before = shadowPrimitive.draws;
+      runShadow();
+      Require(shadowPrimitive.draws == before && clearEvents() == 0, message);
+    };
+
+    shadowGraph.InvalidateShadowCache();
+    expectRedraw("explicit shadow cache invalidation did not redraw");
+    expectRedraw("explicit shadow cache invalidation did not rebuild the large part");
+    expectKeep("shadow map was not cached again after invalidation");
+
+    // State-machine trace: moving -> still -> still -> still -> material change -> still.
+    shadowMesh.TranslateAbsolute(2.0f, 0.0f, 0.0f);
+    shadowMesh.Update();
+    expectRedraw("moving caster did not redraw the shadow map");
+    expectRedraw("first still frame did not build/store the large part and redraw");
+    expectKeep("second still frame did not keep the shadow map");
+    expectKeep("third still frame did not keep the shadow map");
+    shadowMaterial.params.alphaCutoff = 0.25f;
+    expectRedraw("material parameter change did not invalidate the shadow map");
+    expectKeep("still frame after material change did not keep the shadow map");
+
+    shadowMesh.Visible = false;
+    const unsigned beforeHide = shadowPrimitive.draws;
+    runShadow();
+    Require(shadowPrimitive.draws == beforeHide, "hidden caster was still drawn into the shadow map");
+    shadowMesh.Visible = true;
+    expectRedraw("caster visibility change did not invalidate the shadow map");
+    expectRedraw("first still frame after visibility change did not rebuild the large part");
+    expectKeep("shadow map was not cached after visibility change");
+
+    shadowSubset.key.bits |= ShaderKey::DIFFUSE_MAP;
+    expectRedraw("material shader key change did not invalidate the shadow map");
+    expectKeep("still frame after material shader key change did not keep the shadow map");
+
+    shadowLightCam.VP.m41 += 0.5f;
+    expectRedraw("light camera change did not invalidate the shadow map");
+    Light sun{};
+    sun.Type = LIGHT_DIRECTIONAL;
+    sun.Direction = XVECTOR3(0.0f, -1.0f, 0.0f);
+    sun.Color = XVECTOR3(1.0f, 1.0f, 1.0f);
+    sun.Enabled = 1;
+    sun.Intensity = 1.0f;
+    props.Lights.push_back(sun);
+    expectRedraw("light change did not invalidate the shadow map");
+    props.Lights[0].Color = XVECTOR3(0.5f, 1.0f, 1.0f);
+    expectRedraw("light colour change did not invalidate the shadow map");
+
+    props.PCFScale += 0.5f;
+    expectRedraw("shadow quality change did not invalidate the shadow map");
+    props.ShadowMapResolution = 512.0f;
+    expectRedraw("shadow resolution change did not invalidate the shadow map");
+    props.SSAOKernel.Radius += 0.25f;
+    expectRedraw("non-shadow quality setting change did not invalidate the shadow map");
+
+    shadowGraph.DisablePass("Shadow Depth");
+    const unsigned beforeDisable = shadowPrimitive.draws;
+    runShadow();
+    Require(shadowPrimitive.draws == beforeDisable, "disabled shadow pass still drew");
+    shadowGraph.EnablePass("Shadow Depth");
+    expectRedraw("enabling the shadow pass did not redraw the shadow map");
+    expectRedraw("first still frame after pass re-enable did not rebuild the large part");
+    expectKeep("shadow map was not cached after pass re-enable");
+
+    props.ToogleShadow = 0;
+    runShadow();
+    props.ToogleShadow = 1;
+    expectRedraw("toggling shadows off and on did not redraw the shadow map");
+
+    shadowGraph.DestroyRenderTargets(&driver);
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not recreate");
+    expectRedraw("target resize/recreate did not redraw the shadow map");
+    expectRedraw("first still frame after target recreate did not rebuild the large part");
+    expectKeep("shadow map was not cached after target recreate");
+
+    Require(shadowGraph.Load(shadowPath.string()), "shadow cache fixture did not reload");
+    Require(shadowGraph.CreateRenderTargets(&driver, props), "shadow cache targets did not allocate after reload");
+    expectRedraw("shadow graph reload did not redraw the shadow map");
+    expectRedraw("first still frame after graph reload did not rebuild the large part");
+    expectKeep("shadow map was not cached after graph reload");
+    shadowGraph.DestroyRenderTargets(&driver);
+  }
 }
+
 
 void TestTypedComputeGraphValidation() {
   TempSceneFiles files;
@@ -3344,6 +4206,69 @@ void TestRenderTargetDescriptors() {
       R"({"name":"NegativeCount","color_count":-1,"depth_format":"F32","size":[8,8]})"}) {
     Require(!load(descriptor), std::string("malformed render target silently accepted: ") + descriptor);
   }
+  {
+    Require(load(R"({"name":"ExplicitLayout","color_count":2,"color_formats":["RGBA8","RGBA16F"],"depth_format":"NONE","size":[8,8]})"),
+            "explicit color_formats were rejected after named layouts were added");
+    const auto layoutPath = files.Add("_render_target_layout.json");
+    {
+      std::ofstream output(layoutPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","depth_format":"F32","size":[8,8],"linear_filter":true}],"passes":[]})";
+    }
+    RenderGraph layoutGraph;
+    Require(layoutGraph.Load(layoutPath.string()), "named gbuffer layout failed to load");
+    ProfileRenderTargetLayoutDesc resolvedLayout;
+    Require(ResolveProfileRenderTargetLayout(GetActiveProfileTarget(), "gbuffer", resolvedLayout, nullptr),
+            "active target has no gbuffer layout");
+    const auto& sourceRT = layoutGraph.GetSourceDescriptor().render_targets.front();
+    const auto& effectiveRT = layoutGraph.GetEffectiveDescriptor().render_targets.front();
+    Require(sourceRT.layout == "gbuffer" && sourceRT.color_formats.empty() &&
+            effectiveRT.color_count == (int)resolvedLayout.colorFormats.size() &&
+            effectiveRT.color_formats == resolvedLayout.colorFormats,
+            "named layout was not resolved into the effective descriptor only");
+
+    const auto unknownLayoutPath = files.Add("_render_target_layout_unknown.json");
+    {
+      std::ofstream output(unknownLayoutPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"no_such_layout","depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph unknownLayoutGraph;
+    Require(!unknownLayoutGraph.Load(unknownLayoutPath.string()), "unknown named layout was accepted");
+
+    const auto formatMismatchPath = files.Add("_render_target_layout_mismatch.json");
+    {
+      std::ofstream output(formatMismatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":7,"color_formats":["RGBA8","RGBA8","RGBA8","RGBA8","RGBA8","RGBA8","RGBA8"],"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph formatMismatchGraph;
+    Require(!formatMismatchGraph.Load(formatMismatchPath.string()), "named layout color_formats mismatch was accepted");
+
+    const auto countMismatchPath = files.Add("_render_target_layout_count.json");
+    {
+      std::ofstream output(countMismatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":3,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph countMismatchGraph;
+    Require(!countMismatchGraph.Load(countMismatchPath.string()), "named layout color_count mismatch was accepted");
+
+    const auto explicitOnePath = files.Add("_render_target_layout_explicit_one.json");
+    {
+      std::ofstream output(explicitOnePath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":1,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph explicitOneGraph;
+    Require(!explicitOneGraph.Load(explicitOnePath.string()),
+            "named layout with explicit color_count 1 was accepted as a default");
+
+    const auto explicitMatchPath = files.Add("_render_target_layout_explicit_match.json");
+    {
+      std::ofstream output(explicitMatchPath);
+      output << R"({"render_targets":[{"name":"GBuffer","layout":"gbuffer","color_count":)" << resolvedLayout.colorFormats.size()
+             << R"(,"depth_format":"F32","size":[8,8]}],"passes":[]})";
+    }
+    RenderGraph explicitMatchGraph;
+    Require(explicitMatchGraph.Load(explicitMatchPath.string()),
+            "named layout with matching explicit color_count was rejected");
+  }
 }
 
 void TestRenderTargetCapabilities() {
@@ -3463,6 +4388,217 @@ void TestRenderTargetLayout() {
   driver.CurrentRT = 2;
   Require(driver.GetRenderTargetLayout().colorCount == 0, "invalid target fabricated a surface layout");
   driver.RTs.clear();
+
+  {
+    const auto& targets = GetProfileTargets();
+    Require(targets.size() >= 10u, "profile target table lost existing or Apple targets");
+    Require(targets.front().name == "pc/base", "profile target table first row changed");
+    Require(FindProfileTargetIndexByName("macos") >= 0 &&
+            FindProfileTargetIndexByName("iOS") >= 0 &&
+            FindProfileTargetIndexByName("PC/X64") >= 0 &&
+            FindProfileTargetIndexByName("missing-target") == -1,
+            "FindProfileTargetIndexByName lookup or miss behavior is wrong");
+    Require(ProfileTargetIndexByName("missing-target") == 0, "legacy target lookup miss behavior changed");
+    for (const char* name : {"pc/base", "pc/x64", "pc/arm64", "android/default",
+                             "android/adreno-700", "android/adreno-800",
+                             "android/mali-g600", "android/mali-g700"}) {
+      const int index = FindProfileTargetIndexByName(name);
+      Require(index >= 0, std::string("existing profile target missing: ") + name);
+      const auto& target = targets[(size_t)index];
+      Require(target.layouts.empty() && target.backend.empty() && target.shaderFlows.empty() &&
+              target.targetShaders.empty() &&
+              target.requiredLimits.argumentBufferTier == 0 &&
+              target.requiredLimits.maxColorAttachments == 0 &&
+              target.requiredLimits.maxColorBytesPerPixel == 0 &&
+              target.requiredLimits.maxSamplersPerStage == 0 &&
+              target.requiredLimits.maxTexturesPerStage == 0 &&
+              target.requiredLimits.maxBuffersPerStage == 0 &&
+              target.requiredLimits.maxThreadgroupMemoryBytes == 0 &&
+              target.requiredLimits.maxBufferLengthBytes == 0,
+              std::string("existing profile target gained target policy fields: ") + name);
+    }
+    const int macIndex = FindProfileTargetIndexByName("macos");
+    const auto& macTarget = targets[(size_t)macIndex];
+    const auto validTargetShaders = [](const std::vector<std::string>& stems) {
+      return stems.empty() ||
+             std::all_of(stems.begin(), stems.end(), [](const std::string& stem) {
+               return stem == "FS_Mesh" || stem == "FS_Quad";
+             });
+    };
+    Require(macTarget.label == "macOS" && macTarget.name == "macos" &&
+            macTarget.platform == "macos" && macTarget.architecture.empty() &&
+            macTarget.gpuFamily.empty() && validTargetShaders(macTarget.targetShaders) &&
+            macTarget.backend.empty() &&
+            macTarget.shaderFlows == std::vector<std::string>({"auto", "metal", "spirv"}) &&
+            macTarget.requiredLimits.argumentBufferTier == 1 &&
+            macTarget.requiredLimits.maxColorAttachments == 7 &&
+            macTarget.requiredLimits.maxColorBytesPerPixel == 36 &&
+            macTarget.requiredLimits.maxSamplersPerStage == 16 &&
+            macTarget.requiredLimits.maxTexturesPerStage == 31 &&
+            macTarget.requiredLimits.maxBuffersPerStage == 31 &&
+            macTarget.requiredLimits.maxThreadgroupMemoryBytes == 16384 &&
+            macTarget.requiredLimits.maxBufferLengthBytes == 64ull * 1024ull * 1024ull &&
+            macTarget.textureFormatPolicy.compressedTextures == ProfileCompressedTexturePolicy::BcWhenSupported &&
+            macTarget.textureFormatPolicy.floatCubeMaps == ProfileFloatCubePolicy::Rgba16FWhenNotFilterable &&
+            macTarget.textureFormatPolicy.depthBorderColor == ProfileBorderColorPolicy::WhiteWhenSupported,
+            "macos target row values changed");
+    const int iosIndex = FindProfileTargetIndexByName("ios");
+    const auto& iosTarget = targets[(size_t)iosIndex];
+    Require(iosTarget.label == "iOS" && iosTarget.name == "ios" &&
+            iosTarget.platform == "ios" && iosTarget.architecture.empty() &&
+            iosTarget.gpuFamily.empty() && iosTarget.layouts.size() == 1 &&
+            iosTarget.layouts.front().name == "gbuffer" &&
+            iosTarget.layouts.front().colorFormats ==
+              std::vector<std::string>({"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}) &&
+            validTargetShaders(iosTarget.targetShaders) && iosTarget.backend == "metal" &&
+            iosTarget.shaderFlows == std::vector<std::string>({"auto", "metal"}) &&
+            iosTarget.requiredLimits.argumentBufferTier == 1 &&
+            iosTarget.requiredLimits.maxColorAttachments == 7 &&
+            iosTarget.requiredLimits.maxColorBytesPerPixel == 32 &&
+            iosTarget.requiredLimits.maxSamplersPerStage == 16 &&
+            iosTarget.requiredLimits.maxTexturesPerStage == 31 &&
+            iosTarget.requiredLimits.maxBuffersPerStage == 31 &&
+            iosTarget.requiredLimits.maxThreadgroupMemoryBytes == 16384 &&
+            iosTarget.requiredLimits.maxBufferLengthBytes == 64ull * 1024ull * 1024ull,
+            "ios target row values changed");
+
+    const auto& defaultLayouts = GetDefaultRenderTargetLayouts();
+    const std::vector<std::string> defaultGbufferFormats =
+      {"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA16F", "RGBA8", "RGBA8"};
+    Require(defaultLayouts.size() == 1 && defaultLayouts.front().name == "gbuffer" &&
+            defaultLayouts.front().colorFormats == defaultGbufferFormats,
+            "default render target layout table changed");
+    ProfileRenderTargetLayoutDesc layout;
+    std::string layoutDiagnostic;
+    Require(ResolveProfileRenderTargetLayout(macTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats == defaultGbufferFormats && layout.colorFormats.size() == 7,
+            "macos gbuffer layout did not resolve to the default 7-color layout");
+    uint32_t macBytes = 0;
+    for (const auto& format : layout.colorFormats) macBytes += (format == "RGBA16F") ? 8u : 4u;
+    Require(macBytes == 36, "macos gbuffer layout is not 36 bytes/pixel");
+    Require(ResolveProfileRenderTargetLayout(iosTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats ==
+              std::vector<std::string>({"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}) &&
+            layout.colorFormats.size() == 7,
+            "ios gbuffer layout did not resolve to the 7-color 32 B/px layout");
+    uint32_t iosBytes = 0;
+    for (const auto& format : layout.colorFormats) iosBytes += (format == "RGBA16F") ? 8u : 4u;
+    Require(iosBytes == 32, "ios gbuffer layout is not 32 bytes/pixel");
+    const auto& pcBaseTarget = targets[(size_t)FindProfileTargetIndexByName("pc/base")];
+    Require(ResolveProfileRenderTargetLayout(pcBaseTarget, "gbuffer", layout, &layoutDiagnostic) &&
+            layout.colorFormats == defaultGbufferFormats &&
+            ResolveProfileRenderTargetLayout(pcBaseTarget, "GBUFFER", layout, &layoutDiagnostic),
+            "target without layouts did not fall back to the default gbuffer layout");
+    ProfileRenderTargetLayoutDesc unknownLayout;
+    layoutDiagnostic.clear();
+    Require(!ResolveProfileRenderTargetLayout(iosTarget, "no_such_layout", unknownLayout, &layoutDiagnostic) &&
+            layoutDiagnostic.find("no_such_layout") != std::string::npos &&
+            layoutDiagnostic.find("ios") != std::string::npos,
+            "unknown layout was accepted or lost its target/layout diagnostic");
+
+    ProfileGpuLimits available{};
+    available.argumentBufferTier = 1;
+    available.maxColorAttachments = 8;
+    available.maxColorBytesPerPixel = 32;
+    available.maxSamplersPerStage = 16;
+    available.maxTexturesPerStage = 31;
+    available.maxBuffersPerStage = 31;
+    available.maxThreadgroupMemoryBytes = 16384;
+    available.maxBufferLengthBytes = 64ull * 1024ull * 1024ull;
+    Require(CheckProfileGpuLimits(iosTarget.requiredLimits, available).empty(),
+            "adequate GPU limits were reported as failing");
+    Require(CheckProfileGpuLimits(macTarget.requiredLimits, available) ==
+            "limit=maxColorBytesPerPixel needed=36 available=32",
+            "macOS 36 B/px limit failure format changed");
+    ProfileGpuLimits textureRequirement;
+    textureRequirement.maxTexturesPerStage = 31;
+    ProfileGpuLimits textureAvailable;
+    textureAvailable.maxTexturesPerStage = 30;
+    Require(CheckProfileGpuLimits(textureRequirement, textureAvailable) ==
+            "limit=maxTexturesPerStage needed=31 available=30",
+            "texture-per-stage limit failure format changed");
+    ProfileGpuLimits bufferRequirement;
+    bufferRequirement.maxBuffersPerStage = 31;
+    ProfileGpuLimits bufferAvailable;
+    bufferAvailable.maxBuffersPerStage = 30;
+    Require(CheckProfileGpuLimits(bufferRequirement, bufferAvailable) ==
+            "limit=maxBuffersPerStage needed=31 available=30",
+            "buffer-per-stage limit failure format changed");
+    ProfileGpuLimits multiAvailable = available;
+    multiAvailable.maxSamplersPerStage = 8;
+    multiAvailable.maxTexturesPerStage = 24;
+    multiAvailable.maxBuffersPerStage = 8;
+    Require(CheckProfileGpuLimits(macTarget.requiredLimits, multiAvailable) ==
+            "limit=maxColorBytesPerPixel needed=36 available=32; "
+            "limit=maxSamplersPerStage needed=16 available=8; "
+            "limit=maxTexturesPerStage needed=31 available=24; "
+            "limit=maxBuffersPerStage needed=31 available=8",
+            "multiple GPU limit failures were not semicolon-separated in field order");
+
+    std::string validationDiagnostic;
+    Require(ValidateProfileTargetForBackend(macTarget, "macos", "metal", "metal", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "vulkan", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "macos", "metal", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(macTarget, "ios", "metal", "auto", &validationDiagnostic),
+            "macos target rejected a valid backend or shader flow");
+    Require(ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "metal", &validationDiagnostic),
+            "ios target rejected valid Metal backend/flows");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "ios", "vulkan", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos &&
+            validationDiagnostic.find("backend='vulkan'") != std::string::npos &&
+            validationDiagnostic.find("flow='auto'") != std::string::npos,
+            "ios target did not refuse the Vulkan backend with target/backend/flow context");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "ios", "metal", "spirv", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos &&
+            validationDiagnostic.find("backend='metal'") != std::string::npos &&
+            validationDiagnostic.find("flow='spirv'") != std::string::npos,
+            "ios target did not refuse the spirv shader flow with target/backend/flow context");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(macTarget, "linux", "metal", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='macos'") != std::string::npos &&
+            validationDiagnostic.find("platform 'linux'") != std::string::npos,
+            "macos target was accepted on a non-Apple host");
+    validationDiagnostic.clear();
+    Require(!ValidateProfileTargetForBackend(iosTarget, "windows", "metal", "auto", &validationDiagnostic) &&
+            validationDiagnostic.find("target='ios'") != std::string::npos,
+            "ios target was accepted on a non-Apple host");
+    const auto& pcX64Target = targets[(size_t)FindProfileTargetIndexByName("pc/x64")];
+    Require(ValidateProfileTargetForBackend(pcX64Target, "linux", "vulkan", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "linux", "metal", "auto", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "windows", "d3d12", "spirv", &validationDiagnostic) &&
+            ValidateProfileTargetForBackend(pcX64Target, "android", "vulkan", "auto", &validationDiagnostic),
+            "non-Apple target rejected a backend or shader flow");
+
+    struct TargetConfigGuard {
+      std::string saved = g_config.target;
+      ~TargetConfigGuard() { g_config.target = saved; }
+    } targetConfigGuard;
+    g_config.target.clear();
+    const auto& defaultTarget = GetActiveProfileTarget();
+    const std::string runtimePlatform = GetRuntimeProfileInfo().platform;
+    if (runtimePlatform == "macos")
+      Require(defaultTarget.name == "macos", "macOS default pipeline target changed");
+    else if (runtimePlatform == "ios")
+      Require(defaultTarget.name == "ios", "iOS default pipeline target changed");
+    else if (runtimePlatform == "android")
+      Require(defaultTarget.name.starts_with("android/"), "Android default pipeline target changed");
+    else if (runtimePlatform == "windows" || runtimePlatform == "linux")
+      Require(defaultTarget.name.starts_with("pc/"), "Desktop default pipeline target changed");
+    g_config.target = "ios";
+    Require(GetActiveProfileTarget().name == "ios",
+            "GetActiveProfileTarget did not honor an explicit target");
+    g_config.target = "MACOS";
+    Require(GetActiveProfileTarget().name == "macos",
+            "GetActiveProfileTarget did not resolve targets case-insensitively");
+    g_config.target = "no_such_target";
+    Require(GetActiveProfileTarget().name == "pc/base",
+            "GetActiveProfileTarget did not fall back to pc/base");
+    g_config.target.clear();
+  }
 }
 
 void TestTelemetryPublication() {
@@ -3753,18 +4889,24 @@ constexpr TestCase kTests[] = {
 
 int RunGameSelfTests() {
   int failures = 0;
+  int passed = 0;
   for (const TestCase& test : kTests) {
     try {
       test.function();
       std::cout << "PASS " << test.id << '\n';
+      T8_LOG_INFO("[GameSelfTest] PASS %s", test.id);
+      ++passed;
     } catch (const std::exception& exception) {
       ++failures;
       std::cout << "FAIL " << test.id << ": " << exception.what() << '\n';
+      T8_LOG_INFO("[GameSelfTest] FAIL %s: %s", test.id, exception.what());
     } catch (...) {
       ++failures;
       std::cout << "FAIL " << test.id << ": unknown exception\n";
+      T8_LOG_INFO("[GameSelfTest] FAIL %s: unknown exception", test.id);
     }
   }
+  T8_LOG_INFO("[GameSelfTest] Summary: %d PASS, %d FAIL", passed, failures);
   return failures;
 }
 

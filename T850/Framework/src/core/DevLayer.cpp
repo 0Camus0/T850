@@ -142,7 +142,7 @@ void DevLayer::BuildCullingFrustumVertices(const Camera& camera, CullingDebugVer
     nearHalfWidth = farHalfWidth = camera.Width * 0.5f;
     nearHalfHeight = farHalfHeight = camera.Height * 0.5f;
   } else {
-    const float tanHalfFov = std::tan(camera.Fov * 0.5f);
+    const float tanHalfFov = std::tan(camera.ProjectionFov() * 0.5f);
     nearHalfHeight = tanHalfFov * nearDist;
     nearHalfWidth = nearHalfHeight * camera.AspectRatio;
     farHalfHeight = tanHalfFov * farDist;

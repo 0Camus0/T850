@@ -9,8 +9,10 @@ namespace t850 {
     void Destroy();
     void Set();
 
-    IndexBuffer*		m_IB;
-    VertexBuffer*		m_VB;
+    // nullptr until Init() succeeds, so Destroy()/Set() are safe on a
+    // never-created (or already-destroyed) quad.
+    IndexBuffer*		m_IB = nullptr;
+    VertexBuffer*		m_VB = nullptr;
     Vertex m_vertex[4];
     unsigned short	m_index[6];
   };

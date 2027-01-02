@@ -699,7 +699,10 @@ namespace t850 {
                    groupCountX, groupCountY, groupCountZ);
       return false;
     }
-    if (CurrentRT >= 0) {
+    // Clear() and PopRT() bind the shared offscreen target and leave CurrentRT pointing at it;
+    // computes still run while that target is bound (the render target state stays valid for
+    // the graphics pass that follows).
+    if (CurrentRT >= 0 && !IsCurrentOffscreenTarget()) {
       T8_LOG_ERROR("[D3D12][Compute] Dispatch requested while render target %d is active", CurrentRT);
       return false;
     }
@@ -878,16 +881,12 @@ namespace t850 {
 
     BeginFrame(FrameTargetMode::Offscreen);
     ID3D12GraphicsCommandList* commandList = GetCmdList();
-    ID3D12DescriptorHeap* heaps[] = {
-      m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(),
-      m_heaps[D3D12Heap::SAMPLER].GetHeap()
-    };
+    BindDescriptorHeaps(commandList);
     // P5: the pressure solve dispatches the same pipeline 120 times in a row, so the
     // pipeline state, root signature and descriptor heaps only need setting when they
     // actually change. The graphics path compares against the same trackers, and a compute
     // PSO never equals a graphics one, so it still rebinds its own.
     if (m_lastPSO != pipeline->GetPipelineState() || m_lastRootSig != pipeline->GetRootSignature()) {
-      commandList->SetDescriptorHeaps(2, heaps);
       commandList->SetComputeRootSignature(pipeline->GetRootSignature());
       commandList->SetPipelineState(pipeline->GetPipelineState());
       m_lastPSO = pipeline->GetPipelineState();
@@ -1049,11 +1048,11 @@ namespace t850 {
     ID3D12GraphicsCommandList* cmdList = GetCmdList();
     TransitionBuffer(cmdList, *buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmdList->CopyBufferRegion(slot.resource.Get(), 0, buffer->GetResource(), 0, byteCount);
-    // The frame's fence value is decided when the frame is submitted; record the frame so
-    // Consume can ask the fence that will actually cover this copy.
+    // The frame that recorded this copy is tracked by its serial; Consume delivers after
+    // m_framesInFlight frames have completed and WaitForFrameSlot has waited for that frame
+    // (D3D12 waits one fence for the oldest queued frame, not a fence per slot like Metal/Vulkan).
     slot.frame = m_currentBackBuffer;
     slot.serial = m_frameSerial;
-    slot.fenceValue = 0;
     slot.pending = true;
     slot.ticket = ++m_readbackTicketCounter;
     return slot.ticket;
@@ -1061,20 +1060,31 @@ namespace t850 {
 
   bool D3D12Driver::ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) {
     if (ticket <= 0 || !destination) return false;
+    // Delivery follows m_framesInFlight (T850_D3D12_FRAMES): WaitForFrameSlot waits one fence for
+    // the oldest of m_framesInFlight queued present frames, so a copy recorded in frame S is
+    // guaranteed complete once m_framesInFlight frames have completed and that slot wait has run.
+    // SubmitNoPresent and offscreen frames pin the back buffer and overwrite its frame fence, so
+    // the next WaitForFrameSlot waits the previous frame (even stronger); ResizeSwapchain and
+    // FlushGPUResources drain with WaitForGPU and reset the submitted fence ring. A Consume that
+    // runs before the new frame's WaitForFrameSlot sees m_frameSlotWaited false after CompleteFrame
+    // even though m_frameSerial already advanced, so that case keeps one extra completed frame
+    // (m_framesInFlight + 1) rather than delivering before the wait. No fence-status poll and no
+    // wait here.
+    const uint64_t requiredFrames = static_cast<uint64_t>(m_framesInFlight) +
+                                    (m_frameSlotWaited ? 0ull : 1ull);
     for (uint32_t frame = 0; frame < kBackBufferCount; ++frame)
     for (uint32_t index = 0; index < kReadbackSlotsPerFrame; ++index) {
       PendingReadback& slot = m_pendingReadbacks[frame][index];
       if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount) continue;
-      // The copy was recorded into the frame that was open when it was requested; that frame
-      // has completed once the serial has advanced past it, and its fence value then covers
-      // the copy.
-      if (m_frameSerial <= slot.serial) {
-        T8_LOG_DEBUG("[D3D12][Compute] readback not ready: serial %llu <= %llu",
+      if (m_frameSerial <= slot.serial || m_frameSerial - slot.serial < requiredFrames) {
+        T8_LOG_DEBUG("[D3D12][Compute] readback not ready: serial %llu minus %llu < %llu "
+                     "(framesInFlight=%u waited=%d)",
                      static_cast<unsigned long long>(m_frameSerial),
-                     static_cast<unsigned long long>(slot.serial));
+                     static_cast<unsigned long long>(slot.serial),
+                     static_cast<unsigned long long>(requiredFrames),
+                     static_cast<unsigned>(m_framesInFlight), m_frameSlotWaited ? 1 : 0);
         return false;
       }
-      if (slot.fenceValue != 0 && GetCompletedFenceValue() < slot.fenceValue) return false;
       void* mapped = nullptr;
       const D3D12_RANGE readRange = {0, byteCount};
       if (FAILED(slot.resource->Map(0, &readRange, &mapped)) || !mapped) return false;
@@ -1139,12 +1149,8 @@ namespace t850 {
     WaitForGPU();
     if (frameOpen) {
       if (FAILED(commandList->Reset(m_commandAllocators[m_currentBackBuffer].Get(), nullptr))) return false;
-      ID3D12DescriptorHeap* heaps[] = {
-        m_heaps[D3D12Heap::CBV_SRV_UAV_VISIBLE].GetHeap(), m_heaps[D3D12Heap::SAMPLER].GetHeap()
-      };
-      commandList->SetDescriptorHeaps(2, heaps);
-      m_lastPSO = nullptr;
-      m_lastRootSig = nullptr;
+      InvalidatePipelineStateCache();
+      BindDescriptorHeaps(commandList);
       T8DeviceContext->actualShaderSet = nullptr;
       T8DeviceContext->actualConstantBuffer = nullptr;
       T8DeviceContext->actualIndexBuffer = nullptr;

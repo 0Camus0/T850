@@ -22,10 +22,15 @@
 
 #include <wrl.h>
 #include <wrl/client.h>
+#include <string>
 #include <unordered_set>
 using namespace Microsoft::WRL;
 
 namespace t850 {
+  // Shared by graphics and compute disk-cache keys so both write the same d3d11 API metadata
+  // entry; it includes the d3dcompiler_47.dll (FXC) version and the adapter/driver identity.
+  std::string GetD3D11ShaderCacheDriverSignature(ID3D11Device* device);
+
   class D3DXShader : public ShaderBase {
   public:
 

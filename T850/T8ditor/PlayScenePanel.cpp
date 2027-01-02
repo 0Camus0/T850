@@ -137,6 +137,7 @@ void EditorApp::RestoreEditorStateAfterPlay() {
   }
 
   g_cameras.clear();
+  g_lights.clear();
   for (const auto& cd : sf.cameras) {
     SceneCamera c;
     c.name = cd.name;
@@ -158,7 +159,6 @@ void EditorApp::RestoreEditorStateAfterPlay() {
           ? m_playScenePreviousActiveCameraIdx
           : -1;
 
-  g_lights.clear();
   for (const auto& ld : sf.lights) {
     SceneLight l;
     l.name = ld.name;
@@ -219,17 +219,18 @@ void EditorApp::ClosePlayScene(bool restoreEditorScene) {
   if (pFramework && pFramework->pVideoDriver) {
     pFramework->pVideoDriver->WaitForGPU();
   }
-  if (m_playScene && m_playSceneLoaded) {
+  // Destroy even when loaded was not set: a scene created before a throw/failure may
+  // already own a partially built render container/render graph.
+  if (m_playScene) {
     m_playScene->OnDestoryScene();
   }
   m_playScene.reset();
   m_playSceneWindow.Reset(false);
+  m_playSceneLoaded = false;
   m_playSceneHasVisibleObjects = false;
   m_playSceneLaunchFailed = false;
   DestroyPlaySceneViewportTarget();
-  if (m_playScenePhysics.IsInitialized()) {
-    m_playScenePhysics.Shutdown();
-  }
+  m_playScenePhysics.Shutdown();
   m_playSceneEngineContext = t850::EngineContext{};
 
   if (m_playSceneHasPreviousConfig) {

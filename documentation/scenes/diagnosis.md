@@ -12,7 +12,8 @@ commit `0cd4e96`). Vulkan findings were reproduced on Linux with the existing
 findings come from source, manifest and validator analysis and are **not yet reproduced
 on-device**. The diagnosis changed no engine code.
 
-**Implementation status (2026-11-08):** Phase 0, Phase 1, R4, B2, B3, B4 and B5 are
+**Implementation status (2026-11-08):** Phase 0, Phase 1, R4, the D3D12
+root-signature budget, structured-buffer strides, GL twins and build filters are
 implemented. Vulkan is verified natively; D3D11/D3D12 are verified through DXVK/vkd3d-proton on
 the Windows build; OpenGL creates every PBF and particle compute pipeline and runs the solver
 through the regenerated twins, and the GL image-origin bug is fixed (the frame matches Vulkan).
@@ -21,11 +22,13 @@ smoothing, depth normals, Fresnel/refraction/absorption); all scene tuning is in
 `Assets/Scenes/Backyard8Fluid.json`. See
 [Implementation status](backyard8-particle-fluid-investigation.md#implementation-status--phase-0-phase-1-and-r4)
 for the measured results and the documented deviations (artificial pressure disabled, XSPH
-coefficient 0.15, contact velocity damping). B2 binds the 60-DWORD splat cbuffer as a root CBV
-(`10/64`); B3 converted the PBF buffers to `float4`/`SolidBox`; the D3D11 black RT was an FXC
-dispatch-coordinate loss fixed by scalar `pixelX/pixelY` capture. B4 regenerated 45 GLSL twins
-(BOM-less, checker passes); B5 registers the new files in the VS filters
-(`ValidateBuildRegistration.ps1` PASS). R5 durable and a native Windows driver run remain.
+coefficient 0.15, contact velocity damping). The D3D12 root-signature budget fix binds the
+60-DWORD splat cbuffer as a root CBV (`10/64`); the stride fix converted the PBF buffers to
+`float4`/`SolidBox`; the D3D11 black RT was an FXC
+dispatch-coordinate loss fixed by scalar `pixelX/pixelY` capture. The GL-twin fix regenerated
+45 GLSL twins (BOM-less, checker passes); the build-filter fix registers the new files in the
+VS filters (`ValidateBuildRegistration.ps1` PASS). R5 durable and a native Windows driver run
+remain.
 The screen-space gap analysis is in [screen-space fluid](backyard8-screen-space-fluid.md).
 
 Where this document and the [investigation record](backyard8-particle-fluid-investigation.md)
@@ -49,7 +52,7 @@ Four groups of defects combine:
 | Group | Effect | Findings |
 |---|---|---|
 | Splat renderer | On every backend the water is drawn in the wrong place, at about a third of its size, as tile-aligned 8x8 blocks, with no occlusion and no water shading | R1–R7 |
-| Backend and configuration blockers | Nothing is drawn in the engine's default raster post-process mode, on native D3D12, on OpenGL, or at 4K-class resolutions; D3D11 reads particle data through mismatched strides | B1–B5 |
+| Backend and configuration blockers | Nothing is drawn in the engine's default raster post-process mode, on native D3D12, on OpenGL, or at 4K-class resolutions; D3D11 reads particle data through mismatched strides | post-process gate, D3D12 root-signature budget, D3D11 strides, GL twins, build filters |
 | PBF solver | The fluid has almost no incompressibility: the sphere flattens into one particle layer on the pool floor while particles are fired at the 12 m/s velocity cap | S1–S9 |
 | Lifecycle and hygiene | Re-seeding leaves dangling buffer pointers; heavy log spam; wasted GPU work | L1–L8 |
 
@@ -59,9 +62,9 @@ the pool floor. All four groups need fixing.
 ```mermaid
 flowchart LR
   Seed["SeedParticles"] --> Step["PbfFluid::Step<br/>S1-S7"]
-  Step --> Pos["m_positions<br/>published buffer<br/>B3"]
-  Gate["postProcessMode gate<br/>B1"] -.-> Stamp
-  Pos --> Stamp["Fluid Particles (stamp)<br/>R1 R3 R6 B2"]
+  Step --> Pos["m_positions<br/>published buffer<br/>stride-fixed"]
+  Gate["postProcessMode gate"] -.-> Stamp
+  Pos --> Stamp["Fluid Particles (stamp)<br/>R1 R3 R6 root budget"]
   Stamp --> Resolve["Fluid Particles (resolve)<br/>R2 R4 R5 R6"]
   Resolve --> RT["FluidParticles RT"]
   RT --> Comp["Fluid Particle Composite<br/>R7"]
@@ -176,11 +179,11 @@ The column-height CSV is currently written to `/tmp/opencode/pbf_surface.csv` (s
 | R5 | Major (performance) | Splat, graph | `CS_ParticleSplat.hlsl:241`, `T850/Framework/src/scene/RenderGraph.cpp:941` | Every pixel loops over every particle; tile masks never cleared |
 | R6 | Blocker at ≥ 4.2 MP | Graph | `RenderGraph.cpp:326`, `RenderGraph.cpp:1309` | Both passes dispatched as a 1D grid over W×H threads |
 | R7 | Major (appearance) | Shading | `CS_ParticleSplat.hlsl`, `FS_Quad.hlsl` `PARTICLE_COMPOSITE` | Flat colour average cannot look like water |
-| B1 | Blocker (default config) | Graph | `T850/Framework/include/core/Config.h:87`, `RenderGraph.cpp:1154` | Particle passes disabled unless `postProcessMode` is `compute` |
-| B2 | Blocker on D3D12 | Kernel, D3D12 | `compute_kernels.json` `particle_splat`, `T850/Framework/src/video/d3d12/D3D12Compute.cpp:261` | Root signature needs 67 DWORDs; limit is 64 |
-| B3 | Blocker on D3D11 | Kernels, buffers | `T850/Framework/src/simulation/PbfFluid.cpp:385`, `:168`; all `CS_Pbf*.hlsl`; `CS_ParticleSplat.hlsl:84`; `T850/Framework/src/video/d3d11/D3D11Compute.cpp:156` | Buffers created with 16/32-byte strides; shaders declare 4-byte elements |
-| B4 | Blocker on OpenGL | GL twins | `CS_ParticleSplat.glsl`, `CS_PbfUpdateVelocity.glsl` | Stale twins; the splat twin has the wrong binding layout |
-| B5 | Minor | Build | `T850/Framework/Framework.vcxproj.filters` | New Framework files missing from the filters |
+| Post-process gate | Blocker (default config) | Graph | `T850/Framework/include/core/Config.h:87`, `RenderGraph.cpp:1154` | Particle passes disabled unless `postProcessMode` is `compute` |
+| D3D12 root-signature budget | Blocker on D3D12 | Kernel, D3D12 | `compute_kernels.json` `particle_splat`, `T850/Framework/src/video/d3d12/D3D12Compute.cpp:261` | Root signature needs 67 DWORDs; limit is 64 |
+| D3D11 buffer strides | Blocker on D3D11 | Kernels, buffers | `T850/Framework/src/simulation/PbfFluid.cpp:385`, `:168`; all `CS_Pbf*.hlsl`; `CS_ParticleSplat.hlsl:84`; `T850/Framework/src/video/d3d11/D3D11Compute.cpp:156` | Buffers created with 16/32-byte strides; shaders declare 4-byte elements |
+| GL twins | Blocker on OpenGL | GL twins | `CS_ParticleSplat.glsl`, `CS_PbfUpdateVelocity.glsl` | Stale twins; the splat twin has the wrong binding layout |
+| Build filters | Minor | Build | `T850/Framework/Framework.vcxproj.filters` | New Framework files missing from the filters |
 | S1 | Blocker (physics) | Solver | `T850/Assets/Shaders/CS_PbfSolve.hlsl:255` | Position correction divided by the neighbour count |
 | S2 | Major | Solver | `T850/DayScene/Backyard8Scene.cpp:132`, `PbfSettings` defaults | Smoothing radius h = 4 × spacing (~250 neighbours) |
 | S3 | Major | Solver | `CS_PbfDensity.hlsl:136`, `:214`, `:218` | Wall mirroring, neighbour gate and λ clamp replace eq. 11 conditioning |
@@ -241,7 +244,8 @@ shape = 1.0f - smoothstep(inner, r, d);                   // 1 at the centre, 0 
 ```
 
 Apply this to all three shape branches and delete the `shape = 1.0f - shape;` lines. This
-defect, not tile marking, produced the "8 px staircase" recorded as B7 in the investigation.
+defect, not tile marking, produced the "8 px staircase" recorded under the
+centre-tile bug in the investigation.
 
 #### R3. Pixel radius
 
@@ -268,7 +272,8 @@ coping, deck and pergola posts in front of it.
 - Soft-particle weight: `fade = saturate((sceneZ - (particleZ - Radius)) / max(DepthBias, 1e-3))`;
   multiply the splat weight by it. Pass `n` and `f` (`camera->NPlane`, `camera->FPlane`) in
   the cbuffer.
-- This adds one descriptor table to the D3D12 root signature, so B2 must be fixed first.
+- This adds one descriptor table to the D3D12 root signature, so the D3D12
+  root-signature budget must be fixed first.
 
 #### R5. Resolve cost and stale tile masks
 
@@ -317,7 +322,8 @@ particles at 960×540, and it would skip particles if `W × H < ParticleCount`.
     the extent is a buffer, while the load-time check at `RenderGraph.cpp:644` skips that case.
     Make the two agree. The split removes the storage texture from the stamp, so this only
     matters if a single kernel is kept.
-- The split also shrinks each kernel's cbuffer, which helps B2.
+- The split also shrinks each kernel's cbuffer, which helps the D3D12
+  root-signature budget.
 
 #### R7. Shading
 
@@ -329,7 +335,7 @@ describes the planned pipeline.
 
 ### 5.2 Backend and configuration blockers
 
-#### B1. Raster post-process mode disables the particle passes
+#### Raster post-process mode disables the particle passes
 
 `Config::postProcessMode` defaults to `Raster` (`Config.h:87`; also the Launcher's first
 option), and `RenderGraph::CreateComputePipelines` creates no pipeline for any
@@ -355,7 +361,7 @@ if (!computeOnly && g_config.postProcessMode != Config::PostProcessMode::Compute
   than whatever the backend's render-target load produces.
 - Document the rule in `documentation/rendering/render-graph.md`.
 
-#### B2. D3D12 root signature over 64 DWORDs
+#### D3D12 root signature over 64 DWORDs
 
 On D3D12, root constants cost 1 DWORD each, root SRV/UAV descriptors 2 and descriptor tables 1,
 and the total may not exceed 64. `D3D12Compute.cpp:261` checks only the constant block.
@@ -372,7 +378,7 @@ that the splat ran: the fallback also exits 0.
   every manifest kernel at load on all backends, so the budget is visible where it is not
   enforced.
 
-#### B3. D3D11 structured-buffer stride mismatch
+#### D3D11 structured-buffer stride mismatch
 
 `PbfFluid` creates the particle buffers with `structureStride = 16` (`PbfFluid.cpp:385`) and
 the solid-box buffer with 32 (`PbfFluid.cpp:168`). Every `CS_Pbf*` kernel and the splat's
@@ -399,7 +405,7 @@ RWStructuredBuffer<float4> Lambda : register(u0);        // lambda, density, |su
   structured buffers; SPIR-V reflection reports `ArrayStride`) with the bound buffer's
   `descriptor.structureStride` on every backend, so the mismatch also fails on Vulkan.
 
-#### B4. Stale GL twins
+#### Stale GL twins
 
 `CS_ParticleSplat.glsl` was generated from an older HLSL. It binds seven resources (including a
 view-projection buffer and a velocity buffer), still uses `age = 1.0` for buffer particles and
@@ -416,11 +422,11 @@ python3 T850/scripts/validation/check_gl_twins.py --shaders T850/Assets/Shaders
 python3 T850/scripts/validation/check_fluid_constants.py
 ```
 
-Regenerate after the R-, B3- and S-series HLSL changes, not before. Extend
+Regenerate after the R-, buffer-stride- and S-series HLSL changes, not before. Extend
 `check_fluid_constants.py` to scan `CS_Pbf*.hlsl` and `CS_Particle*.hlsl`; it currently scans
 only `CS_Fluid*.hlsl`.
 
-#### B5. Build registration
+#### Build registration
 
 `ParticleSystem.cpp/.h`, `PbfFluid.cpp/.h` and `PoolLayoutJson.h` are listed in
 `Framework.vcxproj` and `Framework/CMakeLists.txt` but not in `Framework.vcxproj.filters`. Add
@@ -618,15 +624,15 @@ Run the phases in order; each ends with its acceptance check. Linux/Vulkan comma
 
 ```mermaid
 flowchart LR
-  P0["Phase 0<br/>splat correctness<br/>R1 R2 R3 R5 R6 B1 L3"] --> P1["Phase 1<br/>solver<br/>S1-S6 L8, then S7-S9"]
-  P1 --> P2["Phase 2<br/>cross-backend<br/>B2 B3 B4 B5"]
+  P0["Phase 0<br/>splat correctness<br/>R1 R2 R3 R5 R6 gate L3"] --> P1["Phase 1<br/>solver<br/>S1-S6 L8, then S7-S9"]
+  P1 --> P2["Phase 2<br/>cross-backend<br/>root budget, strides, GL, build"]
   P2 --> P3["Phase 3<br/>rendering<br/>R4 R5 R7"]
   P3 --> P4["Phase 4<br/>lifecycle and docs<br/>L1 L2 L4-L7"]
 ```
 
 ### Phase 0: splat correctness (Linux, Vulkan)
 
-Items: R1, R2, R3, R5 immediate fix (frame-stamped tile masks), R6 minimal fix, B1, L3.
+Items: R1, R2, R3, R5 immediate fix (frame-stamped tile masks), R6 minimal fix, the post-process gate, L3.
 
 Acceptance:
 
@@ -655,7 +661,7 @@ Acceptance, using `--pbf-diagnostics 30` over 600 frames (10 s at 1/60 s):
 
 ### Phase 2: cross-backend (Windows)
 
-Items: B2, B3, B4, B5. Make the HLSL changes first and regenerate the GL twins last.
+Items: D3D12 root-signature budget, D3D11 buffer strides, GL twins, build filters. Make the HLSL changes first and regenerate the GL twins last.
 
 ```powershell
 # Source root T850\
@@ -679,7 +685,8 @@ Acceptance:
 - `check_gl_twins.py` reports no failure for `CS_Pbf*` or `CS_Particle*`, and
   `ValidateBuildRegistration.ps1` passes.
 - Record the per-backend status in `documentation/rendering/render-graph.md`. Runs through Proton
-  (DXVK, vkd3d-proton) do not count as D3D verification; they hid B2 and B3.
+  (DXVK, vkd3d-proton) do not count as D3D verification; they hid the D3D12
+  root-signature and D3D11 stride bugs.
 
 ### Phase 3: rendering (all backends)
 
@@ -713,12 +720,12 @@ Items: L1, L2, L4–L7. Then:
 |---|---|---|
 | "The simulation was correct throughout." | Free fall is correct; after impact the fluid flattens to one layer on the floor and fires particles at the 12 m/s cap. | E4, S1 |
 | The particle target shows "a blue translucent body at the expected screen position". | It sits where the transposed projection puts it, at about a third of the correct size. | E1, R1 |
-| B7: the 8 px staircase came from marking only the centre tile. | It comes from the inverted falloff; marking more tiles made the blocks larger. | E2, R2 |
-| B8: the 0.130 m spacing projects to ~10.3 px, so radius = spacing closes the gaps. | That figure assumes the correct projection; the engine drew radii of ~3.9 px. Re-evaluate after R1 and R3. | E1 |
-| B4: "Both the HLSL and GLSL twins were corrected." | `CS_ParticleSplat.glsl` is stale and has a different binding layout. | E5, B4 |
+| The "8 px staircase" claim (centre-tile marking): it came from marking only the centre tile. | It comes from the inverted falloff; marking more tiles made the blocks larger. | E2, R2 |
+| The splat-radius estimate: the 0.130 m spacing projects to ~10.3 px, so radius = spacing closes the gaps. | That figure assumes the correct projection; the engine drew radii of ~3.9 px. Re-evaluate after R1 and R3. | E1 |
+| GL-twin claim: "Both the HLSL and GLSL twins were corrected." | `CS_ParticleSplat.glsl` is stale and has a different binding layout. | E5, GL twins |
 | The stale GL twins all pre-date this work. | `CS_ParticleSplat.glsl` and `CS_PbfUpdateVelocity.glsl` are new failures from this work. | E5 |
-| D3D12 "ran to exit 0 and produced RT dumps". | The splat cannot create its D3D12 root signature; the empty fallback also exits 0. | B2 |
-| Vulkan verification used `--postProcessMode compute`. | The engine default is raster, where the particle passes never run. | E3, B1 |
+| D3D12 "ran to exit 0 and produced RT dumps". | The splat cannot create its D3D12 root signature; the empty fallback also exits 0. | D3D12 root-signature budget |
+| Vulkan verification used `--postProcessMode compute`. | The engine default is raster, where the particle passes never run. | E3, post-process gate |
 
 ## 8. Planned: screen-space fluid rendering
 
@@ -774,19 +781,19 @@ flowchart LR
   the PBF neighbour grid already exists), and foam and spray particles spawned from fast
   particles.
 - **Budgets.** Every new kernel needs a manifest entry, a GL twin, a D3D12 root cost of 64
-  DWORDs or less (B2), element types that match buffer strides (B3), and phase-level profiling
+  DWORDs or less (D3D12 root-signature budget), element types that match buffer strides (D3D11 strides), and phase-level profiling
   scopes (see the `t850-profiling` skill).
 
 ## 9. Debugging checklist
 
 1. Confirm the particle passes ran:
    `grep -E "Fluid Particles.*(enabled compute kernel|dispatched compute|using graphics implementation|failed)" <log>`.
-   `using graphics implementation by post-process mode` means B1.
+   `using graphics implementation by post-process mode` points at the raster post-process gate.
 2. Dump `FluidParticles` and compare its bbox with an offline projection of the particle
    positions (E1). Tile-aligned extents mean R2.
-3. On Windows, search the log for `Root signature serialization failed` (B2), and run D3D11 in a
-   `DEBUG_DRIVER` build to catch stride errors (B3). Run `check_gl_twins.py` before testing
-   OpenGL (B4).
+3. On Windows, search the log for `Root signature serialization failed` (D3D12 root-signature
+   budget), and run D3D11 in a `DEBUG_DRIVER` build to catch stride errors (D3D11 buffer
+   strides). Run `check_gl_twins.py` before testing OpenGL (GL twins).
 4. Read the `[pbf]` lines: `maxSpeed` at `maxVelocity` means the solver is injecting energy;
    `meanY` below the floor means parked particles are being averaged (L8); column tops at the
    floor mean there is no incompressibility (S1, S2).

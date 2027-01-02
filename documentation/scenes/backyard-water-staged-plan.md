@@ -3000,7 +3000,9 @@ measured it, reverted it and handed over three hypotheses.
 **The switch.** The five writer kernels (`CS_FluidSeedAlpha3D`, `CS_FluidAlphaAdvect3D`,
 `CS_FluidVolumeCorrect3D`, `CS_FluidDivergence3D`, `CS_FluidPressure3D`) write `RWTexture3D<float>`
 with `[[spv::format_r32f]]`; their registry bindings declare `r32float`; `CreateVolume` takes a
-format; `CS_FluidClearFloat3D` clears the scalar volumes on reset. Readers are unchanged: they read
+format; `CS_FluidClearFloat3D` clears the scalar volumes on reset. The packed pressure pass
+added later, `CS_FluidPressureStore3D`, also writes `RWTexture3D<float>` with
+`[[spv::format_r32f]]`. Readers are unchanged: they read
 `.x` through `Texture3D<float4>`, and an R32F view returns `(r, 0, 0, 1)`. That also covers
 `CS_FluidCopy3D`, so `ReadVolumeFraction` still returns one float per voxel.
 
@@ -3069,8 +3071,9 @@ Numbers, tables and the two candidate designs are in section 3, "Stage 5b, attem
 WebGPU compile unchanged and fall back to the synchronous read. D3D12 keeps one READBACK-heap
 resource per frame slot and Vulkan one host-visible VMA staging buffer; the hard part was frame
 identity, since offscreen compute frames pin the back buffer and overwrite
-`m_frameFencesValues[slot]` every frame. A monotonic `m_frameSerial` stored in the ticket plus
-fence stamping at submit fixed it. Cost measured at under 1 % on four rows.
+`m_frameFencesValues[slot]` every frame. A monotonic `m_frameSerial` stored in the ticket and
+incremented on every submission fixed it (now consumed against `m_framesInFlight` after the
+frame's `WaitForFrameSlot`). Cost measured at under 1 % on four rows.
 
 `ReadDiagnostics` no longer allocates: the buffer is persistent and `CS_FluidDiagnostics3D` clears
 its own counters when `Iteration == 0xFFFFFFFF` (there is no buffer-write API). The mass audit is

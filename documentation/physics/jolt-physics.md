@@ -43,6 +43,7 @@ flowchart LR
 | `Framework/src/physics/PhysicsAuthoring.cpp` | Static mesh extraction, ragdoll generation/binding/load/save, animation-physics pose conversion. |
 | `Framework/include/physics/CharacterController.h` | Kinematic character settings, input, collision world interface, and controller API. |
 | `Framework/src/physics/CharacterController.cpp` | FPS and Quake3-style kinematic movement using capsule/box sweeps. |
+| `Framework/include/physics/Q3BspCollision.h`, `Framework/src/physics/Q3BspCollision.cpp` | `.t8q3clip` brush/patch collision world with grouped bounds, `SweepBox`/`SweepCapsule`, jump pads, and the collision self-test. |
 | `Framework/include/physics/PhysicsDebugRenderer.h` | Physics debug draw API. |
 | `Framework/src/physics/PhysicsDebugRenderer.cpp` | Builds line geometry for boxes, capsules, spheres, cylinders, and triangle meshes. |
 | `Framework/include/physics/RagdollEditorTool.h` | Ragdoll editor state helpers, selection modes, frozen state, undo snapshots. |
@@ -260,6 +261,15 @@ Character modes:
 `MakeQuake3CharacterSettings()` converts Quake units to engine units with `1/32` scale and uses a box-shaped collision profile by default.
 
 Scene authoring fields are converted by `CharacterSettingsFromPhysicsEntity()`, including shape, radius/half-height/half-extents, slope angle, probe distance, and step height.
+
+`Q3BspCollisionWorld` loads legacy `.t8q3clip` collision clips used by Quake maps. At load it
+also builds `kBoundsGroup` (32) AABB groups for brushes and patch facets. `SweepBox()` tests a
+group AABB once and skips a group that cannot overlap the swept box, while visiting every group
+and element in the original order; `SweepBoxLinear()` is the unfiltered reference used by the
+collision equality test. Brushes without bounds widen their whole group so they are never
+skipped. `DayScene --q3-collision-selftest` loads `Scenes/Q3/q3dm6.t8q3clip`, compares 20,000
+deterministic random sweeps and 360 frames of `UpdateQuake3()` movement between the grouped and
+linear paths, and exits 0 on equality (`RunQ3CollisionSelfTest()` in `Q3BspCollision.cpp`).
 
 ## Ragdoll descriptors
 

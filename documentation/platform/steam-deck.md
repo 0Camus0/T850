@@ -138,6 +138,111 @@ The wrapper:
 
 Asset download worker count uses `T850_CLOUD_DOWNLOAD_THREADS` (default 7).
 
+## Frame pacing and readback
+
+Vulkan keeps three swapchain images and limits queued frames to **2** by
+default. `T850_VULKAN_FRAMES=1|2|3` overrides the queued-frame count at driver
+start; invalid values log an error and use 2, and out-of-range values clamp to
+1..3 and log an error. With the default 2, scene 7 differs slightly from
+`T850_VULKAN_FRAMES=3` and pre-two-frame builds (the ball gets its water level one
+frame earlier: 6 % of pixels, 0.09 % >8/255), so a scene 7 Vulkan picture cannot be
+compared byte-for-byte with one from before; `T850_VULKAN_FRAMES=3` is
+byte-identical to before, and scenes 0, 1, 2, 5 and 6 are identical with 2 or 3
+(all six scenes including 7 are identical with 3). `BaseDriver::WaitForFrameSlot()` waits for the frame slot
+before the framework reads input (and `BeginFrame` reuses that wait, so a frame
+waits at most once); its own telemetry scope is `gpu.frame_slot_wait`.
+Asynchronous compute readbacks follow the strict slot-waited rule and pending
+readback staging buffers are released in `VulkanDriver::DestroyDriver()` before
+the VMA allocator is destroyed.
+
+## Scene-profile fallback on Linux / Steam Deck
+
+Scene sandbox profiles saved on Windows also apply on Linux and Steam
+Deck: when no `linux`-platform profile exists, `ScoreSceneProfileMatch`
+considers Windows profiles that have no `gpu_family` and no
+`gpu_name_contains` (architecture ignored, so x64 and ARM64 Windows saves
+both apply). A Windows fallback scores below a profile written for the
+running platform and above a no-platform/shared profile — the same rule
+as macOS/iOS. There is no separate `linux` pipeline-target row:
+`RecommendedProfile` stays `pc/x64` (or `pc/arm64` by architecture), the
+default `gbuffer` layout and limits are unchanged, and Windows/Android/Web
+selection is unchanged. `--sceneProfile` still forces a profile by name.
+The `<scene>` profile log names the applied profile and whether it came
+through the fallback, and warns when a scene file has profiles but none
+applies.
+
+### Current Linux / Steam Deck verification
+
+The cross-platform Metal work (pipeline targets, named GBuffer layouts,
+target shaders, sampler-register binding) leaves the Linux/Steam Deck Vulkan
+path unchanged. At that date the same source built and run on Linux (Steam
+Deck, Vulkan) produced scene 0–7 dumps bit-identical to earlier Deck runs,
+fixed the Quake start position, and passed `--game-selftest` (78 PASS). With
+the final default `T850_VULKAN_FRAMES=2`, scene 7 differs from
+`T850_VULKAN_FRAMES=3`/pre-two-frame runs (the ball's water level arrives one
+frame earlier, see Frame pacing above), and the packed pressure solver adds
+small RADV rounding differences from earlier Deck runs even at `=3` (see
+[Backyard water simulation](../scenes/backyard-water-simulation.md)); scenes
+0–6 are unchanged by the frame count.
+
+## Scene 8 (Backyard8) Steam Deck quality levels
+
+Scene 8 carries its own Deck tuning in `Assets/Scenes/Backyard8Fluid.json`
+(`deck` block), separate from the scene 7 pressure-iteration cap in
+`WaterTunables.h`. Three tuned levels — `quality`, `balanced`, `fast` — plus
+`full` share the `android` block's override fields and apply only when the
+device probe reports a Steam Deck. `full` selects the unmodified base profile
+(no override); the tuned levels are listed in the table below. Start a level by
+name:
+
+```bash
+./steamdeck/T850.sh --game-mode --scene 8 -- --backyard8-quality fast --unattended --logLevel info
+```
+
+Precedence is CLI `--backyard8-quality` > `T850_BACKYARD8_QUALITY` >
+`deck.defaultQuality` (`quality`, the default). An invalid name exits 1 instead
+of falling back silently. The levels differ by particle radius (quality 0.13 m,
+balanced 0.145 m, fast 0.16 m), `restDensityScale` (0.8742, 0.8981, 0.904) and
+`maxStepsPerFrame` (2, versus 3 in the base profile) at a shared
+6 iterations / 2 substeps / 1/30 s step; smoothing, thickness, anisotropy and
+whitewater stay at desktop base values because those settings cost or gain
+nothing measurable. The base profile (`full`) uses 1/60 s steps with
+`restDensityScale` 0.907 and `maxStepsPerFrame` 3. `restDensityScale` is an
+optional level key:
+absent keeps the solver value, and a present value must be finite and in (0, 2].
+
+| Level | Spacing (m) | `restDensityScale` | Lake 1800 frames (m) | 1280x720 water frame time (ms) |
+|---|---:|---:|---:|---:|
+| `quality` (default) | 0.13 | 0.8742 | -0.0436 | 24.9 |
+| `balanced` | 0.145 | 0.8981 | -0.0450 | 22.7 |
+| `fast` | 0.16 | 0.904 | -0.0451 | 21.3 |
+| `full` | 0.13 | 0.907 | -0.0440 | — |
+
+The 1/30 s Deck step makes each substep twice as long as the base 1/120 s
+substep, which compresses the pool (lake -0.1017 / -0.0617 / -0.0499 m before
+calibration); `restDensityScale` compensates for it without a frame-time cost.
+Frame times are the mean of 800 frames over three runs at 1280x720, start
+`water`; lake levels were measured at 640x360, start `lake`, frame 1800, fixed
+1/60 s, using `pbf_water_level.py --spacing <level spacing>`. The lower rest
+density makes the `water` start settle at -0.143 / -0.139 / -0.128 m for
+quality / balanced / fast (base `full` -0.170 m). To recalibrate after changing
+a level's step, substeps, radius or solver settings, run
+`python3 scripts/validation/backyard8_regression.py --api vulkan --day-scene bin/SteamDeck/Release/DayScene --deck-lake-levels`
+(or the same with `--api metal --shader-flow metal` off-Deck) and adjust
+`restDensityScale` until the lake height is -0.044 +/- 0.015 m. The normal
+regression run passes `--backyard8-quality full` so a Deck validates the base
+reference profile.
+
+An override that changes `solver.particleRadius` scales `particles.radius` and
+`particles.depthBias` by the same ratio (new solver radius / base solver
+radius), so the rendered particle size follows the spacing and the render radius
+slider edits the scaled value. Watch the `Deck profile quality=<name>` line
+(including the applied rest density and draw radius) and the
+`[Backyard8][timing] sim/wall` line (every 5 s, all devices) — a value below
+1.00 means the simulation is in slow motion. `T850_BACKYARD8_FORCE_DECK=1`
+exercises the Deck levels on a non-Deck host; `--backyard8-quality-selftest`
+checks the mechanism without hardware.
+
 ## Windows-to-Deck Orchestrator
 
 `LaunchSteamDeckSolution.bat` prepares a Windows host and a remote Deck over SSH.

@@ -40,6 +40,9 @@ $sshArgs = @('-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15')
 
 function Invoke-Remote {
     param([string]$Command, [switch]$Quiet)
+    # Function-local Continue: ssh/remote stderr redirected with 2>&1 would be a
+    # terminating NativeCommandError in Windows PowerShell 5.1 while Stop is set.
+    $ErrorActionPreference = 'Continue'
     $output = & ssh @sshArgs $sshTarget $Command 2>&1
     if ($LASTEXITCODE -ne 0) {
         if (-not $Quiet) { $output | ForEach-Object { Write-Host "  remote: $_" -ForegroundColor DarkGray } }
@@ -90,10 +93,17 @@ $base = ''
 # resolves locally to our own HEAD — which would make the range empty and git would refuse to write
 # the bundle. Only accept a real object id that exists here.
 if (-not $FullBundle -and $remoteHeadCommit -match '^[0-9a-f]{40}$') {
-    & git -C $RootDir cat-file -e "$remoteHeadCommit^{commit}" 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        & git -C $RootDir merge-base --is-ancestor $remoteHeadCommit $localHead 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { $base = $remoteHeadCommit }
+    $savedErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & git -C $RootDir cat-file -e "$remoteHeadCommit^{commit}" 2>&1 | Out-Null
+        $hasCommit = $LASTEXITCODE -eq 0
+        if ($hasCommit) {
+            & git -C $RootDir merge-base --is-ancestor $remoteHeadCommit $localHead 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { $base = $remoteHeadCommit }
+        }
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
     }
 }
 
@@ -109,8 +119,15 @@ if ($base) {
 } else {
     $bundleArgs = @('bundle', 'create', $bundle, 'backyard_scene')
 }
-$bundleOutput = & git -C $RootDir @bundleArgs 2>&1
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $bundle)) {
+$savedErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    $bundleOutput = & git -C $RootDir @bundleArgs 2>&1
+    $bundleExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+}
+if ($bundleExitCode -ne 0 -or -not (Test-Path -LiteralPath $bundle)) {
     throw "git bundle failed: $($bundleOutput -join ' | ')"
 }
 $bundleMB = [Math]::Round((Get-Item -LiteralPath $bundle).Length / 1MB, 1)

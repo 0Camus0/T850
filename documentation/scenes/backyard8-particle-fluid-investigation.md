@@ -17,8 +17,8 @@ and shader fixes.
 
 ## Implementation status — Phase 0, Phase 1 and R4
 
-Phases 0 and 1, plus R4 (scene-depth soft-particle occlusion), B2 (D3D12 root-signature
-budget), B3 (structured-buffer strides), B4 (GL twins) and B5 (build filters), are implemented.
+Phases 0 and 1, plus R4 (scene-depth soft-particle occlusion), the D3D12 root-signature
+budget, structured-buffer strides, GL twins and build filters, are implemented.
 Vulkan is verified natively; D3D11 and D3D12 are verified through DXVK/vkd3d-proton on the
 Windows build (not a native Windows driver run); OpenGL executes the full PBF and particle
 pipeline through the regenerated twins under Wine, including the screen-space passes at
@@ -37,7 +37,7 @@ result does not reach the target yet — see
 | R3 | Pixel radius uses `P11 = Projection.m[1][1]` (`ProjScaleY`) | Disc size matches the projected particle spacing |
 | R5 | Tile masks are stamped with a per-`Execute` `FrameIndex` via `InterlockedMax`; resolve ignores `TileMasks[tile] != FrameIndex` | No per-frame clear needed; stale tiles no longer accumulate |
 | R6 | Deleted the particle-specific 1D dispatch; every compute pass uses the normal 2D grid; the splat derives its flat index from `id.xy` | 3072×1696 and 4K runs dispatch `48 × 1696`, no `[DispatchTooLarge]` |
-| B1 | Particle passes are compute-only and bypass the `postProcessMode` gate; a missing compute output skips dependent passes with one ERROR | `--postProcessMode raster` logs `dispatched compute` for both passes and produces the same RT |
+| Post-process gate | Particle passes are compute-only and bypass the `postProcessMode` gate; a missing compute output skips dependent passes with one ERROR | `--postProcessMode raster` logs `dispatched compute` for both passes and produces the same RT |
 | L3 | Removed `[PBFDBG]`, the `liveBuffers` array, `[Backyard8][dbg]`, the `/tmp/opencode/pbf_surface.csv` writer | Log volume down from 30,148 lines / 300 frames to ~1,000 lines / 3 frames; column-top p10/p50/p90 is logged instead |
 | L5 | Fixed the `start=%d` format argument | — |
 
@@ -106,10 +106,10 @@ The splat now samples `GBuffer:DEPTH` and fades splats behind opaque geometry:
   through the near coping.
 
 This adds one descriptor table to the D3D12 root signature: `particle_splat` is now at 68
-DWORDs, so **B2 (the 64-DWORD limit) still blocks D3D12** and must be fixed in Phase 2. OpenGL
-still needs the twin regenerated (B4).
+DWORDs, so **the 64-DWORD D3D12 root-signature limit still blocks D3D12** and must be fixed in
+Phase 2. OpenGL still needs the twin regenerated (GL twins).
 
-### B2 (D3D12 root-signature budget): done
+### D3D12 root-signature budget: done
 
 The D3D12 root signature is limited to 64 DWORDs. `particle_splat` was 60 root constants
 + three root SRV/UAV descriptors (2 each) + two descriptor tables = **68**, so
@@ -165,7 +165,7 @@ Validation (Windows build + GE-Proton 11-11, vkd3d-proton):
    **Fix:** capture `pixelX`/`pixelY` as scalars at the entry of the resolve branch and use
    them for `pixelCentre`, the tile indices and the depth `Load`. `smoothstep` is unchanged
    (an explicit polynomial was tried as a false lead and reverted).
-2. **B3 stride mismatch.** The PBF particle buffers are 16-byte and the solid boxes 32-byte,
+2. **D3D11 stride mismatch.** The PBF particle buffers are 16-byte and the solid boxes 32-byte,
    while the shaders declared 4-byte `float` elements and indexed `i*4`. D3D11 builds its views
    from the creation stride, so the views and the shader disagreed (a native debug-layer error
    and undefined behavior; DXVK happened to tolerate it). **Fix:** every PBF particle buffer is
@@ -190,7 +190,7 @@ The readback probe used for this bisect is kept, env-gated: `T850_PARTICLE_DEBUG
 after each stamp and log live count, UV/Z ranges and current-frame tile count. It is
 backend-agnostic and works on Vulkan, D3D11 and D3D12.
 
-### B4 (GL twins): done, with one GL-runtime visual item left
+### GL twins: done, with one GL-runtime visual item left
 
 The generated GLSL twins (42 at the time, 45 after the screen-space kernels) were regenerated with the canonical
 `scripts/shaders/generate_gl_compute_twins.ps1 -Force` on the Windows host
@@ -230,7 +230,7 @@ scaled by 2/3 that is `x[186,454] y[85,291]`, against Vulkan at 640x360 `x[186,4
 (46,824 px). The body is at the same screen position, the far wall is behind it, and the near
 coping occludes its base.
 
-### B5 (build filters): done
+### Build filters: done
 
 `Framework/Framework.vcxproj.filters` now declares the `Header Files\simulation` and
 `Source Files\simulation` filters (the existing `FluidSimulation.cpp` entries referenced a
@@ -245,7 +245,7 @@ filter that was never declared) and registers:
 The file is well-formed XML. `scripts/ValidateBuildRegistration.ps1` on the Windows host:
 **Build registration PASS**. Five unrelated pre-existing filter gaps remain (`RagdollEditorTool`,
 `MaterialAssetCache`, `MeshAssetCache`, `MeshPool`, `RenderQueue` and their headers); they
-predate this work and are not part of B5.
+predate this work and are not part of the build-filter fix.
 
 ### Config-driven scene 8 and the particle-fluid panel (2026-11-08)
 
@@ -281,26 +281,27 @@ The Phase 0 defects were findable with checks this record did not run:
    it was accepted by appearance. Comparing the RT bbox against an offline `p * VP`
    projection (diagnosis E1) takes minutes and immediately exposes R1.
 2. **Only one configuration was tested.** Every run passed `--postProcessMode compute`; the
-   engine default is `raster`, where B1 disabled the passes entirely.
+   engine default is `raster`, where the raster post-process gate disabled the passes entirely.
 3. **The steady state was never measured.** Diagnostics stopped around t = 0.5 s, where free
    fall is correct. E4 (t = 5 s) shows the flattening and the velocity cap.
 4. **Symptom patches were preferred to maths.** The 8 px blocks were attributed to tile
-   marking (B7) and the gaps to radius (B8); both were consequences of the inverted falloff
+   marking (the centre-tile bug) and the gaps to radius (the splat-radius bug); both were consequences of the inverted falloff
    (R2) and the transposed projection (R1).
-5. **"Exit 0 plus an RT dump" was treated as execution proof.** B2 makes the D3D12 splat
+5. **"Exit 0 plus an RT dump" was treated as execution proof.** The D3D12 root-signature budget makes the D3D12 splat
    fail pipeline creation; the empty graphics fallback also exits 0. A Proton run cannot
    distinguish the two.
 6. **Shader twins were declared fixed without validation.** `check_gl_twins.py` reports
-   `CS_ParticleSplat.glsl` and `CS_PbfUpdateVelocity.glsl` as stale (B4); the HLSL was edited
+   `CS_ParticleSplat.glsl` and `CS_PbfUpdateVelocity.glsl` as stale (GL twins); the HLSL was edited
    without regenerating them.
-7. **Backend limits were not checked.** R6 (dispatch groups) and B2 (D3D12 root cost) are
+7. **Backend limits were not checked.** R6 (dispatch groups) and the D3D12 root-signature budget are
    static limits that a single Vulkan run cannot reveal.
 
 ### Remaining (Phases 2–4)
 
-1. **Phase 2 (Windows/cross-backend):** B2, B3, B4 and B5 are done. Run the Windows build on
+1. **Phase 2 (Windows/cross-backend):** the D3D12 root-signature budget, D3D11 buffer strides,
+   GL twins and build filters are done. Run the Windows build on
    native D3D11 and D3D12 drivers as the final gate, and resolve the GL resolve's Y/depth
-   coordinate convention noted under B4.
+   coordinate convention noted under GL twins.
 2. **Phase 3 (rendering):** R4 is done (above). R7 is implemented (surface depth, four-pass
    smoothing, normals, Fresnel/refraction/absorption) and switchable with
    `--fluid-render splat|screen-space` or the Dev GUI; see
@@ -473,7 +474,7 @@ Two architectural decisions matter for the render path:
 Every entry below was reproduced, root-caused, fixed, and re-checked against a
 frame dump.
 
-### B1 — Resolve dispatch never executed
+### Resolve dispatch never executed
 
 The render-graph pass `Iteration` was hardcoded to `0`, so the second (resolve)
 dispatch of the two-pass splat was never issued. The `FluidParticles` render target
@@ -483,7 +484,7 @@ was 100% empty, which read as "the particles do not draw at all".
 into two dispatches (stamp, then resolve) separated by a grid-wide barrier. A single
 dispatch cannot do both, because compute gives no cross-workgroup ordering.
 
-### B2 — 2D dispatch for a 1D kernel
+### 2D dispatch for a 1D kernel
 
 The particle passes were dispatched with a 2D grid while the kernels index a flat
 pixel/particle space, so most work items were out of range and the remainder mapped
@@ -491,7 +492,7 @@ to the wrong pixels.
 
 **Fix:** 1D dispatch extents for buffer-only passes in `RenderGraph.cpp`.
 
-### B3 — Buffer particles painted white
+### Buffer particles painted white
 
 In the splat kernel, buffer-sourced particles used `age = 1.0f`. The ramp is a
 *life-cycle* ramp, so `RampColor(1.0)` returns the last stop — near white
@@ -506,7 +507,7 @@ const float age = Source == 0u ? ProceduralAge(j) : variation;
 const float3 tint = RampColor(age);
 ```
 
-### B4 — Double divide by alpha
+### Double divide by alpha
 
 Accumulation was normalised by total weight (correct), but the output then divided
 by `accumAlpha` a second time. At these densities that multiplied the colour by
@@ -521,7 +522,7 @@ OutputTexture[pixel] = float4(accumColor, accumAlpha);
 
 Both the HLSL and GLSL twins were corrected.
 
-### B5 — Composite feedback loop and overwrite
+### Composite feedback loop and overwrite
 
 Two graph defects at once:
 
@@ -533,7 +534,7 @@ Two graph defects at once:
 **Fix:** the composite now samples `FluidParticles` (slot 0) and `Deferred:COLOR0`
 (slot 1), and is ordered **after** `Transparent Composite`.
 
-### B6 — "The sphere is not made of water" was a different object
+### "The sphere is not made of water" was a different object
 
 The decisive experiment: disable the particle passes, re-render, and diff the frame.
 The dome remained.
@@ -545,7 +546,7 @@ the GLB stayed visible at its authored transform. It was never the fluid.
 **Fix:** `StartModeUsesBall()` returns `false` for scene 8, and the mesh is hidden
 explicitly in `Backyard8Scene::CreateAssets()`.
 
-### B7 — Tile coverage marked only the centre tile
+### Tile coverage marked only the centre tile
 
 The stamp pass marked only the 8×8 tile containing each particle's centre, not the
 tiles its splat radius covers. The resolve pass then early-outed on the unmarked
@@ -553,7 +554,7 @@ neighbours, producing an 8 px staircase silhouette.
 
 **Fix:** mark every tile the splat radius overlaps.
 
-### B8 — Splat radius smaller than particle spacing
+### Splat radius smaller than particle spacing
 
 The splat radius had been set to `0.5 ×` particle spacing. At the scene-8 camera,
 0.130 m spacing projects to ~10.3 px while a 0.065 m radius projects to ~5.2 px, so
@@ -682,15 +683,15 @@ keeping in mind for any future compute kernel.
 When "the particles do not draw":
 
 1. Dump the particle render target, not just the back buffer. An empty RT means the
-   pass never ran (B1/B2), not that the composite failed.
+   pass never ran (the resolve-dispatch or 2D-dispatch bug), not that the composite failed.
 2. Count `GetShader miss` lines in the log. A miss on the particle pass means the
-   permutation was not precompiled (B5-adjacent, `RenderQuad.cpp`).
+   permutation was not precompiled (check `RenderQuad.cpp`).
 3. A/B the particle passes: remove them from the graph, re-render, and diff. If the
-   object survives, it is not the particles (B6).
+   object survives, it is not the particles (it is the scripted ball).
 4. Check that a composite pass does not sample its own target, and that no later
-   pass writes the same target (B5).
+   pass writes the same target (the composite feedback bug).
 5. Check the splat radius against the on-screen particle spacing, not just against
-   the world-space radius (B8).
+   the world-space radius (the splat-radius bug).
 
 ## Related documents
 

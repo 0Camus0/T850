@@ -35,6 +35,9 @@ $referenceManifest = Get-Content -LiteralPath (Join-Path $ReferenceRoot "manifes
 $candidateManifest = Get-Content -LiteralPath (Join-Path $CandidateRoot "manifest.json") -Raw | ConvertFrom-Json
 $results = New-Object System.Collections.Generic.List[object]
 $failureCount = 0
+$comparedCount = 0
+$notComparableCount = 0
+$missingCandidateCount = 0
 
 foreach ($reference in @($referenceManifest.Captures)) {
     if (($Cases.Count -gt 0 -and $reference.Case -notin $Cases) -or
@@ -42,6 +45,7 @@ foreach ($reference in @($referenceManifest.Captures)) {
         continue
     }
     if ($reference.Status -ne "captured") {
+        $notComparableCount++
         $results.Add([pscustomobject]@{
             Case = $reference.Case
             Api = $reference.Api
@@ -56,6 +60,7 @@ foreach ($reference in @($referenceManifest.Captures)) {
     }) | Select-Object -First 1
     if (-not $candidate -or $candidate.Status -ne "captured") {
         $failureCount++
+        $missingCandidateCount++
         $results.Add([pscustomobject]@{
             Case = $reference.Case
             Api = $reference.Api
@@ -82,6 +87,7 @@ foreach ($reference in @($referenceManifest.Captures)) {
         $backBuffer.diff_percent -le $MaximumDiffPercent -and
         ($backBuffer.diff_pixels -eq 0 -or
             $backBuffer.avg_channel_delta -le $MaximumAverageChannelDelta)
+    $comparedCount++
     if (-not $passed) { $failureCount++ }
     $results.Add([pscustomobject]@{
         Case = $reference.Case
@@ -96,6 +102,12 @@ foreach ($reference in @($referenceManifest.Captures)) {
     })
 }
 
+$noComparisons = $comparedCount -eq 0
+if ($noComparisons) {
+    if ($failureCount -eq 0) { $failureCount = 1 }
+    Write-Warning "No pairs were compared (not_comparable=$notComparableCount, missing_candidate=$missingCandidateCount); counted as a comparison failure."
+}
+
 $report = [ordered]@{
     SchemaVersion = 1
     ComparedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
@@ -107,13 +119,17 @@ $report = [ordered]@{
     ReferenceCommit = $referenceManifest.GitCommit
     CandidateCommit = $candidateManifest.GitCommit
     Failures = $failureCount
+    Compared = $comparedCount
+    NotComparable = $notComparableCount
+    MissingCandidate = $missingCandidateCount
+    NoComparisons = $noComparisons
     Results = $results
 }
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutputPath) -Force | Out-Null
 $report | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $OutputPath -Encoding utf8
 
 $results | Format-Table Case, Api, Status, DiffPercent, MaximumChannelDelta, AverageChannelDelta -AutoSize
-Write-Host "[baseline] Comparison failures=$failureCount"
 Write-Host "[baseline] Report: $OutputPath"
-if ($failureCount -gt 0) { exit 1 }
+Write-Host "[baseline] Comparison failures=$failureCount compared=$comparedCount not_comparable=$notComparableCount missing_candidate=$missingCandidateCount"
+if ($failureCount -gt 0 -or $comparedCount -eq 0) { exit 1 }
 exit 0

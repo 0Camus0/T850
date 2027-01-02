@@ -185,5 +185,32 @@
     "anisotropy": 1,
     "whitewater": 1,
     "fixedStep": 0.0333333
+  },
+  "deck": {
+    "defaultQuality": "quality",
+    "quality": {
+      "solverIterations": 6,
+      "substeps": 2,
+      "maxStepsPerFrame": 2,
+      "particleRadius": 0.13,
+      "restDensityScale": 0.8742,
+      "fixedStep": 0.0333333
+    },
+    "balanced": {
+      "solverIterations": 6,
+      "substeps": 2,
+      "maxStepsPerFrame": 2,
+      "particleRadius": 0.145,
+      "restDensityScale": 0.8981,
+      "fixedStep": 0.0333333
+    },
+    "fast": {
+      "solverIterations": 6,
+      "substeps": 2,
+      "maxStepsPerFrame": 2,
+      "particleRadius": 0.16,
+      "restDensityScale": 0.904,
+      "fixedStep": 0.0333333
+    }
   }
 }

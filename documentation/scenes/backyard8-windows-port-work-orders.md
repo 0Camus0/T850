@@ -26,7 +26,7 @@ does bounded Linux tasks.
   - `Framework/src/video/gl/GLCompute.cpp:415` rejects non-2D textures (`glTarget != GL_TEXTURE_2D`).
     Check how the shade's `EnvironmentMap` cube binds on GL.
   - D3D11 and D3D12 compute already handle `TEXTURECUBE` (`D3D11Compute.cpp:130`, `D3D12Compute.cpp:409`).
-  - D3D11 compiles compute kernels at runtime with FXC `cs_5_0`. Use `SampleLevel` or `Load`, never `Sample`.
+  - D3D11 compiles compute kernels with FXC `cs_5_0` and caches `cs.dxbc` in `ShaderDiskCache`. Use `SampleLevel` or `Load`, never `Sample`.
   - The D3D12 shade cbuffer (104 DWORDs) is bound as a root CBV.
 - Windows host: Windows 11, an RTX 4080 Laptop GPU plus an Intel iGPU. Logs must show the NVIDIA adapter.
   - Python 3.11 is installed.

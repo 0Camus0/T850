@@ -6,6 +6,7 @@
 
 #include <utils/ConfigRuntime.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -51,13 +52,20 @@ std::filesystem::path ResolveConfigPath(const std::string& value, const char* ex
     std::filesystem::path fromExe = exeDir / requested;
     if (std::filesystem::exists(fromExe)) return fromExe;
   }
+#if defined(OS_IOS)
+  // iOS: also resolve relative --config paths against the app bundle resource directory.
+  std::error_code ec;
+  const std::filesystem::path fromBundle =
+      ResourceLocator::Instance().ResolveFilePath(requested.string());
+  if (std::filesystem::is_regular_file(fromBundle, ec)) return fromBundle;
+#endif
   return requested;
 }
 
 std::string NormalizeShaderFlow(const std::string& value) {
   const auto flow = ToLower(StripQuotes(value));
-  if (flow != "auto" && flow != "wgsl" && flow != "spirv" && flow != "legacyhlsl")
-    throw std::invalid_argument("Invalid shader flow '" + value + "'; expected auto, wgsl, spirv or legacyHLSL");
+  if (flow != "auto" && flow != "metal" && flow != "wgsl" && flow != "spirv" && flow != "legacyhlsl")
+    throw std::invalid_argument("Invalid shader flow '" + value + "'; expected auto, metal, wgsl, spirv or legacyHLSL");
   return flow;
 }
 
@@ -65,6 +73,9 @@ bool IsKnownGraphicsApi(const std::string& value) {
   std::string lowered = ToLower(value);
 #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
   if (lowered == "webgpu") return true;
+#endif
+#if defined(OS_MAC) || defined(__APPLE__)
+  if (lowered == "metal") return true;
 #endif
   return lowered == "gl" || lowered == "opengl"
       || lowered == "d3d12" || lowered == "dx12"
@@ -141,6 +152,11 @@ int ParseLogLevel(const std::string& value, int fallback) {
   if (lowered == "debug" || lowered == "2") return 2;
   if (lowered == "verbose" || lowered == "3") return 3;
   if (lowered == "trace" || lowered == "4") return 4;
+  const char* fallbackName = fallback <= 0 ? "error" : fallback == 1 ? "info"
+    : fallback == 2 ? "debug" : fallback == 3 ? "verbose" : "trace";
+  std::cerr << "[config] Unknown logLevel '" << value
+            << "'; expected error, info, debug, verbose, trace or 0..4; using "
+            << fallbackName << ".\n";
   return fallback;
 }
 
@@ -185,6 +201,9 @@ GraphicsApi::E ParseGraphicsApi(const std::string& value, GraphicsApi::E fallbac
 #if (defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))) || defined(__EMSCRIPTEN__)
   if (lowered == "webgpu") return GraphicsApi::WEBGPU;
 #endif
+#if defined(OS_MAC) || defined(__APPLE__)
+  if (lowered == "metal") return GraphicsApi::METAL;
+#endif
   if (lowered == "gl" || lowered == "opengl") return GraphicsApi::OPENGL;
   if (lowered == "d3d12" || lowered == "dx12") return GraphicsApi::D3D12;
   if (lowered == "d3d11" || lowered == "dx11") return GraphicsApi::D3D11;
@@ -197,6 +216,7 @@ const char* ApiTag(GraphicsApi::E api) {
        : (api == GraphicsApi::D3D12)  ? "d3d12"
        : (api == GraphicsApi::VULKAN) ? "vulkan"
       : (api == GraphicsApi::WEBGPU) ? "webgpu"
+      : (api == GraphicsApi::METAL)  ? "metal"
        : "d3d11";
 }
 
@@ -209,6 +229,8 @@ const char* CullingLoadModeTag(Config::CullingLoadMode mode) {
 void ApplyConfigJson(const RuntimeConfigJson& json, Config& cfg) {
   if (json.api) cfg.api = *json.api;
   if (json.webgpuShaderFlow) cfg.webgpuShaderFlow = *json.webgpuShaderFlow;
+  if (json.metalShaderFlow) cfg.metalShaderFlow = *json.metalShaderFlow;
+  if (json.target) cfg.target = StripQuotes(*json.target);
   if (json.webgpuDeviceRecoveryAttempts)
     cfg.webgpuDeviceRecoveryAttempts = *json.webgpuDeviceRecoveryAttempts;
   if (json.width) cfg.width = *json.width;
@@ -358,6 +380,14 @@ bool LoadRuntimeConfig(const std::filesystem::path& path, Config& cfg) {
     return false;
   }
 
+  // Strip a UTF-8 BOM (the checked-in config.json and some Windows editors start with
+  // EF BB BF); the JSON parser rejects it at 1:1.
+  if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
+      static_cast<unsigned char>(content[1]) == 0xBB &&
+      static_cast<unsigned char>(content[2]) == 0xBF) {
+    content.erase(0, 3);
+  }
+
   RuntimeConfigJson json;
   auto err = glz::read<glz::opts{.error_on_unknown_keys = true}>(json, content);
   if (err) {
@@ -376,6 +406,9 @@ bool ValidateConfig(Config& cfg) {
   constexpr int kMaxDimension = 16384;
 
   cfg.webgpuShaderFlow = NormalizeShaderFlow(cfg.webgpuShaderFlow);
+  cfg.metalShaderFlow = NormalizeShaderFlow(cfg.metalShaderFlow);
+  if (cfg.webgpuShaderFlow == "metal")
+    throw std::invalid_argument("metal is not a WebGPU shader flow (use auto, wgsl, spirv or legacyHLSL)");
   if (cfg.webgpuDeviceRecoveryAttempts < 1 || cfg.webgpuDeviceRecoveryAttempts > 10)
     throw std::invalid_argument("webgpuDeviceRecoveryAttempts must be between 1 and 10");
 
@@ -385,8 +418,8 @@ bool ValidateConfig(Config& cfg) {
 #else
     if (cfg.profileCpuOnly)
       throw std::invalid_argument("Choose GPU timestamp profiling or CPU-only profiling, not both");
-    if (cfg.api != "d3d12" && cfg.api != "vulkan" && cfg.api != "webgpu")
-      throw std::invalid_argument("GPU timestamp profiling supports only D3D12, Vulkan, and WebGPU");
+    if (cfg.api != "d3d12" && cfg.api != "vulkan" && cfg.api != "webgpu" && cfg.api != "metal")
+      throw std::invalid_argument("GPU timestamp profiling supports only D3D12, Vulkan, WebGPU, and Metal");
 #endif
   }
 
@@ -411,10 +444,43 @@ bool ValidateConfig(Config& cfg) {
   }
   if (cfg.webgpuShaderFlow == "legacyhlsl" && cfg.api != "d3d12")
     throw std::invalid_argument("legacyHLSL shader flow is available only with native D3D12");
+  if (cfg.api == "metal" && cfg.metalShaderFlow != "auto" && cfg.metalShaderFlow != "metal" && cfg.metalShaderFlow != "spirv")
+    throw std::invalid_argument("Metal shader flow must be auto, metal or spirv");
+#if defined(T850_METAL_NATIVE_ONLY)
+  // Native-only builds compile out the HLSL -> SPIR-V -> MSL translator and always run on
+  // Metal, whatever API the config requested (e.g. the bundled launcher config.json says
+  // "vulkan"); reject spirv for every requested API so validation catches it up front.
+  if (cfg.metalShaderFlow == "spirv")
+    throw std::invalid_argument("Metal shader flow 'spirv' requires the SPIR-V translator, which is not compiled into this native-only (T850_METAL_NATIVE_ONLY) build; use auto or metal");
+#endif
 #if defined(_WIN32) && defined(_M_IX86)
   if (cfg.api == "d3d12" && cfg.webgpuShaderFlow != "legacyhlsl")
     throw std::invalid_argument("Win32 D3D12 requires --shaderFlow legacyHLSL because DXC is packaged only for x64 and ARM64");
 #endif
+
+  if (!cfg.target.empty()) {
+    cfg.target = ToLower(StripQuotes(cfg.target));
+    const int targetIndex = t850::FindProfileTargetIndexByName(cfg.target);
+    if (targetIndex < 0) {
+      std::string expected;
+      for (const auto& target : t850::GetProfileTargets()) {
+        if (!expected.empty()) expected += ", ";
+        expected += target.name;
+      }
+      throw std::invalid_argument("Unknown target '" + cfg.target + "'; expected " + expected);
+    }
+    const auto& target = t850::GetProfileTargets()[(size_t)targetIndex];
+#if defined(OS_IOS) || defined(T850_METAL_NATIVE_ONLY)
+    const std::string effectiveBackend = "metal";
+#else
+    const std::string effectiveBackend = ApiTag(ParseGraphicsApi(cfg.api, GraphicsApi::D3D11));
+#endif
+    const std::string hostPlatform = t850::GetRuntimeProfileInfo().platform;
+    std::string diagnostic;
+    if (!t850::ValidateProfileTargetForBackend(target, hostPlatform, effectiveBackend, cfg.metalShaderFlow, &diagnostic)) {
+      throw std::invalid_argument(diagnostic);
+    }
+  }
 
   if (cfg.width <= 0) {
     WarnConfigAdjusted("width", "must be positive, using " + std::to_string(defaults.width));
@@ -626,10 +692,21 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     else if (arg == "--api" && i + 1 < argc) {
       cfg.api = argv[++i];
     }
+    else if (arg == "--target" && i + 1 < argc) {
+      cfg.target = StripQuotes(argv[++i]);
+    }
     else if (arg == "--shaderFlow") {
       if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("-"))
-        throw std::invalid_argument("--shaderFlow requires auto, wgsl, spirv or legacyHLSL");
-      cfg.webgpuShaderFlow = NormalizeShaderFlow(argv[++i]);
+        throw std::invalid_argument("--shaderFlow requires auto, metal, wgsl, spirv or legacyHLSL");
+      const std::string flow = NormalizeShaderFlow(argv[++i]);
+      if (flow == "auto" || flow == "spirv") {
+        cfg.webgpuShaderFlow = flow;
+        cfg.metalShaderFlow = flow;
+      } else if (flow == "metal") {
+        cfg.metalShaderFlow = flow;
+      } else {
+        cfg.webgpuShaderFlow = flow;
+      }
     }
     else if (arg == "--webgpuRecoveryAttempts") {
       int value = 0;
@@ -717,6 +794,11 @@ void ApplyCommandLine(int argc, char** argv, Config& cfg) {
     }
     else if (arg == "--profileGpu") {
       cfg.profileGpu = true;
+    }
+    else if (arg == "--loadingQuitAt") {
+      int value = -1;
+      if (ReadIntArgument(arg, argc, argv, i, value))
+        cfg.loadingQuitAtProgress = value >= 0 ? value : -1;
     }
     else if (arg == "--profileGpuFrames") {
       int value = 0;
@@ -913,12 +995,13 @@ void PrintHelp() {
     << "  -h, --help                         Print this help and exit\n"
     << "  --config <path>                    Load JSON config before applying CLI overrides\n\n"
     << "Renderer/window:\n"
-    << "  --api <d3d11|d3d12|vulkan|gl>      Select graphics backend\n"
+    << "  --api <d3d11|d3d12|vulkan|gl|metal> Select graphics backend\n"
   #if defined(_WIN32) && (defined(_M_X64) || defined(_M_ARM64))
     << "  --api webgpu                       Select Dawn/D3D12 (scene parity still incomplete)\n"
   #endif
-    << "  --shaderFlow <auto|wgsl|spirv|legacyHLSL>\n"
-    << "                                      auto uses DXC for native D3D12; legacyHLSL selects FXC/D3DCompile\n"
+    << "  --shaderFlow <auto|metal|spirv|wgsl|legacyHLSL>\n"
+    << "                                      auto prefers native .metal on Metal (DXC on D3D12); metal/spirv force the Metal flow; legacyHLSL selects FXC/D3DCompile\n"
+    << "  --target <name>                    Select pipeline target (macos, ios, pc/x64, ...)\n"
     << "  --webgpuRecoveryAttempts <1..10>  Consecutive device recreation budget\n"
     << "  --width <pixels>                   Window width\n"
     << "  --height <pixels>                  Window height\n"
@@ -941,8 +1024,8 @@ void PrintHelp() {
     << "  --replaySnapshot <path>            Replay a snapshot JSON\n"
     << "  --keepRunning                      Keep running after dump\n"
     << "  --dumpMatrices <frames>            Write matrix_dump.csv for N frames\n"
-    << "  --benchmark                        Run DayScene tour, write benchmark JSON, then exit\n"
-    << "  --benchmarkMatrix                  Run DayScene API/resolution/onscreen-offscreen matrix in process\n"
+    << "  --benchmark                        Run DayScene tour, write benchmark JSON; exits on Apple hosts, stays in the app on Windows/Linux/Android/Web\n"
+    << "  --benchmarkMatrix                  Run DayScene API/resolution/onscreen-offscreen matrix in process; exits on Apple hosts, stays in the app on Windows/Linux/Android/Web\n"
     << "  --benchmarkOutput <path>            Benchmark JSON output path\n"
     << "  --benchmarkReport <path>            Benchmark matrix Markdown report path\n"
     << "  --benchmarkFinalFrameDump           Save the final offscreen benchmark output RT as PPM\n"
@@ -970,21 +1053,37 @@ void PrintHelp() {
     << "  --webDevice phone|tablet|pc        Browser device class (the web shell passes it)\n"
     << "  --shaderPermutationInput <path>    Manifest to compile (default: Shaders/shader_permutations.json)\n"
     << "  --shaderCompileCancelFile <path>   Stop between permutations when this file exists\n"
-    << "  --validateGltf <path>              Validate and summarize glTF/GLB, then exit\n\n"
+    << "  --validateGltf <path>              Validate and summarize glTF/GLB, then exit\n"
+    << "  --q3-collision-selftest            Compare grouped and linear Quake collision sweeps and\n"
+    << "                                      movement on Scenes/Q3/q3dm6.t8q3clip, then exit\n\n"
     << "Backyard water scene (7) and the fluid solver:\n"
+    << "  --backyard8-quality <full|quality|balanced|fast>\n"
+    << "                                      Steam Deck scene-8 quality level (CLI > T850_BACKYARD8_QUALITY >\n"
+    << "                                      deck.defaultQuality); invalid names exit nonzero. Default is\n"
+    << "                                      quality; full selects the unmodified base profile; applied only\n"
+    << "                                      when a Steam Deck is detected.\n"
+    << "                                      T850_BACKYARD8_FORCE_DECK=1 forces Deck levels on a non-Deck host\n"
+    << "  --backyard8-quality-selftest       Check scene-8 Deck quality parsing/loader, then exit\n"
     << "  --backyard-selftest                Run the 13 Backyard water gates, then exit (needs --scene 7)\n"
     << "  --backyard-selftest-frames <N>     Frames per gate run\n"
     << "  --backyard-no-ball                 Run the gates without the scripted ball\n"
     << "  --backyard-cell-size <metres>      Override the derived cell size (debug)\n"
     << "  --backyard-spawn <N>               Spawn N extra balls as soon as the solver is ready\n"
+    << "                                      (pick test defaults to 6; pad test defaults to 2)\n"
     << "  --backyard-spawn-seed <N>          Fix the spawn/random-material RNG for a reproducible run\n"
-    << "  --backyard-pick-test               Drive the real pick/drag path in-process, then exit\n"
-    << "  --backyard-pad-test                Drive the gamepad grab and pad quick actions in-process, then exit\n"
+    << "  --backyard-pick-test               Drive the real pick/drag path in-process (selects scene 7;\n"
+    << "                                      defaults --backyard-spawn 6, --backyard-spawn-seed 1),\n"
+    << "                                      then exits 0 (PASS/SKIP) or 1 (FAIL)\n"
+    << "  --backyard-pad-test                Drive the gamepad grab and pad quick actions in-process\n"
+    << "                                      (selects scene 7; defaults --backyard-spawn to 2), then exit 0/1\n"
     << "  --backyard-ball-probe <N>          Log body 0's state plus the radial surface profile every N\n"
     << "                                      frames: level vs plane, current, ring-far, covered min-ring,\n"
     << "                                      10 cm bands. The only instrument that sees a local moat\n"
     << "  --backyard-mass-audit <N>          Log the W-03 mass audit (total alpha, bulk dilution,\n"
     << "                                      interface width, divergence rms) every N frames\n"
+    << "  --backyard-restart-test <N>        Request a GUI-phase restart every N frames: scene 8\n"
+    << "                                      alternates Restart still / falling ball; scene 7 rebuilds\n"
+    << "                                      the VOF solver. Applied at the start of the next OnUpdate\n"
     << "  --backyard-camera <x> <y> <z> <pitch> <yaw>\n"
     << "                                     Override the authored camera at load time\n"
     << "  --fluid-selftest                   Run the solver self-test, then exit (needs --scene 7 so the\n"

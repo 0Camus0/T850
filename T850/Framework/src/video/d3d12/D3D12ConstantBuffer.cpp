@@ -111,8 +111,9 @@ namespace t850 {
   }
   void D3D12ConstantBuffer::UpdateFromBuffer(const DeviceContext&, const void* buffer) {
     T8_UPLOAD_SCOPE(RuntimeTelemetry::UploadResource::Uniform, descriptor.byteWidth, 0);
+    // Set() uploads sysMemCpy into the per-frame ring and binds that root CBV; the
+    // committed m_buffer is not on the draw path.
     sysMemCpy.assign((char*)buffer, (char*)buffer + descriptor.byteWidth);
-    if (m_mappedData) memcpy(m_mappedData, buffer, descriptor.byteWidth);
   }
   void D3D12ConstantBuffer::release() {
     if (m_mappedData) { m_buffer->Unmap(0, nullptr); m_mappedData = nullptr; }

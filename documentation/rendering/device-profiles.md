@@ -1,6 +1,7 @@
 # Device profiles: data-driven per-platform tuning
 
-Status: **planned, not started.** Scope: Android first (tablet and phone); Steam Deck, desktop and
+Status: **planned, not started** (platform targets landed separately —
+see below). Scope: Android first (tablet and phone); Steam Deck, desktop and
 web keep today's values until a measurement says otherwise. Everything is driven by JSON; a profile
 carries only the values that differ from the scene/water JSON, so those files stay the single source
 of truth for desktop.
@@ -29,6 +30,36 @@ also reached Android Thermal Status 2 (MODERATE, AP 46.8 °C) after ~40 minutes,
 
 The desktop preset is being used unchanged on all platforms. Android needs its own numbers, and those
 numbers belong in data, not in compiled constants.
+
+## Platform targets vs device profiles
+
+**Platform targets** (`macos`, `ios`, plus the existing `pc/*` /
+`android/*` rows) are selected via `GetActiveProfileTarget()` and `--target`.
+A target fixes the named render-graph layouts, the Metal GPU limits checked at
+startup, the texture-format policy (BC, float cubes, border colour) and which
+Metal flows are allowed. That is pipeline/backend selection, not quality
+tuning: the `macos`/`ios` rows carry no shadow, light-volume or water values.
+
+The target definitions live in `Framework/include/utils/RuntimeProfile.h`:
+`ProfileTargetDesc` carries `layouts`, `textureFormatPolicy` (`ProfileTextureFormatPolicy`,
+`ProfileCompressedTexturePolicy`, `ProfileFloatCubePolicy`, `ProfileBorderColorPolicy`),
+`targetShaders`, `backend`, `shaderFlows` and `requiredLimits` (`ProfileGpuLimits`);
+`ProfileRenderTargetLayoutDesc` names a colour layout. Selection/validation uses
+`FindProfileTargetIndexByName`, `GetActiveProfileTarget`, `GetDefaultRenderTargetLayouts`,
+`ResolveProfileRenderTargetLayout`, `ValidateProfileTargetForBackend`, `CheckProfileGpuLimits` and
+`ScoreSceneProfileMatchForRuntime` (whose scene-profile matching has the Windows fallback).
+
+The device profiles planned in this document are a separate, later layer:
+per-platform quality overrides (screen scale, shadow cascades, light
+volume steps, water iterations) selected by `DeviceProfiles.json` rules.
+The two meet at `RecommendedProfile()`: it stays the scene-sandbox
+profile selector (now returning `macos`/`ios` on Apple unless
+`--sceneProfile` is set) and does not become the device-profile
+selector; the target selection uses the platform default computed
+without `sceneProfile`, so setting a sandbox profile never changes the
+pipeline target. Scene-profile matching also gains a Windows fallback
+on `macos`/`ios`/`linux` (see
+[scene setup descriptors](../scenes/scene-setup-descriptors.md#profile-selection-and-the-windows-fallback)).
 
 ## 2. Current state
 
@@ -182,6 +213,13 @@ an enabled pass reads is a validation error (DP-05, DP-10) unless it renders in 
    with `--deviceProfile android/default`, not only under the desktop one.
    - The gates count simulated time, so a substep budget that cannot cover a step must not shorten a
      gate silently. Gate 13's log has to show the budget never limited it.
+   - **Scene 8.** Scene 8's Deck tuning does not go through `DeviceProfiles.json`:
+     the `deck` block in `Backyard8Fluid.json` (three tuned levels `quality`/
+     `balanced`/`fast`, default `quality`; `--backyard8-quality full` selects the
+     unmodified base profile, and every level applies only on a detected Steam
+     Deck through the shared override with `android`) owns it, including the
+     per-level `restDensityScale`, and `--backyard8-quality-selftest` covers its
+     parsing/loader.
 5. **Web.** `web/default` resolves and the bundle still passes the browser compute self-test.
 6. **Validation gate.** `ValidateDeviceProfiles.ps1` green in CI.
 

@@ -278,5 +278,5 @@ if errorlevel 1 (
 exit /b 0
 
 :usage
-echo Usage: T850\scripts\android\BuildAndroid.bat [Debug^|Release] [--configuration Debug^|Release] [--sdk C:\Android\Sdk] [--abi ABI[,ABI...]] [--asset-profile physics-demo^|doom-porsche^|q3-sandbox^|models-full^|full] [--emulator] [--vulkan-validation] [--allow-unsigned-release] [--clean] [--install] [--launch]
+echo Usage: T850\scripts\android\BuildAndroid.bat [Debug^|Release] [--configuration Debug^|Release] [--sdk C:\Android\Sdk] [--abi ABI[,ABI...]] [--asset-profile physics-demo^|doom-porsche^|q3-sandbox^|models-full^|backyard^|full] [--emulator] [--vulkan-validation] [--allow-unsigned-release] [--clean] [--install] [--launch]
 exit /b 1

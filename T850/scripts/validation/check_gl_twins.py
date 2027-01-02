@@ -18,7 +18,13 @@ This script fails when:
   2. a generated twin's `hlsl-sha256` no longer matches its `.hlsl`;
   3. a generated twin does not begin with `#version` on line 1 (the loader rejects it);
   4. a generated twin binds a different set of numbers from `compute_kernels.json`, which is what
-     a lost `layout(binding = N)` looks like after SPIRV-Cross.
+     a lost `layout(binding = N)` looks like after SPIRV-Cross;
+  5. a hand-written graphics twin (FS_Quad, FS_Mesh, VS_Quad, VS_Mesh, FS_WireMesh) is
+     missing a pass/feature name used in an `#if`/`#elif`/`#ifdef` of its `.hlsl` — the
+     PARTICLE_COMPOSITE case: FS_Quad.wgsl had no branch, so the WebGPU pass fell through
+     to the tex0-only default while HLSL blended tex0 over tex1. Accepted equivalents
+     (default-branch / combined-branch / vertex-only names) are listed in
+     GRAPHICS_TWIN_EXCEPTIONS; anything else missing is a failure, not a warning.
 
 Hand-written twins (CS_Arithmetic, CS_Blur, CS_Bright, CS_GodRays, CS_HDRComposite,
 CS_ImagePattern*, CS_TorchParticles) are only checked for presence: their bindings come from the
@@ -52,9 +58,84 @@ UNREGISTERED = [
     "CS_VolumeFloatPatternRead.hlsl",
 ]
 
+# Hand-written graphics shaders whose .wgsl/.glsl twins must carry every
+# pass/feature name the .hlsl guards on. See check_graphics_twins().
+GRAPHICS_TWINS = ["FS_Quad", "FS_Mesh", "VS_Quad", "VS_Mesh", "FS_WireMesh"]
+
+# (stem, twin extension, HLSL name) -> why the twin may omit it. Only verified
+# equivalents belong here; a new missing name is a failure, not an exception.
+GRAPHICS_TWIN_EXCEPTIONS = {
+    ("FS_Quad", ".wgsl", "FSQUAD_1_TEX"):
+        "the WGSL #else default returns the tex0 sample, identical to FSQUAD_1_TEX",
+    ("FS_Quad", ".glsl", "NO_ENVIRONMENT"):
+        "GLSL samples the environment unconditionally; the macro only zeroes it in HLSL/WGSL",
+    ("FS_Quad", ".glsl", "SSAO_PASS"):
+        "pre-existing GL gap: FS_Quad.glsl falls through to the magenta #else for SSAO_PASS",
+    ("FS_Mesh", ".glsl", "USE_SKINNING"):
+        "HLSL only uses it to select the cbuffer layout; GLSL uses unified uniforms",
+    ("FS_Mesh", ".glsl", "USE_SKINNING_QT"):
+        "HLSL only uses it to select the cbuffer layout; GLSL uses unified uniforms",
+    ("FS_Mesh", ".glsl", "DEPTH_PRE_PASS"):
+        "body is identical to the SHADOW_MAP_PASS branch already present in GLSL",
+    ("FS_WireMesh", ".wgsl", "USE_NORMALS"):
+        "the WGSL fragment uses only hposition; the attribute is a VS_OUTPUT declaration",
+    ("FS_WireMesh", ".wgsl", "USE_TANGENTS"):
+        "the WGSL fragment uses only hposition; the attribute is a VS_OUTPUT declaration",
+    ("FS_WireMesh", ".wgsl", "USE_BINORMALS"):
+        "the WGSL fragment uses only hposition; the attribute is a VS_OUTPUT declaration",
+    ("FS_WireMesh", ".wgsl", "USE_TEXCOORD0"):
+        "the WGSL fragment uses only hposition; the attribute is a VS_OUTPUT declaration",
+}
+
+
+def hlsl_defined_names(text: str) -> list[str]:
+    """Names used in `#if/#elif defined(NAME)` and `#ifdef/#ifndef NAME` lines."""
+    names: list[str] = []
+    for line in text.splitlines():
+        m = re.match(r"#\s*(?:if|elif|ifdef|ifndef)\b\s*(.*)", line.strip())
+        if not m:
+            continue
+        found = re.findall(r"defined\s*\(\s*([A-Za-z_]\w*)\s*\)", m.group(1))
+        bare = re.fullmatch(r"([A-Za-z_]\w*)", m.group(1).strip())
+        if bare:
+            found.append(bare.group(1))
+        for name in found:
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def check_graphics_twins(root: Path, problems: list[str]) -> int:
+    """Every HLSL #if name must appear (as text) in the .wgsl and .glsl twin."""
+    checked = 0
+    for stem in GRAPHICS_TWINS:
+        hlsl = root / f"{stem}.hlsl"
+        if not hlsl.is_file():
+            problems.append(f"{stem}.hlsl: graphics twin source is missing")
+            continue
+        names = hlsl_defined_names(hlsl.read_text(encoding="utf-8", errors="replace"))
+        for ext in (".wgsl", ".glsl"):
+            twin = root / f"{stem}{ext}"
+            if not twin.is_file():
+                problems.append(f"{stem}{ext}: no twin for {stem}.hlsl")
+                continue
+            checked += 1
+            twin_text = twin.read_text(encoding="utf-8", errors="replace")
+            for name in names:
+                if name not in twin_text and (stem, ext, name) not in GRAPHICS_TWIN_EXCEPTIONS:
+                    problems.append(
+                        f"{stem}{ext}: HLSL guards on {name} but the twin never mentions it "
+                        f"(add a branch, or record a verified equivalent in GRAPHICS_TWIN_EXCEPTIONS)"
+                    )
+    return checked
+
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # Windows checkouts with core.autocrlf=true store HLSL with CRLF; banners are
+    # stamped from the LF bytes committed to the repository, so normalise line
+    # endings before hashing (existing LF hashes stay unchanged).
+    data = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def read_header(path: Path) -> list[str]:
@@ -129,13 +210,18 @@ def main() -> int:
                         f"{sorted(registry_bindings)}"
                     )
 
-    print(f"Checked {len(kernels)} kernels, {checked} generated twins under {root}")
+    graphics_checked = check_graphics_twins(root, problems)
+    print(
+        f"Checked {len(kernels)} kernels, {checked} generated twins, "
+        f"{graphics_checked} graphics twins under {root}"
+    )
     if problems:
         for problem in problems:
             print(f"  FAIL {problem}")
         print(f"FAIL: {len(problems)} problem(s)")
         return 1
-    print("PASS: every generated GLSL twin matches its HLSL and the registered bindings")
+    print("PASS: every generated GLSL twin matches its HLSL and the registered bindings, "
+          "and every graphics twin carries the HLSL pass/feature names")
     return 0
 
 

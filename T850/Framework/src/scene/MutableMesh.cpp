@@ -117,8 +117,9 @@ void CopyMaterial(RenderMesh::CBuffer& combined, const RenderMesh::MeshMaterialC
   combined.WaterParams = material.WaterParams;
 }
 
-bool DrawsInPass(MutableMeshAlphaMode alphaMode, uint8_t pass) {
-  if (pass == PassType::FORWARD || pass == PassType::NONE) return alphaMode == MutableMeshAlphaMode::Blend;
+bool DrawsInPass(MutableMeshAlphaMode alphaMode, uint8_t pass, bool forwardDrawsAll = false) {
+  if (pass == PassType::FORWARD || pass == PassType::NONE)
+    return forwardDrawsAll || alphaMode == MutableMeshAlphaMode::Blend;
   if (pass == PassType::GBUFFER || pass == PassType::SHADOW_MAP || pass == PassType::RADIAL_DEPTH) {
     return alphaMode != MutableMeshAlphaMode::Blend;
   }
@@ -196,11 +197,17 @@ bool MutableMesh::CompileShaders() {
   const uint8_t passes[] = {PassType::FORWARD, PassType::GBUFFER, PassType::SHADOW_MAP, PassType::RADIAL_DEPTH};
   for (uint64_t layout : layouts) {
     for (uint8_t pass : passes) {
-      ShaderKey key(layout);
-      key.setPass(pass);
-      context.driver->CreateShader(
-          m_vertexShaderSource, m_fragmentShaderSource, key, m_vertexShaderName, m_fragmentShaderName);
-      if (!context.driver->GetShader(key, m_shaderFamily)) return false;
+      // Materials can change at run time, so keep both alpha-test variants for every
+      // pass. Deferred graphs draw only BLEND in FORWARD, but direct forward fallbacks
+      // (forwardDrawsAll) also draw OPAQUE and MASK materials there.
+      for (int variant = 0; variant < 2; ++variant) {
+        ShaderKey key(layout);
+        key.setPass(pass);
+        if (variant != 0) key.bits |= ShaderKey::NO_ALPHA_TEST;
+        context.driver->CreateShader(
+            m_vertexShaderSource, m_fragmentShaderSource, key, m_vertexShaderName, m_fragmentShaderName);
+        if (!context.driver->GetShader(key, m_shaderFamily)) return false;
+      }
     }
   }
   m_shadersCompiled = true;
@@ -227,25 +234,44 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
     m_snapshot = std::move(snapshot);
     m_vertexCount = 0;
     m_indexCount = 0;
+    ++m_geometryRevision;
     return true;
   }
 
   EngineContext& context = pEngineContext ? *pEngineContext : t850::GetEngineContext();
+  struct UploadBatchGuard {
+    BaseDriver* driver = nullptr;
+    ~UploadBatchGuard() { if (driver) driver->EndResourceUploadBatch(); }
+  } uploadBatchGuard{context.driver};
   context.driver->BeginResourceUploadBatch();
+  // The new geometry buffers are not owned by this mesh until the tail of this function.
+  // A LoadingCancelled thrown out of CreateTexture below must retire them, not leak them.
+  struct PendingGeometryGuard {
+    BaseDriver* driver = nullptr;
+    VertexBuffer* vertexBuffer = nullptr;
+    IndexBuffer* indexBuffer = nullptr;
+    ~PendingGeometryGuard() {
+      if (!driver) return;
+      if (vertexBuffer) driver->RetireBuffer(vertexBuffer);
+      if (indexBuffer) driver->RetireBuffer(indexBuffer);
+    }
+    void Release() { vertexBuffer = nullptr; indexBuffer = nullptr; }
+  } pendingGeometry{context.driver};
   BufferDesc vertexDesc;
   vertexDesc.byteWidth = static_cast<int>(snapshot.vertices.size() * sizeof(MutableMeshVertex));
   vertexDesc.usage = BufferUsage::DEFAULT;
   VertexBuffer* newVertexBuffer = static_cast<VertexBuffer*>(context.device->CreateBuffer(
       BufferType::VERTEX, vertexDesc, snapshot.vertices.data()));
+  pendingGeometry.vertexBuffer = newVertexBuffer;
   BufferDesc indexDesc;
   indexDesc.byteWidth = static_cast<int>(snapshot.indices.size() * sizeof(uint32_t));
   indexDesc.usage = BufferUsage::DEFAULT;
   IndexBuffer* newIndexBuffer = static_cast<IndexBuffer*>(context.device->CreateBuffer(
       BufferType::INDEX, indexDesc, snapshot.indices.data()));
+  pendingGeometry.indexBuffer = newIndexBuffer;
   context.driver->EndResourceUploadBatch();
+  uploadBatchGuard.driver = nullptr;
   if (!newVertexBuffer || !newIndexBuffer) {
-    if (newVertexBuffer) context.driver->RetireBuffer(newVertexBuffer);
-    if (newIndexBuffer) context.driver->RetireBuffer(newIndexBuffer);
     if (error) *error = "mutable mesh buffer creation failed";
     return false;
   }
@@ -258,8 +284,6 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
     if (texturePath.starts_with("Textures/")) texturePath.erase(0, 9);
     const int textureId = context.driver->CreateTexture(texturePath);
     if (textureId < 0) {
-      context.driver->RetireBuffer(newVertexBuffer);
-      context.driver->RetireBuffer(newIndexBuffer);
       if (error) *error = "Cannot load terrain material texture: " + material.baseColorTexture;
       return false;
     }
@@ -269,9 +293,11 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
   m_materialTextures = std::move(materialTextures);
   m_vertexBuffer = newVertexBuffer;
   m_indexBuffer = newIndexBuffer;
+  pendingGeometry.Release();
   m_vertexCount = snapshot.vertices.size();
   m_indexCount = snapshot.indices.size();
   m_snapshot = std::move(snapshot);
+  ++m_geometryRevision;
   if (!retainCpuGeometry) {
     std::vector<MutableMeshVertex>().swap(m_snapshot.vertices);
     std::vector<uint32_t>().swap(m_snapshot.indices);
@@ -286,39 +312,6 @@ bool MutableMesh::ReplaceSnapshot(MutableMeshSnapshot snapshot, std::string* err
 
 void MutableMesh::Transform(float* transform) {
   if (transform) std::memcpy(&m_transform.m[0][0], transform, sizeof(m_transform.m));
-}
-
-void MutableMesh::FillFrameConstants(const Camera& camera, RenderMesh::MeshFrameCBuffer& frame) const {
-  frame = RenderMesh::MeshFrameCBuffer{};
-  frame.CameraPos = camera.Eye;
-  frame.CameraInfo = XVECTOR3(camera.NPlane, camera.FPlane, camera.Fov, 0.0f);
-  if (!pScProp || pScProp->Lights.empty()) return;
-
-  frame.Light0Pos = pScProp->Lights[0].Position;
-  frame.Light0Col = pScProp->Lights[0].Color;
-  frame.Light0Dir = pScProp->Lights[0].Direction;
-  const unsigned int activeLights = static_cast<unsigned int>((std::max)(0, pScProp->ActiveLights));
-  const unsigned int availableLights = static_cast<unsigned int>((std::min<std::size_t>)(128, pScProp->Lights.size()));
-  const unsigned int lightCount = (std::min)(activeLights, availableLights);
-  unsigned int packed = 0;
-  for (unsigned int index = 0; index < lightCount; ++index) {
-    const Light& light = pScProp->Lights[index];
-    if (!light.Enabled) continue;
-    frame.LightPositions[packed] = light.Type == LIGHT_DIRECTIONAL
-        ? XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f)
-        : XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
-    frame.LightColors[packed] = XVECTOR3(
-        light.Color.x, light.Color.y, light.Color.z,
-        light.Intensity * (std::max)(0.0f, pScProp->LightIntensityScale));
-    XVECTOR3& radii = frame.LightRadius[packed >> 2];
-    const float radius = light.radius * (std::max)(0.0f, pScProp->LightRadiusScale);
-    if ((packed & 3u) == 0u) radii.x = radius;
-    else if ((packed & 3u) == 1u) radii.y = radius;
-    else if ((packed & 3u) == 2u) radii.z = radius;
-    else radii.w = radius;
-    ++packed;
-  }
-  frame.CameraInfo.w = static_cast<float>(packed);
 }
 
 void MutableMesh::FillMaterialConstants(
@@ -346,7 +339,7 @@ void MutableMesh::FillMaterialConstants(
 
 bool MutableMesh::MayDrawInPass(uint8_t pass) const {
   return Ready() && std::any_of(m_snapshot.sections.begin(), m_snapshot.sections.end(), [&](const auto& section) {
-    return DrawsInPass(m_snapshot.materials[section.materialIndex].alphaMode, pass);
+    return DrawsInPass(m_snapshot.materials[section.materialIndex].alphaMode, pass, m_forwardPassDrawsAll);
   });
 }
 
@@ -356,6 +349,8 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
   if (transform) Transform(transform);
   if (!Ready() || !pScProp) return;
   const uint8_t pass = gKey.getPass();
+  const bool forwardDrawsAll = m_forwardPassDrawsAll &&
+      (pass == PassType::FORWARD || pass == PassType::NONE);
   if (!MayDrawInPass(pass)) {
     T8_TELEMETRY_ADD("render.mutable_mesh.empty_pass", 1.0);
     return;
@@ -381,26 +376,52 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
   instance.World = m_transform;
   instance.WVP = m_transform * camera->VP;
   instance.WorldView = m_transform * camera->View;
-  RenderMesh::MeshFrameCBuffer frame;
-  FillFrameConstants(*camera, frame);
 
   MeshDrawStateTracker& tracker = MeshDrawStateTracker::Get();
   const bool ownsScope = !tracker.InScope();
   if (ownsScope) tracker.Begin();
+  const bool usesGLSL = context.driver->UsesGLSL();
+  const float parallax[8] = {};
+  RenderMesh::MeshFrameCBuffer frame;
+  RenderMesh::SharedFrameConstants* sharedFrame = nullptr;
+  if (!usesGLSL) {
+    bool fill = false;
+    sharedFrame = RenderMesh::SharedFrameConstants::Acquire(
+        context.device, RenderMesh::SharedFrameConstants::Kind::Mutable,
+        *camera, *pScProp, parallax, fill);
+    if (sharedFrame) {
+      if (fill) {
+        RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                             *camera, *pScProp, parallax, sharedFrame->data);
+        sharedFrame->Commit(*context.deviceContext);
+      }
+    } else {
+      RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                           *camera, *pScProp, parallax, frame);
+    }
+  } else {
+    RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Mutable,
+                                         *camera, *pScProp, parallax, frame);
+  }
   tracker.BindIndexedGeometry(
       *context.deviceContext, m_vertexBuffer, sizeof(MutableMeshVertex), 0,
       m_indexBuffer, IndexBufferFormat::R32, Topology::TRIANLE_LIST);
 
   for (const MutableMeshSection& section : m_snapshot.sections) {
     const MutableMeshMaterial& material = m_snapshot.materials[section.materialIndex];
-    if (!DrawsInPass(material.alphaMode, pass)) continue;
+    if (!DrawsInPass(material.alphaMode, pass, m_forwardPassDrawsAll)) continue;
     ShaderKey key(ShaderKey::HAS_NORMALS | ShaderKey::HAS_TEXCOORD0);
     Texture* baseColor = section.materialIndex < m_materialTextures.size() && m_materialTextures[section.materialIndex]
       ? m_materialTextures[section.materialIndex] : Textures[0];
     if (material.usesBaseColorTexture && baseColor) key.bits |= ShaderKey::DIFFUSE_MAP;
+    if (material.alphaMode != MutableMeshAlphaMode::Mask) key.bits |= ShaderKey::NO_ALPHA_TEST;
     key.setPass(pass == PassType::NONE ? PassType::FORWARD : pass);
     ShaderBase* shader = context.driver->GetShader(key, m_shaderFamily);
     if (!shader) continue;
+    if (forwardDrawsAll) {
+      context.driver->SetBlendState(material.alphaMode == MutableMeshAlphaMode::Blend
+          ? BaseDriver::ALPHA_BLEND : BaseDriver::BLEND_OPAQUE);
+    }
     const BaseDriver::FaceCulling previousCull = context.driver->m_FaceCulling;
     const bool changedCull = material.doubleSided && previousCull != BaseDriver::FRONT_AND_BACK;
     if (changedCull) context.driver->SetCullFace(BaseDriver::FRONT_AND_BACK);
@@ -409,7 +430,7 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
 
     RenderMesh::MeshMaterialCBuffer materialConstants;
     FillMaterialConstants(material, materialConstants);
-    if (context.driver->UsesGLSL()) {
+    if (usesGLSL) {
       RenderMesh::CBuffer combined{};
       CopyInstance(combined, instance);
       CopyFrame(combined, frame);
@@ -417,8 +438,12 @@ void MutableMesh::Draw(float* transform, float* viewProjection) {
       tracker.UpdateAndBindConstantBuffer(
           *context.deviceContext, m_combinedCB, 0, &combined, sizeof(combined));
     } else {
-      tracker.UpdateAndBindConstantBuffer(
-          *context.deviceContext, m_frameCB, 0, &frame, sizeof(frame));
+      if (sharedFrame) {
+        tracker.BindConstantBuffer(*context.deviceContext, sharedFrame->gpu, 0);
+      } else {
+        tracker.UpdateAndBindConstantBuffer(
+            *context.deviceContext, m_frameCB, 0, &frame, sizeof(frame));
+      }
       tracker.UpdateAndBindConstantBuffer(
           *context.deviceContext, m_instanceCB, 1, &instance, sizeof(instance));
       tracker.UpdateAndBindConstantBuffer(
@@ -450,7 +475,9 @@ void MutableMesh::RetireGeometryBuffers() {
 }
 
 void MutableMesh::Destroy() {
-  if (!m_created && !m_vertexBuffer && !m_indexBuffer) return;
+  // Idempotent and safe on a half-built mesh: Create() can leave a subset of the constant
+  // buffers behind while m_created is still false, and ReplaceSnapshot() can be interrupted
+  // with the previous geometry still live.
   EngineContext& context = pEngineContext ? *pEngineContext : t850::GetEngineContext();
   RetireGeometryBuffers();
   auto retire = [&](Buffer*& buffer) {
@@ -471,11 +498,13 @@ void MutableMesh::Destroy() {
   m_frameCB = nullptr;
   m_instanceCB = nullptr;
   m_materialCB = nullptr;
+  m_materialTextures.clear();
   m_snapshot = MutableMeshSnapshot{};
   m_vertexCount = 0;
   m_indexCount = 0;
   m_vertexShaderSource.clear();
   m_fragmentShaderSource.clear();
+  m_shaderFamily = ShaderFamilyId{};
   m_created = false;
   m_shadersCompiled = false;
 }

@@ -13,7 +13,7 @@ namespace t850 {
     stbtt_fontinfo font;
 
     stbtt_bakedchar cdata[96]; // ASCII 32..126 is 95 glyphsl
-    Texture* ftex;
+    Texture* ftex = nullptr;
     void LoadFromFile(float fontSize, std::string path, float textureSize = 512);
     // Rebake the font atlas at a new pixel size without recompiling shaders.
     void Rebake(float newFontSize);
@@ -41,12 +41,15 @@ namespace t850 {
                                   int screenW, int screenH,
                                   const XVECTOR3& color, const std::string& text);
 
-    int m_textureSize;
-    float m_fontSize;
-    float m_ascent;       // ascent in baked-texture pixels (set by LoadFromFile)
+    // nullptr / 0 until LoadFromFile() succeeds, so Destroy() is safe when
+    // CreateAssets() returned early and LoadFromFile() never ran (or failed
+    // part-way through, before the quad/shader/constant buffer existed).
+    int m_textureSize = 0;
+    float m_fontSize = 0.0f;
+    float m_ascent = 0.0f;       // ascent in baked-texture pixels (set by LoadFromFile)
     std::string m_fontPath;  // stored by LoadFromFile for Rebake
-    ShaderBase* m_shader;
-    ConstantBuffer* m_CB;
+    ShaderBase* m_shader = nullptr;  // owned by the driver shader cache; Destroy() only clears it
+    ConstantBuffer* m_CB = nullptr;
     Quad m_quad;
 
     // Batched text rendering resources

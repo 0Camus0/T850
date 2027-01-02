@@ -235,6 +235,38 @@ bool WebGPUContext::GetHealthError(std::string& diagnostic) const {
   return !diagnostic.empty();
 }
 
+void WebGPUContext::PushValidationErrorScope() {
+  if (device) device.PushErrorScope(wgpu::ErrorFilter::Validation);
+}
+
+std::string WebGPUContext::PopValidationErrorScope() {
+  if (!device) return {};
+  struct Result {
+    bool done = false;
+    wgpu::PopErrorScopeStatus status = wgpu::PopErrorScopeStatus::Error;
+    wgpu::ErrorType type = wgpu::ErrorType::NoError;
+    std::string message;
+  };
+  auto result = std::make_shared<Result>();
+  const auto future = device.PopErrorScope(wgpu::CallbackMode::WaitAnyOnly,
+    [result](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView message) {
+      result->done = true;
+      result->status = status;
+      result->type = type;
+      if (type != wgpu::ErrorType::NoError) result->message = Message(message);
+    });
+#ifdef __EMSCRIPTEN__
+  const auto waitStatus = instance.WaitAny(future, UINT64_MAX);
+#else
+  const auto waitStatus = instance.WaitAny(future, 30'000'000'000ULL);
+#endif
+  if (waitStatus != wgpu::WaitStatus::Success || !result->done)
+    return "GPU validation error scope did not complete";
+  if (result->status != wgpu::PopErrorScopeStatus::Success || result->type != wgpu::ErrorType::NoError)
+    return result->message.empty() ? "GPU validation error" : result->message;
+  return {};
+}
+
 void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight) {
   Require(!instance, "Context is already initialized");
 #ifdef __EMSCRIPTEN__
@@ -308,6 +340,17 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
   // never more: Dawn errors when a required limit exceeds the adapter's.
   requiredLimits.maxStorageBufferBindingSize = adapterLimits.maxStorageBufferBindingSize;
   requiredLimits.maxBufferSize = adapterLimits.maxBufferSize;
+  // Request the adapter's per-stage storage-buffer count too, so
+  // MaxComputeStorageBuffersPerStage() reports the device's real limit
+  // instead of the spec floor of 8. Never above the adapter's value:
+  // Dawn errors when a required limit exceeds the adapter's.
+  requiredLimits.maxStorageBuffersPerShaderStage = adapterLimits.maxStorageBuffersPerShaderStage;
+  // Read-only compute storage buffers get hasDynamicOffset, so a kernel with more
+  // than four of them (the sorted PBF solve/velocity kernels have five; the sorted
+  // anisotropy/whitewater/diffuse post kernels use four) also needs
+  // the adapter's dynamic-storage-buffer ceiling. Never above the adapter's value:
+  // Dawn errors when a required limit exceeds the adapter's.
+  requiredLimits.maxDynamicStorageBuffersPerPipelineLayout = adapterLimits.maxDynamicStorageBuffersPerPipelineLayout;
   deviceDesc.requiredLimits = &requiredLimits;
 #if T850_ENABLE_GPU_PROFILING && !defined(__EMSCRIPTEN__)
   const char* gpuProfilingToggles[] = {"allow_unsafe_apis"};
@@ -332,9 +375,12 @@ void WebGPUContext::Initialize(void* hwnd, uint32_t newWidth, uint32_t newHeight
 #endif
   T8_LOG_INFO("[WebGPU] color attachment limits: count=%u bytesPerSample=%u",
     requiredLimits.maxColorAttachments, requiredLimits.maxColorAttachmentBytesPerSample);
-  T8_LOG_INFO("[WebGPU] storage limits: maxStorageBufferBindingSize=%llu maxBufferSize=%llu",
+  T8_LOG_INFO("[WebGPU] storage limits: maxStorageBufferBindingSize=%llu maxBufferSize=%llu "
+    "maxStorageBuffersPerShaderStage=%u maxDynamicStorageBuffersPerPipelineLayout=%u",
     static_cast<unsigned long long>(requiredLimits.maxStorageBufferBindingSize),
-    static_cast<unsigned long long>(requiredLimits.maxBufferSize));
+    static_cast<unsigned long long>(requiredLimits.maxBufferSize),
+    requiredLimits.maxStorageBuffersPerShaderStage,
+    requiredLimits.maxDynamicStorageBuffersPerPipelineLayout);
   std::vector<wgpu::FeatureName> features;
   for (const auto optional : {wgpu::FeatureName::Float32Filterable, wgpu::FeatureName::TextureCompressionBC}) {
     if (adapter.HasFeature(optional)) features.push_back(optional);

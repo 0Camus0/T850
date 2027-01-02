@@ -50,13 +50,26 @@ namespace t850 {
   // ══════════════════════════════════════════════════════
   class D3D12Driver : public BaseDriver {
   public:
-    static const UINT kBackBufferCount = 3;  // triple-buffer for full CPU-GPU overlap
+    static const UINT kBackBufferCount = 3;  // swapchain images; queued frames are m_framesInFlight
+    static const UINT kFramesInFlight = 2;
 
     D3D12Driver() { m_currentAPI = GraphicsApi::D3D12; }
     const char* ApiTag() const override { return "d3d12"; }
+    uint32_t FramesInFlight() const override { return m_framesInFlight; }
     bool SupportsComputeShaders() const override { return true; }
     bool SupportsComputeTextures() const override { return true; }
     bool SupportsComputeTextures3D() const override { return true; }
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override {
+      // Shader Model 5.0 guarantees 128 SRV slots and 8 UAV slots (read-write buffers and
+      // storage textures share the UAV slots); SM 5.1 descriptors give more.
+      return readOnlyBuffers <= 128u && readWriteBuffers + storageTextures <= 8u;
+    }
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+      // Shader Model 5.0: up to 1024 threads per group, X/Y <= 1024, Z <= 64.
+      return x > 0u && y > 0u && z > 0u && x <= 1024u && y <= 1024u && z <= 64u &&
+             static_cast<uint64_t>(x) * y * z <= 1024u;
+    }
     bool SupportsCubeRenderTargets() const override { return true; }
     uint64_t ProfilingAdapterId() const override;
 
@@ -87,6 +100,7 @@ namespace t850 {
 #endif
 
     // ── D3D12-specific overrides ──
+    void WaitForFrameSlot() override;
     void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) override;
     void EndFrame() override;
     void WaitForGPU() override;
@@ -110,13 +124,23 @@ namespace t850 {
                uint32_t groupCountZ) override;
     bool ReadComputeBuffer(ComputeBuffer& buffer, void* destination, size_t byteCount) override;
     // W-04 step 5: queue a copy into a readback-heap slot owned by the current frame and
-    // report readiness from the frame fence, so no call has to wait for the GPU.
+    // report readiness from the frame serial and frame-slot wait, so no call has to wait for the GPU.
     int RequestComputeReadback(ComputeBuffer& buffer, size_t byteCount) override;
     bool ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) override;
 
-    // Call after binding a PSO, root signature or descriptor heaps directly on the command
-    // list (ImGui, a mid-frame list reset): dispatches and draws skip binds that match the trackers.
-    void InvalidatePipelineStateCache() { m_lastPSO = nullptr; m_lastRootSig = nullptr; }
+    // Call after binding a PSO, root signature, descriptor heaps or descriptor tables directly
+    // on the command list (ImGui, a mid-frame list reset): dispatches and draws skip binds that
+    // match the trackers.
+    void InvalidatePipelineStateCache();
+    // Set the two engine descriptor heaps only when the last recorded bind differs. A real
+    // heap change also drops the cached graphics root descriptor-table handles. Reset with the
+    // command list and by InvalidatePipelineStateCache().
+    void BindDescriptorHeaps(ID3D12GraphicsCommandList* cmdList);
+    // Set a graphics root descriptor table only when the recorded handle for that root parameter
+    // differs. Reset with the graphics root signature, command list and InvalidatePipelineStateCache().
+    void BindGraphicsRootDescriptorTable(ID3D12GraphicsCommandList* cmdList, UINT rootParameter,
+                                         D3D12_GPU_DESCRIPTOR_HANDLE handle);
+    void ResetGraphicsRootDescriptorTables() { m_graphicsRootTableMask = 0; }
 
     // ── Helpers for resource creation ──
     D3D12Heap& GetHeap(D3D12Heap::Type type) { return m_heaps[type]; }
@@ -200,7 +224,8 @@ namespace t850 {
     ComPtr<ID3D12CommandAllocator>     m_commandAllocators[kBackBufferCount];
     ComPtr<ID3D12GraphicsCommandList>  m_commandLists[kBackBufferCount];
 
-    // W-04 step 5: readback resources with the fence value that guarantees the copy has completed.
+    // W-04 step 5: readback resources tracked by the recording frame's serial; Consume delivers
+    // once m_framesInFlight frames have completed and WaitForFrameSlot has waited for that frame.
     // W-31: FOUR slots per frame, not one. Two queries asked in the same frame (the body water level
     // and the max velocity) shared the single slot; a request with a different byte count reset the
     // resource while the previous copy was still queued, which is a released resource still
@@ -208,7 +233,6 @@ namespace t850 {
     // slot is now never touched.
     struct PendingReadback {
       Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-      uint64_t fenceValue = 0;
       size_t byteCount = 0;
       uint32_t frame = 0;
       uint64_t serial = 0;
@@ -218,15 +242,20 @@ namespace t850 {
     static constexpr uint32_t kReadbackSlotsPerFrame = 4;
     PendingReadback m_pendingReadbacks[kBackBufferCount][kReadbackSlotsPerFrame];
     int m_readbackTicketCounter = 0;
-    // Completed-frame counter: a readback is ready once the frame that recorded its copy has
-    // been submitted. The back-buffer index cannot serve that role because offscreen compute
-    // frames keep it pinned to the swap chain's current buffer.
+    // Completed-frame counter: a readback is ready once m_framesInFlight frames have completed
+    // since the frame that recorded its copy and WaitForFrameSlot has waited for it. The
+    // back-buffer index cannot serve that role because offscreen compute frames keep it pinned
+    // to the swap chain's current buffer.
     uint64_t m_frameSerial = 0;
 
     // Synchronization — single monotonically increasing fence
     ComPtr<ID3D12Fence> m_fence;
     UINT64              m_nextFenceValue = 1;              // next value to signal
     UINT64              m_frameFenceValues[kBackBufferCount] = {}; // value each BB must reach before reuse
+    UINT                m_framesInFlight = kFramesInFlight;  // 1..kBackBufferCount (T850_D3D12_FRAMES)
+    UINT64              m_submittedFences[kBackBufferCount] = {};  // present-path fences, last m_framesInFlight frames
+    UINT64              m_submittedFrames = 0;
+    bool                m_frameSlotWaited = false;  // WaitForFrameSlot ran for this frame; reset by CompleteFrame
     HANDLE              m_fenceEvent = nullptr;
 
     // Tearing / waitable swap chain
@@ -275,6 +304,11 @@ namespace t850 {
     // Last-bound state for redundancy elimination
     ID3D12PipelineState*   m_lastPSO = nullptr;
     ID3D12RootSignature*   m_lastRootSig = nullptr;
+    ID3D12DescriptorHeap*  m_lastDescriptorHeaps[2] = { nullptr, nullptr };
+    uint32_t               m_lastDescriptorHeapCount = 0;
+    static constexpr uint32_t kTrackedGraphicsRootTables = 64;
+    D3D12_GPU_DESCRIPTOR_HANDLE m_lastGraphicsRootTables[kTrackedGraphicsRootTables] = {};
+    uint64_t               m_graphicsRootTableMask = 0;
 
     int m_uploadBatchDepth = 0;
     ComPtr<ID3D12CommandAllocator>    m_uploadBatchAllocator;

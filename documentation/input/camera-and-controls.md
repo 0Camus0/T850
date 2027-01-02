@@ -59,6 +59,7 @@ flowchart LR
 | `Framework/src/core/windows/Win32Framework.cpp` | SDL3 keyboard/mouse/text/wheel/gamepad/touch events, Windows handheld detection, relative mouse mode. |
 | `Framework/src/core/LinuxFramework.cpp` | SDL3 keyboard/mouse/text/wheel/gamepad events, Steam Deck detection, Vulkan-only Linux loop. |
 | `Framework/src/core/android/AndroidFramework.cpp` | NativeActivity motion/key input, app-first Android event routing, touch-to-mouse fallback, pinch-to-scroll, back-key behavior. |
+| `Framework/include/utils/Camera.h` / `Framework/src/utils/Camera.cpp` | `Camera` projection/viewport helpers: `ProjectionFov()`, `SetViewportSize()`, `SetPortraitHorizontalFov()` and `PortraitHorizontalFov`. |
 | `Framework/include/utils/CameraProfiles.h` | `CameraProfileType`, `CameraInputState`, profile classes, and `CameraController`. |
 | `Framework/src/utils/CameraProfiles.cpp` | Runtime profile behavior, gamepad-to-camera mapping, collision fly, FPS controller updates. |
 | `Framework/include/physics/CharacterController.h` / `Framework/src/physics/CharacterController.cpp` | Kinematic FPS and Quake 3-style movement implementation used by camera profiles. |
@@ -190,7 +191,7 @@ Generic Android touch fallback:
 Desktop runtime behavior:
 
 - `App::AllowsMouseCapture()` follows the active scene's policy. `SceneBase` allows capture by default; DayScene and Sandbox override it to false, keeping the cursor visible and free to leave the window. Other scenes, including Quake and Minecraft, retain their existing capture policy. Backyard captures by default but releases the mouse while Ctrl is held or a ball is being dragged (see "Backyard" below).
-- `--unattended` makes `App::AllowsMouseCapture()` return false for the whole run and creates the window without activating it (`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0`), so automated runs on a machine someone is using never grab the cursor or take keyboard focus. Every test script should pass it.
+- `--unattended` makes `App::AllowsMouseCapture()` return false for the whole run and creates the window without activating it (`SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN=0`, and on macOS `SDL_HINT_MAC_BACKGROUND_APP=1` so there is no Dock icon), so automated runs on a machine someone is using never grab the cursor or take keyboard focus. Every test script should pass it.
 - `WantsRelativeMouseMode()` returns true only when the scene allows capture, regression fixed-step mode is disabled, ImGui is ready, the runtime GUI is hidden, and no modal text/keyboard input is active.
 - Runtime GUI calls `SubmitRuntimeGamepadGuiInput()` before drawing panels.
 - When GUI is visible, `DrawHandheldGuiFooter()` draws controller hints.
@@ -215,6 +216,27 @@ Android runtime behavior:
 | `DrawHandheldGuiFooter(gamepad)` | Draws footer hints while runtime GUI is visible. |
 
 Both submit helpers set `ImGuiConfigFlags_NavEnableGamepad`. They set or clear `ImGuiBackendFlags_HasGamepad` based on whether the gamepad is connected and enabled. They only submit active input when `guiVisible` is true.
+
+## Camera projection and viewport
+
+`Camera::ProjectionFov()` returns the authored vertical `Fov`. The portrait horizontal-FOV rule
+is opt-in (`PortraitHorizontalFov`, default false; `SetPortraitHorizontalFov(bool)` toggles it and
+rebuilds the projection/VP when it changes): when enabled and `AspectRatio` is in (0, 1), the
+authored `Fov` is treated as horizontal and `ProjectionFov()` returns
+`2 * atan(tan(Fov / 2) / AspectRatio)`; `Fov` itself is never rewritten. Projection matrices,
+shader camera constants, shadow fitting, frustum culling and editor picking
+(`EditorCamera::FrameBounds`/ray, `T8ditor::EditorApp`, `DevLayer`, `RenderQuad`, `RenderMesh`)
+all call `ProjectionFov()`.
+
+`SetViewportSize(width, height)` rejects non-positive sizes, updates `AspectRatio`, derives an
+orthographic camera's height from its width when that is width-driven, rebuilds `Projection`/`VP`
+only when the aspect changed, and returns whether anything changed. `Reset()` clears
+`PortraitHorizontalFov`. `ApplyViewportToSceneCameras(SceneProps&, width, height)`
+(`SceneProp.cpp`) enables the portrait rule and calls `SetViewportSize` for every scene camera
+and the culling camera (deduplicated). Only the iOS path turns the rule on: `App::UpdateViewportCameras()`
+(called from `OnUpdate()` and the offscreen benchmark fast path, `OS_IOS`) applies it to the
+drawable size at startup and on rotation/resize; desktop and editor cameras keep vertical FOV at
+every aspect ratio.
 
 ## Camera input state
 
@@ -524,7 +546,11 @@ visible.
   second-finger push/pull in the browser.
 
 `scripts/validation/input_test.ps1` runs `--backyard-pick-test` and `--backyard-pad-test`, which
-drive these paths with a synthetic `InputManager` (no OS input). The pad test also checks that the
+drive these paths with a synthetic `InputManager` (no OS input). Both select scene 7 automatically
+and exit 0 on PASS/SKIP or 1 on FAIL after writing their dump. The pick test defaults
+`--backyard-spawn` to 6 and `--backyard-spawn-seed` to 1, with explicit values winning; the pad
+test defaults `--backyard-spawn` to 2 and raises an explicit value below 2 to 2. The pad test also
+checks that the
 camera stays still while the stick steers a held ball, and that A raises and B lowers it (0.945 m
 each on D3D12 and Vulkan; 0.000 m with the `moveUp`/`moveDown` lines removed). See
 `documentation/scenes/backyard-water-simulation.md`, section 12.

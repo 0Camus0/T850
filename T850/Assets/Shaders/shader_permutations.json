@@ -1036,6 +1036,17 @@
         "USE_TEXCOORD0"
       ]
     },
+    "0x0000000002300008": {
+      "key": "0x0000000002300008",
+      "bits": "0x0000000002300008",
+      "pass": 35,
+      "vertexShader": "VS_Quad.hlsl",
+      "fragmentShader": "FS_Quad.hlsl",
+      "defines": [
+        "PARTICLE_COMPOSITE",
+        "USE_TEXCOORD0"
+      ]
+    },
     "0x0000000008000001": {
       "key": "0x0000000008000001",
       "bits": "0x0000000008000001",
@@ -2187,14 +2198,13 @@
         "USE_TEXCOORD1"
       ]
     },
-    "0x000000004200000F": {
-      "key": "0x000000004200000F",
-      "bits": "0x000000004200000F",
-      "pass": 32,
+    "0x000000004000000F": {
+      "key": "0x000000004000000F",
+      "bits": "0x000000004000000F",
+      "pass": 0,
       "vertexShader": "VS_Mesh.hlsl",
       "fragmentShader": "FS_WireMesh.hlsl",
       "defines": [
-        "LENS_FLARE_SUN",
         "USE_BINORMALS",
         "USE_NORMALS",
         "USE_SKINNING_TEXTURE",
@@ -4701,21 +4711,6 @@
         "FLUID_SURFACE"
       ]
     },
-    "0x000008000800000F": {
-      "key": "0x000008000800000F",
-      "bits": "0x000008000800000F",
-      "pass": 0,
-      "vertexShader": "VS_Mesh.hlsl",
-      "fragmentShader": "FS_Mesh.hlsl",
-      "defines": [
-        "GLTF_TANGENT_SPACE",
-        "USE_BINORMALS",
-        "USE_NORMALS",
-        "USE_TANGENTS",
-        "USE_TEXCOORD0",
-        "FLUID_SURFACE"
-      ]
-    },
     "0x000008000820000F": {
       "key": "0x000008000820000F",
       "bits": "0x000008000820000F",
@@ -4741,6 +4736,4262 @@
       "defines": [
         "FLUID_SURFACE",
         "GLTF_TANGENT_SPACE",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000000009": {
+      "key": "0x0000100000000009",
+      "bits": "0x0000100000000009",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000000029": {
+      "key": "0x0000100000000029",
+      "bits": "0x0000100000000029",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000000002F": {
+      "key": "0x000010000000002F",
+      "bits": "0x000010000000002F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000000001AF": {
+      "key": "0x00001000000001AF",
+      "bits": "0x00001000000001AF",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000000001EF": {
+      "key": "0x00001000000001EF",
+      "bits": "0x00001000000001EF",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000000005EF": {
+      "key": "0x00001000000005EF",
+      "bits": "0x00001000000005EF",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000100009": {
+      "key": "0x0000100000100009",
+      "bits": "0x0000100000100009",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000100029": {
+      "key": "0x0000100000100029",
+      "bits": "0x0000100000100029",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000010002F": {
+      "key": "0x000010000010002F",
+      "bits": "0x000010000010002F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000001001AF": {
+      "key": "0x00001000001001AF",
+      "bits": "0x00001000001001AF",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000001001EF": {
+      "key": "0x00001000001001EF",
+      "bits": "0x00001000001001EF",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000001005EF": {
+      "key": "0x00001000001005EF",
+      "bits": "0x00001000001005EF",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLOSS_MAP",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000001085EF": {
+      "key": "0x00001000001085EF",
+      "bits": "0x00001000001085EF",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "ENABLE_PARALLAX",
+        "FORWARD_PASS",
+        "GLOSS_MAP",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000200009": {
+      "key": "0x0000100000200009",
+      "bits": "0x0000100000200009",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000200029": {
+      "key": "0x0000100000200029",
+      "bits": "0x0000100000200029",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000020002F": {
+      "key": "0x000010000020002F",
+      "bits": "0x000010000020002F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000002001AF": {
+      "key": "0x00001000002001AF",
+      "bits": "0x00001000002001AF",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000002001EF": {
+      "key": "0x00001000002001EF",
+      "bits": "0x00001000002001EF",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000002005EF": {
+      "key": "0x00001000002005EF",
+      "bits": "0x00001000002005EF",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "G_BUFFER_PASS",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000002085EF": {
+      "key": "0x00001000002085EF",
+      "bits": "0x00001000002085EF",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "ENABLE_PARALLAX",
+        "GLOSS_MAP",
+        "G_BUFFER_PASS",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000300009": {
+      "key": "0x0000100000300009",
+      "bits": "0x0000100000300009",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100000300029": {
+      "key": "0x0000100000300029",
+      "bits": "0x0000100000300029",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000030002F": {
+      "key": "0x000010000030002F",
+      "bits": "0x000010000030002F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000003001AF": {
+      "key": "0x00001000003001AF",
+      "bits": "0x00001000003001AF",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000003001EF": {
+      "key": "0x00001000003001EF",
+      "bits": "0x00001000003001EF",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x00001000003005EF": {
+      "key": "0x00001000003005EF",
+      "bits": "0x00001000003005EF",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A00009": {
+      "key": "0x0000100001A00009",
+      "bits": "0x0000100001A00009",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A00029": {
+      "key": "0x0000100001A00029",
+      "bits": "0x0000100001A00029",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A0002F": {
+      "key": "0x0000100001A0002F",
+      "bits": "0x0000100001A0002F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A001AF": {
+      "key": "0x0000100001A001AF",
+      "bits": "0x0000100001A001AF",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A001EF": {
+      "key": "0x0000100001A001EF",
+      "bits": "0x0000100001A001EF",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100001A005EF": {
+      "key": "0x0000100001A005EF",
+      "bits": "0x0000100001A005EF",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLOSS_MAP",
+        "HEIGHT_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "SPECULAR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100008000001": {
+      "key": "0x0000100008000001",
+      "bits": "0x0000100008000001",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS"
+      ]
+    },
+    "0x000010000800000F": {
+      "key": "0x000010000800000F",
+      "bits": "0x000010000800000F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100008000029": {
+      "key": "0x0000100008000029",
+      "bits": "0x0000100008000029",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800002F": {
+      "key": "0x000010000800002F",
+      "bits": "0x000010000800002F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800003F": {
+      "key": "0x000010000800003F",
+      "bits": "0x000010000800003F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000800010F": {
+      "key": "0x000010000800010F",
+      "bits": "0x000010000800010F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800011F": {
+      "key": "0x000010000800011F",
+      "bits": "0x000010000800011F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000800012F": {
+      "key": "0x000010000800012F",
+      "bits": "0x000010000800012F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800013F": {
+      "key": "0x000010000800013F",
+      "bits": "0x000010000800013F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000800022F": {
+      "key": "0x000010000800022F",
+      "bits": "0x000010000800022F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800023F": {
+      "key": "0x000010000800023F",
+      "bits": "0x000010000800023F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000800082F": {
+      "key": "0x000010000800082F",
+      "bits": "0x000010000800082F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800092F": {
+      "key": "0x000010000800092F",
+      "bits": "0x000010000800092F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000800093F": {
+      "key": "0x000010000800093F",
+      "bits": "0x000010000800093F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100008100001": {
+      "key": "0x0000100008100001",
+      "bits": "0x0000100008100001",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS"
+      ]
+    },
+    "0x000010000810000F": {
+      "key": "0x000010000810000F",
+      "bits": "0x000010000810000F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100008100029": {
+      "key": "0x0000100008100029",
+      "bits": "0x0000100008100029",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810002F": {
+      "key": "0x000010000810002F",
+      "bits": "0x000010000810002F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810003F": {
+      "key": "0x000010000810003F",
+      "bits": "0x000010000810003F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000810010F": {
+      "key": "0x000010000810010F",
+      "bits": "0x000010000810010F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810011F": {
+      "key": "0x000010000810011F",
+      "bits": "0x000010000810011F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000810012F": {
+      "key": "0x000010000810012F",
+      "bits": "0x000010000810012F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810013F": {
+      "key": "0x000010000810013F",
+      "bits": "0x000010000810013F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000810022F": {
+      "key": "0x000010000810022F",
+      "bits": "0x000010000810022F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810023F": {
+      "key": "0x000010000810023F",
+      "bits": "0x000010000810023F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000810082F": {
+      "key": "0x000010000810082F",
+      "bits": "0x000010000810082F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810092F": {
+      "key": "0x000010000810092F",
+      "bits": "0x000010000810092F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000810093F": {
+      "key": "0x000010000810093F",
+      "bits": "0x000010000810093F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100008200001": {
+      "key": "0x0000100008200001",
+      "bits": "0x0000100008200001",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS"
+      ]
+    },
+    "0x000010000820000F": {
+      "key": "0x000010000820000F",
+      "bits": "0x000010000820000F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100008200029": {
+      "key": "0x0000100008200029",
+      "bits": "0x0000100008200029",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820002F": {
+      "key": "0x000010000820002F",
+      "bits": "0x000010000820002F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820003F": {
+      "key": "0x000010000820003F",
+      "bits": "0x000010000820003F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000820010F": {
+      "key": "0x000010000820010F",
+      "bits": "0x000010000820010F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820011F": {
+      "key": "0x000010000820011F",
+      "bits": "0x000010000820011F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000820012F": {
+      "key": "0x000010000820012F",
+      "bits": "0x000010000820012F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820013F": {
+      "key": "0x000010000820013F",
+      "bits": "0x000010000820013F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000820022F": {
+      "key": "0x000010000820022F",
+      "bits": "0x000010000820022F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820023F": {
+      "key": "0x000010000820023F",
+      "bits": "0x000010000820023F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000820082F": {
+      "key": "0x000010000820082F",
+      "bits": "0x000010000820082F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820092F": {
+      "key": "0x000010000820092F",
+      "bits": "0x000010000820092F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000820093F": {
+      "key": "0x000010000820093F",
+      "bits": "0x000010000820093F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100008300001": {
+      "key": "0x0000100008300001",
+      "bits": "0x0000100008300001",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_NORMALS"
+      ]
+    },
+    "0x000010000830000F": {
+      "key": "0x000010000830000F",
+      "bits": "0x000010000830000F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100008300029": {
+      "key": "0x0000100008300029",
+      "bits": "0x0000100008300029",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830002F": {
+      "key": "0x000010000830002F",
+      "bits": "0x000010000830002F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830003F": {
+      "key": "0x000010000830003F",
+      "bits": "0x000010000830003F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000830010F": {
+      "key": "0x000010000830010F",
+      "bits": "0x000010000830010F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830011F": {
+      "key": "0x000010000830011F",
+      "bits": "0x000010000830011F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000830012F": {
+      "key": "0x000010000830012F",
+      "bits": "0x000010000830012F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830013F": {
+      "key": "0x000010000830013F",
+      "bits": "0x000010000830013F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000830022F": {
+      "key": "0x000010000830022F",
+      "bits": "0x000010000830022F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830023F": {
+      "key": "0x000010000830023F",
+      "bits": "0x000010000830023F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010000830082F": {
+      "key": "0x000010000830082F",
+      "bits": "0x000010000830082F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830092F": {
+      "key": "0x000010000830092F",
+      "bits": "0x000010000830092F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010000830093F": {
+      "key": "0x000010000830093F",
+      "bits": "0x000010000830093F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100009A00001": {
+      "key": "0x0000100009A00001",
+      "bits": "0x0000100009A00001",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_NORMALS"
+      ]
+    },
+    "0x0000100009A0000F": {
+      "key": "0x0000100009A0000F",
+      "bits": "0x0000100009A0000F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A00029": {
+      "key": "0x0000100009A00029",
+      "bits": "0x0000100009A00029",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_NORMALS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0002F": {
+      "key": "0x0000100009A0002F",
+      "bits": "0x0000100009A0002F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0003F": {
+      "key": "0x0000100009A0003F",
+      "bits": "0x0000100009A0003F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100009A0010F": {
+      "key": "0x0000100009A0010F",
+      "bits": "0x0000100009A0010F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0011F": {
+      "key": "0x0000100009A0011F",
+      "bits": "0x0000100009A0011F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100009A0012F": {
+      "key": "0x0000100009A0012F",
+      "bits": "0x0000100009A0012F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0013F": {
+      "key": "0x0000100009A0013F",
+      "bits": "0x0000100009A0013F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100009A0022F": {
+      "key": "0x0000100009A0022F",
+      "bits": "0x0000100009A0022F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0023F": {
+      "key": "0x0000100009A0023F",
+      "bits": "0x0000100009A0023F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000100009A0082F": {
+      "key": "0x0000100009A0082F",
+      "bits": "0x0000100009A0082F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0092F": {
+      "key": "0x0000100009A0092F",
+      "bits": "0x0000100009A0092F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100009A0093F": {
+      "key": "0x0000100009A0093F",
+      "bits": "0x0000100009A0093F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000010004800002F": {
+      "key": "0x000010004800002F",
+      "bits": "0x000010004800002F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004800012F": {
+      "key": "0x000010004800012F",
+      "bits": "0x000010004800012F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004810002F": {
+      "key": "0x000010004810002F",
+      "bits": "0x000010004810002F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004810012F": {
+      "key": "0x000010004810012F",
+      "bits": "0x000010004810012F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004820002F": {
+      "key": "0x000010004820002F",
+      "bits": "0x000010004820002F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004820012F": {
+      "key": "0x000010004820012F",
+      "bits": "0x000010004820012F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004830002F": {
+      "key": "0x000010004830002F",
+      "bits": "0x000010004830002F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010004830012F": {
+      "key": "0x000010004830012F",
+      "bits": "0x000010004830012F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100049A0002F": {
+      "key": "0x0000100049A0002F",
+      "bits": "0x0000100049A0002F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100049A0012F": {
+      "key": "0x0000100049A0012F",
+      "bits": "0x0000100049A0012F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010040800000F": {
+      "key": "0x000010040800000F",
+      "bits": "0x000010040800000F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "CLEARCOAT_ROUGHNESS_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010040810000F": {
+      "key": "0x000010040810000F",
+      "bits": "0x000010040810000F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "CLEARCOAT_ROUGHNESS_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010040820000F": {
+      "key": "0x000010040820000F",
+      "bits": "0x000010040820000F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "CLEARCOAT_ROUGHNESS_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010040830000F": {
+      "key": "0x000010040830000F",
+      "bits": "0x000010040830000F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "CLEARCOAT_ROUGHNESS_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100409A0000F": {
+      "key": "0x0000100409A0000F",
+      "bits": "0x0000100409A0000F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "CLEARCOAT_ROUGHNESS_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010080800092F": {
+      "key": "0x000010080800092F",
+      "bits": "0x000010080800092F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100808000B2F": {
+      "key": "0x0000100808000B2F",
+      "bits": "0x0000100808000B2F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010080810092F": {
+      "key": "0x000010080810092F",
+      "bits": "0x000010080810092F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100808100B2F": {
+      "key": "0x0000100808100B2F",
+      "bits": "0x0000100808100B2F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010080820092F": {
+      "key": "0x000010080820092F",
+      "bits": "0x000010080820092F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100808200B2F": {
+      "key": "0x0000100808200B2F",
+      "bits": "0x0000100808200B2F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010080830092F": {
+      "key": "0x000010080830092F",
+      "bits": "0x000010080830092F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100808300B2F": {
+      "key": "0x0000100808300B2F",
+      "bits": "0x0000100808300B2F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100809A0092F": {
+      "key": "0x0000100809A0092F",
+      "bits": "0x0000100809A0092F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100809A00B2F": {
+      "key": "0x0000100809A00B2F",
+      "bits": "0x0000100809A00B2F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010084800092F": {
+      "key": "0x000010084800092F",
+      "bits": "0x000010084800092F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100848000B2F": {
+      "key": "0x0000100848000B2F",
+      "bits": "0x0000100848000B2F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010084810092F": {
+      "key": "0x000010084810092F",
+      "bits": "0x000010084810092F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100848100B2F": {
+      "key": "0x0000100848100B2F",
+      "bits": "0x0000100848100B2F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010084820092F": {
+      "key": "0x000010084820092F",
+      "bits": "0x000010084820092F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100848200B2F": {
+      "key": "0x0000100848200B2F",
+      "bits": "0x0000100848200B2F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010084830092F": {
+      "key": "0x000010084830092F",
+      "bits": "0x000010084830092F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100848300B2F": {
+      "key": "0x0000100848300B2F",
+      "bits": "0x0000100848300B2F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100849A0092F": {
+      "key": "0x0000100849A0092F",
+      "bits": "0x0000100849A0092F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000100849A00B2F": {
+      "key": "0x0000100849A00B2F",
+      "bits": "0x0000100849A00B2F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "OCCLUSION_MAP",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_SKINNING_TEXTURE",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010200800092F": {
+      "key": "0x000010200800092F",
+      "bits": "0x000010200800092F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_COLOR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010200810092F": {
+      "key": "0x000010200810092F",
+      "bits": "0x000010200810092F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_COLOR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010200820092F": {
+      "key": "0x000010200820092F",
+      "bits": "0x000010200820092F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SPECULAR_COLOR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010200830092F": {
+      "key": "0x000010200830092F",
+      "bits": "0x000010200830092F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "SPECULAR_COLOR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000102009A0092F": {
+      "key": "0x0000102009A0092F",
+      "bits": "0x0000102009A0092F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "SPECULAR_COLOR_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000010800800003F": {
+      "key": "0x000010800800003F",
+      "bits": "0x000010800800003F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800800013F": {
+      "key": "0x000010800800013F",
+      "bits": "0x000010800800013F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800800083F": {
+      "key": "0x000010800800083F",
+      "bits": "0x000010800800083F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800810003F": {
+      "key": "0x000010800810003F",
+      "bits": "0x000010800810003F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800810013F": {
+      "key": "0x000010800810013F",
+      "bits": "0x000010800810013F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800810083F": {
+      "key": "0x000010800810083F",
+      "bits": "0x000010800810083F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800820003F": {
+      "key": "0x000010800820003F",
+      "bits": "0x000010800820003F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800820013F": {
+      "key": "0x000010800820013F",
+      "bits": "0x000010800820013F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800820083F": {
+      "key": "0x000010800820083F",
+      "bits": "0x000010800820083F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800830003F": {
+      "key": "0x000010800830003F",
+      "bits": "0x000010800830003F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800830013F": {
+      "key": "0x000010800830013F",
+      "bits": "0x000010800830013F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000010800830083F": {
+      "key": "0x000010800830083F",
+      "bits": "0x000010800830083F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x0000108009A0003F": {
+      "key": "0x0000108009A0003F",
+      "bits": "0x0000108009A0003F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x0000108009A0013F": {
+      "key": "0x0000108009A0013F",
+      "bits": "0x0000108009A0013F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x0000108009A0083F": {
+      "key": "0x0000108009A0083F",
+      "bits": "0x0000108009A0083F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2"
+      ]
+    },
+    "0x000011800800001F": {
+      "key": "0x000011800800001F",
+      "bits": "0x000011800800001F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800800003F": {
+      "key": "0x000011800800003F",
+      "bits": "0x000011800800003F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800800011F": {
+      "key": "0x000011800800011F",
+      "bits": "0x000011800800011F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800800013F": {
+      "key": "0x000011800800013F",
+      "bits": "0x000011800800013F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800800021F": {
+      "key": "0x000011800800021F",
+      "bits": "0x000011800800021F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800800083F": {
+      "key": "0x000011800800083F",
+      "bits": "0x000011800800083F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118008000B3F": {
+      "key": "0x0000118008000B3F",
+      "bits": "0x0000118008000B3F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810001F": {
+      "key": "0x000011800810001F",
+      "bits": "0x000011800810001F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810003F": {
+      "key": "0x000011800810003F",
+      "bits": "0x000011800810003F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810011F": {
+      "key": "0x000011800810011F",
+      "bits": "0x000011800810011F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810013F": {
+      "key": "0x000011800810013F",
+      "bits": "0x000011800810013F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810021F": {
+      "key": "0x000011800810021F",
+      "bits": "0x000011800810021F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800810083F": {
+      "key": "0x000011800810083F",
+      "bits": "0x000011800810083F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118008100B3F": {
+      "key": "0x0000118008100B3F",
+      "bits": "0x0000118008100B3F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820001F": {
+      "key": "0x000011800820001F",
+      "bits": "0x000011800820001F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820003F": {
+      "key": "0x000011800820003F",
+      "bits": "0x000011800820003F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820011F": {
+      "key": "0x000011800820011F",
+      "bits": "0x000011800820011F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820013F": {
+      "key": "0x000011800820013F",
+      "bits": "0x000011800820013F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820021F": {
+      "key": "0x000011800820021F",
+      "bits": "0x000011800820021F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800820083F": {
+      "key": "0x000011800820083F",
+      "bits": "0x000011800820083F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118008200B3F": {
+      "key": "0x0000118008200B3F",
+      "bits": "0x0000118008200B3F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830001F": {
+      "key": "0x000011800830001F",
+      "bits": "0x000011800830001F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830003F": {
+      "key": "0x000011800830003F",
+      "bits": "0x000011800830003F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830011F": {
+      "key": "0x000011800830011F",
+      "bits": "0x000011800830011F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830013F": {
+      "key": "0x000011800830013F",
+      "bits": "0x000011800830013F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830021F": {
+      "key": "0x000011800830021F",
+      "bits": "0x000011800830021F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000011800830083F": {
+      "key": "0x000011800830083F",
+      "bits": "0x000011800830083F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118008300B3F": {
+      "key": "0x0000118008300B3F",
+      "bits": "0x0000118008300B3F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0001F": {
+      "key": "0x0000118009A0001F",
+      "bits": "0x0000118009A0001F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0003F": {
+      "key": "0x0000118009A0003F",
+      "bits": "0x0000118009A0003F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0011F": {
+      "key": "0x0000118009A0011F",
+      "bits": "0x0000118009A0011F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0013F": {
+      "key": "0x0000118009A0013F",
+      "bits": "0x0000118009A0013F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0021F": {
+      "key": "0x0000118009A0021F",
+      "bits": "0x0000118009A0021F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A0083F": {
+      "key": "0x0000118009A0083F",
+      "bits": "0x0000118009A0083F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x0000118009A00B3F": {
+      "key": "0x0000118009A00B3F",
+      "bits": "0x0000118009A00B3F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1",
+        "USE_TEXCOORD2",
+        "USE_TEXCOORD3"
+      ]
+    },
+    "0x000012000800003F": {
+      "key": "0x000012000800003F",
+      "bits": "0x000012000800003F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000800013F": {
+      "key": "0x000012000800013F",
+      "bits": "0x000012000800013F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000800023F": {
+      "key": "0x000012000800023F",
+      "bits": "0x000012000800023F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000800033F": {
+      "key": "0x000012000800033F",
+      "bits": "0x000012000800033F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000800093F": {
+      "key": "0x000012000800093F",
+      "bits": "0x000012000800093F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120008000B3F": {
+      "key": "0x0000120008000B3F",
+      "bits": "0x0000120008000B3F",
+      "pass": 0,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000810003F": {
+      "key": "0x000012000810003F",
+      "bits": "0x000012000810003F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000810013F": {
+      "key": "0x000012000810013F",
+      "bits": "0x000012000810013F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000810023F": {
+      "key": "0x000012000810023F",
+      "bits": "0x000012000810023F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000810033F": {
+      "key": "0x000012000810033F",
+      "bits": "0x000012000810033F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000810093F": {
+      "key": "0x000012000810093F",
+      "bits": "0x000012000810093F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120008100B3F": {
+      "key": "0x0000120008100B3F",
+      "bits": "0x0000120008100B3F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000820003F": {
+      "key": "0x000012000820003F",
+      "bits": "0x000012000820003F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000820013F": {
+      "key": "0x000012000820013F",
+      "bits": "0x000012000820013F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000820023F": {
+      "key": "0x000012000820023F",
+      "bits": "0x000012000820023F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000820033F": {
+      "key": "0x000012000820033F",
+      "bits": "0x000012000820033F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000820093F": {
+      "key": "0x000012000820093F",
+      "bits": "0x000012000820093F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120008200B3F": {
+      "key": "0x0000120008200B3F",
+      "bits": "0x0000120008200B3F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000830003F": {
+      "key": "0x000012000830003F",
+      "bits": "0x000012000830003F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000830013F": {
+      "key": "0x000012000830013F",
+      "bits": "0x000012000830013F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000830023F": {
+      "key": "0x000012000830023F",
+      "bits": "0x000012000830023F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000830033F": {
+      "key": "0x000012000830033F",
+      "bits": "0x000012000830033F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000012000830093F": {
+      "key": "0x000012000830093F",
+      "bits": "0x000012000830093F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120008300B3F": {
+      "key": "0x0000120008300B3F",
+      "bits": "0x0000120008300B3F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "REFLECT_MAP",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A0003F": {
+      "key": "0x0000120009A0003F",
+      "bits": "0x0000120009A0003F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A0013F": {
+      "key": "0x0000120009A0013F",
+      "bits": "0x0000120009A0013F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A0023F": {
+      "key": "0x0000120009A0023F",
+      "bits": "0x0000120009A0023F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A0033F": {
+      "key": "0x0000120009A0033F",
+      "bits": "0x0000120009A0033F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A0093F": {
+      "key": "0x0000120009A0093F",
+      "bits": "0x0000120009A0093F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x0000120009A00B3F": {
+      "key": "0x0000120009A00B3F",
+      "bits": "0x0000120009A00B3F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "DIFFUSE_MAP",
+        "EMISSIVE_MAP",
+        "GLTF_TANGENT_SPACE",
+        "LIGHTMAP_MAP",
+        "METALLIC_MAP",
+        "NORMAL_MAP",
+        "NO_ALPHA_TEST",
+        "RADIAL_DEPTH_PASS",
+        "REFLECT_MAP",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0",
+        "USE_TEXCOORD1"
+      ]
+    },
+    "0x000018000810000F": {
+      "key": "0x000018000810000F",
+      "bits": "0x000018000810000F",
+      "pass": 1,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FLUID_SURFACE",
+        "FORWARD_PASS",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000018000820000F": {
+      "key": "0x000018000820000F",
+      "bits": "0x000018000820000F",
+      "pass": 2,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FLUID_SURFACE",
+        "GLTF_TANGENT_SPACE",
+        "G_BUFFER_PASS",
+        "NO_ALPHA_TEST",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x000018000830000F": {
+      "key": "0x000018000830000F",
+      "bits": "0x000018000830000F",
+      "pass": 3,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FLUID_SURFACE",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
+        "SHADOW_MAP_PASS",
+        "USE_BINORMALS",
+        "USE_NORMALS",
+        "USE_TANGENTS",
+        "USE_TEXCOORD0"
+      ]
+    },
+    "0x0000180009A0000F": {
+      "key": "0x0000180009A0000F",
+      "bits": "0x0000180009A0000F",
+      "pass": 26,
+      "vertexShader": "VS_Mesh.hlsl",
+      "fragmentShader": "FS_Mesh.hlsl",
+      "defines": [
+        "FLUID_SURFACE",
+        "GLTF_TANGENT_SPACE",
+        "NO_ALPHA_TEST",
         "RADIAL_DEPTH_PASS",
         "USE_BINORMALS",
         "USE_NORMALS",
@@ -4944,6 +9195,30 @@
       "permutation": "base",
       "defines": []
     },
+    "CS_FluidPressureSetup3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureSetup3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureSetup3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_FluidPressureSweep3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureSweep3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureSweep3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_FluidPressureStore3D.hlsl:CS:base": {
+      "key": "CS_FluidPressureStore3D.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_FluidPressureStore3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
     "CS_FluidSeed3D.hlsl:CS:base": {
       "key": "CS_FluidSeed3D.hlsl:CS:base",
       "kind": "compute",
@@ -5012,6 +9287,38 @@
       "key": "CS_FluidMaxVelocity3D.hlsl:CS:base",
       "kind": "compute",
       "computeShader": "CS_FluidMaxVelocity3D.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedAnisotropy.hlsl:CS:base": {
+      "key": "CS_PbfSortedAnisotropy.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedAnisotropy.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedWhitewater.hlsl:CS:base": {
+      "key": "CS_PbfSortedWhitewater.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedWhitewater.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedDiffuse.hlsl:CS:base": {
+      "key": "CS_PbfSortedDiffuse.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedDiffuse.hlsl",
+      "entryPoint": "CS",
+      "permutation": "base",
+      "defines": []
+    },
+    "CS_PbfSortedSync.hlsl:CS:base": {
+      "key": "CS_PbfSortedSync.hlsl:CS:base",
+      "kind": "compute",
+      "computeShader": "CS_PbfSortedSync.hlsl",
       "entryPoint": "CS",
       "permutation": "base",
       "defines": []

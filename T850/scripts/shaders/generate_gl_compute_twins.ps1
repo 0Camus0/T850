@@ -104,7 +104,21 @@ if ($Kernel.Count -gt 0) {
 }
 
 function Get-Sha256([string]$Path) {
-    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    # Hash the LF form: a Windows checkout with core.autocrlf=true stores HLSL
+    # with CRLF, but existing banners were stamped from the committed LF bytes.
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $normalized = New-Object System.Collections.Generic.List[byte]
+    for ($i = 0; $i -lt $bytes.Length; $i++) {
+        if ($bytes[$i] -eq 13 -and ($i + 1) -lt $bytes.Length -and $bytes[$i + 1] -eq 10) { continue }
+        $normalized.Add($bytes[$i])
+    }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($normalized.ToArray())
+    } finally {
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
 }
 
 $tempRoot = if ($KeepIntermediateDir) { $KeepIntermediateDir } else { Join-Path $env:TEMP ('t850-gl-twins-' + [Guid]::NewGuid().ToString('n').Substring(0, 8)) }
@@ -169,15 +183,31 @@ foreach ($job in $work) {
         $defineArgs = @($defines | ForEach-Object { "-D$_" })
 
         $glslangArgs = @('-D', '-S', 'comp', '-e', $job.entry, '--target-env', 'vulkan1.0') + $defineArgs + @('-o', $spv, $sourcePath)
-        $log = & $glslang @glslangArgs 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
+        # Compiler diagnostics go to stderr; Windows PowerShell 5.1 turns
+        # redirected native stderr into a terminating error under Stop.
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $log = & $glslang @glslangArgs 2>&1 | Out-String
+            $glslangExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($glslangExitCode -ne 0) {
             $failed.Add("$label`: glslangValidator failed`n$log")
             Write-Host "  FAIL  $label (glslangValidator)" -ForegroundColor Red
             continue
         }
 
-        $crossLog = & $spirvCross $spv --version 430 --no-es --combined-samplers-inherit-bindings --output $raw 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $crossLog = & $spirvCross $spv --version 430 --no-es --combined-samplers-inherit-bindings --output $raw 2>&1 | Out-String
+            $crossExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($crossExitCode -ne 0) {
             $failed.Add("$label`: spirv-cross failed`n$crossLog")
             Write-Host "  FAIL  $label (spirv-cross)" -ForegroundColor Red
             continue

@@ -133,7 +133,7 @@ keep the ball under half a cell per substep; capped at 12). Each substep (`StepI
 | 2 | `CS_FluidForces3D` | Viscosity (`ν·dt/h²`, capped at 1/6), gravity on V faces, optional wind, damping |
 | 3 | `CS_FluidObstacleVelocity3D` | **Boundary kernel**: every solid face gets its boundary value (0, or the ball's velocity) |
 | 4 | `CS_FluidDivergence3D` | Divergence of liquid cells |
-| 5 | `CS_FluidPressure3D` × 2·N | Red-black SOR, ghost-fluid free surface |
+| 5 | `CS_FluidPressureSetup3D` + `CS_FluidPressureSweep3D` × 2·N + `CS_FluidPressureStore3D` (packed, default) or `CS_FluidPressure3D` × 2·N (legacy) | Red-black SOR, ghost-fluid free surface |
 | 6 | `CS_FluidGradient3D` | `u -= dt·∇p` on liquid faces; solid faces get boundary values |
 | 7 | `CS_FluidExtrapolate3D` | One layer of velocity extrapolation into air faces |
 | 8 | `CS_FluidAlphaAdvect3D` | Flux-form upwind volume fraction + bounded interface sharpening |
@@ -602,11 +602,19 @@ bool ConsumeComputeReadback(int ticket, void* out, size_t bytes);  // false unti
 Both default to `-1` / `false` in `BaseDriver`, so a backend without the pair keeps compiling and
 the caller falls back to the synchronous `ReadComputeBuffer`. D3D12 keeps a READBACK-heap resource
 per frame slot plus the frame's list; Vulkan uses a host-visible VMA staging buffer per frame slot.
+Frame-bound callers wait `FramesInFlight() + 2` frames (120 on WebGPU, whose map does not wait for
+frames) before switching to the blocking read, and log a warning when they do. Vulkan and D3D12
+follow the strict slot-waited rule like Metal: a finished copy is accepted only once its frame slot
+has been waited for again, never on an earlier fence-status poll and never by waiting, including
+while that slot is the current frame's. D3D12 has one fence for the oldest of `m_framesInFlight`
+queued frames, so it delivers once `m_frameSerial - slot.serial` reaches `m_framesInFlight` and
+`WaitForFrameSlot` has run (one extra completed frame when a consume runs before the new frame's
+`WaitForFrameSlot`).
 **The pitfall is frame identity:** offscreen compute frames do not rotate the back buffer, so
 `m_currentBackBuffer` is pinned and `m_frameFencesValues[slot]` is overwritten every frame — the
 slot index can never say "this copy has been submitted". D3D12 therefore tracks `m_frameSerial`
-(incremented in `CompleteFrame`), stores it in the ticket, and stamps the fence value onto every
-pending copy of the frame being completed, before the fence array is reused. Measured cost:
+(incremented in `CompleteFrame` on every submission path), stores it in the ticket, and gates
+`ConsumeComputeReadback` on it plus the frame's `WaitForFrameSlot`. Measured cost:
 under 1 % at 720p with 0 and 30 balls (`3753a179`).
 
 Step 3 is done differently from the plan: the diagnostics buffer is created once, and because
@@ -712,8 +720,9 @@ outer 2 r + h (inside the next body) — and `AdvanceOneSphere` floats on
 * The surface texture stores a **delta** from the authored plane (`height = elevation −
   WaterPlaneY`), so the absolute level is the plane plus the sampled average. Without the add the
   ball sank to the floor.
-* The value arrives one to three frames late through W-04 step 5 and is held between arrivals; if
-  a backend has no async path the query pays one 40-byte stall rather than losing the feature.
+* The value arrives when its frame slot is reused through W-04 step 5 (up to the backend's frames
+  in flight) and is held between arrivals; if a backend has no async path the query pays one
+  40-byte stall rather than losing the feature.
 
 Measured: with the ball floating it settles oscillating around `y` = −0.05 … −0.08 m and
 `submerged` 0.54–0.63 (gate 6 still reports 0.60), so it now rides the surface instead of sitting
@@ -1193,6 +1202,12 @@ GBuffer 0.15 ms, everything else ≤ 0.04 ms.
 Checked and fine: the whole solver runs in compute shaders (no pixel-shader simulation); the
 post-processing passes that have compute versions already use them; the 3D volumes need both UAV
 and SRV access, which is what they have; GBuffer, shadows and the water draw are cheap at 720p.
+
+**P2 update (2026-12-30).** `FluidSimulation::StepInternal` and `StepStage("pressure")` now
+default to the packed pressure solve (`CS_FluidPressureSetup3D/Sweep3D/Store3D`: Setup, two
+half-width colour packs with a zero border, one in-place half sweep per Sweep dispatch, Store)
+and keep `CS_FluidPressure3D` selectable with `T850_FLUID_PRESSURE_SOLVER=legacy` or as the
+capability fallback. The in-place red-black and groupshared tile options above were not shipped.
 
 **Profiling pitfalls.** The engine profiler records scopes only while its frame is open, and
 `FluidSimulation::Step` runs in `OnUpdate` before that, so GPU scopes placed inside the solver are
@@ -2359,7 +2374,14 @@ The long run exposed two backend bugs, both fixed in the same change:
   minutes (the Deck ball sat at −0.117 m with vy exactly 0; the tablet ball bobbed on rare jumps).
   The slot now counts its waits; a later wait proves the copy finished. The Deck reproduced
   "readback still pending after 60 frames" in 2 of 2 runs before and 0 of 3 after. That message is
-  now logged whenever a body-level answer stalls.
+  now logged whenever a body-level answer stalls. The max-velocity path still refused a waited copy
+  while its slot was the current frame's, so a GPU-bound Vulkan device missed the answer when the
+  slot was reused and fell back to the blocking read for good; `ConsumeComputeReadback` now accepts
+  it and `QueryMaxVelocity` waits `FramesInFlight() + 2` frames before logging the fallback
+  warning (2026-12-30). Vulkan delivery is now strictly slot-waited like Metal (no fence-status
+  poll): for a seeded scene 7 schedule the answer arrives `FramesInFlight()` frames later on
+  Metal/Vulkan/D3D12 (D3D12 uses its single oldest-frame fence wait and `m_framesInFlight`, with
+  one extra frame if a consume runs before `WaitForFrameSlot`) and repeated runs are identical.
 
 ---
 

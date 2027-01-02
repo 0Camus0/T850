@@ -118,6 +118,7 @@ int BackyardScene::s_spawnOnStart = 0;
 bool BackyardScene::s_hudHidden = false;
 uint32_t BackyardScene::s_spawnSeed = 0;
 int BackyardScene::s_massAuditFrames = 0;
+int BackyardScene::s_restartTestFrames = 0;
 int BackyardScene::s_ballProbeFrames = 0;
 bool BackyardScene::s_pickTest = false;
 bool BackyardScene::s_padTest = false;
@@ -137,6 +138,9 @@ BackyardScene::BackyardScene(const char* descriptorPath, const char* renderGraph
 
 void BackyardScene::InitVars() {
   m_deltaSeconds = 0.0f;
+  m_pendingRebuildFluid = false;
+  m_restartTestFrame = 0;
+  m_restartTestToggle = 0;
   m_assetsCreated = false;
   m_primitiveIndices.clear();
   m_instances.clear();
@@ -346,6 +350,8 @@ bool BackyardScene::RebuildFluid() {
   m_fluid.Shutdown(driver);
   m_fluidReady = false;
   SetWaterFluidFeature(false);
+  m_windArrow.Destroy();
+  m_windArrowReady = false;
   if (m_waterSurfaceRT >= 0) {
     driver->DestroyRT(m_waterSurfaceRT);
     m_waterSurfaceRT = -1;
@@ -504,18 +510,20 @@ t850::FluidSettings BackyardScene::MakeFluidSettings() const {
 }
 
 void BackyardScene::DestroyAssets() {
-  if (!m_assetsCreated && !pFramework) return;
+  // Cleanup must not depend on m_assetsCreated/m_fluidReady/m_windArrowReady: CreateAssets
+  // or RebuildFluid can be interrupted by LoadingCancelled (or fail) after allocating GPU
+  // resources but before those flags are set. Every member Destroy/Shutdown is idempotent
+  // and safe on a half-built object.
   EndBallDrag();
-  if (m_fluidReady && pFramework && pFramework->pVideoDriver) {
+  m_pendingRebuildFluid = false;
+  if (pFramework && pFramework->pVideoDriver) {
     m_fluid.Shutdown(pFramework->pVideoDriver);
   }
   m_fluidReady = false;
   m_fluidDebug.Destroy();
   m_fluidDebugMeshBound = false;
-  if (m_windArrowReady) {
-    m_windArrow.Destroy();
-    m_windArrowReady = false;
-  }
+  m_windArrow.Destroy();
+  m_windArrowReady = false;
   if (m_waterSurfaceRT >= 0 && pFramework && pFramework->pVideoDriver)
     pFramework->pVideoDriver->DestroyRT(m_waterSurfaceRT);
   m_waterSurfaceRT = -1;
@@ -1154,14 +1162,44 @@ void BackyardScene::EnsureWaterShaderPermutations(t850::BaseDriver* driver) {
     t850::ShaderKey::HAS_NORMALS | t850::ShaderKey::HAS_TANGENTS |
     t850::ShaderKey::HAS_BINORMALS | t850::ShaderKey::HAS_TEXCOORD0 |
     t850::ShaderKey::GLTF_TANGENT_SPACE;
+  // GatherInfo decided the NO_ALPHA_TEST variant from the water material's alphaMode.
+  // Read the same alphaMode from the loaded water mesh; if its material is not known
+  // here, prewarm both variants.
+  bool waterMask = false;
+  bool waterNoAlphaTest = false;
+  if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle)) {
+    if (auto* mesh = dynamic_cast<t850::RenderMesh*>(water->pBase)) {
+      for (const auto& meshInfo : mesh->Info) {
+        for (const auto& subset : meshInfo.SubSets) {
+          const uint8_t alphaMode = subset.matAsset
+            ? subset.matAsset->params.alphaMode
+            : static_cast<uint8_t>(subset.AlphaMode);
+          if (alphaMode == 1) waterMask = true;
+          else waterNoAlphaTest = true;
+        }
+      }
+    }
+  }
+  const bool waterAlphaKnown = waterMask || waterNoAlphaTest;
   for (uint8_t pass : {t850::PassType::FORWARD, t850::PassType::GBUFFER,
                        t850::PassType::SHADOW_MAP, t850::PassType::RADIAL_DEPTH}) {
-    t850::ShaderKey key(baseBits | t850::ShaderKey::FLUID_SURFACE);
-    key.setPass(pass);
     T8_LOG_INFO("[Backyard] Precompiling water permutation pass=%u", static_cast<unsigned>(pass));
     // Names must match RenderMesh exactly: the shader family hash includes the
     // source text and these basenames, not the resource path.
-    driver->CreateShader(vertexSource, fragmentSource, key, vertexName, fragmentName);
+    auto createWaterVariant = [&](bool noAlphaTest) {
+      t850::ShaderKey key(baseBits | t850::ShaderKey::FLUID_SURFACE);
+      key.setPass(pass);
+      if (noAlphaTest) key.bits |= t850::ShaderKey::NO_ALPHA_TEST;
+      driver->CreateShader(vertexSource, fragmentSource, key, vertexName, fragmentName);
+    };
+    if (!waterAlphaKnown) {
+      // The material was not resolved from the loaded mesh: keep both variants.
+      createWaterVariant(false);
+      createWaterVariant(true);
+    } else {
+      if (waterMask) createWaterVariant(false);
+      if (waterNoAlphaTest) createWaterVariant(true);
+    }
   }
 }
 
@@ -1213,7 +1251,18 @@ void BackyardScene::ResetSimulation() {
               sphere.y, sphere.radius, sphere.densityRatio, w.SphereMassKg());
 }
 
+void BackyardScene::RequestFluidRebuild() {
+  if (!UsesVofFluid() || !pFramework || !pFramework->pVideoDriver) return;
+  m_pendingRebuildFluid = true;
+}
+
 void BackyardScene::OnUpdate(float deltaSeconds) {
+  // Carry out GUI requests at the start of the update, before anything of this frame is
+  // recorded. RebuildFluid flushes the GPU before destroying the old surface/solver.
+  if (m_pendingRebuildFluid) {
+    m_pendingRebuildFluid = false;
+    RebuildFluid();
+  }
   m_deltaSeconds = deltaSeconds;
   // The authored camera is 16:9; a resized window or an upright phone would stretch the view, so
   // the projection follows the render target (as in MinecraftScene).
@@ -1675,7 +1724,7 @@ void BackyardScene::RunPickTestStep() {
       if (d < best) { best = d; m_pickTestVictim = static_cast<int>(index); }
     }
     if (!check(m_pickTestTarget >= 0 && m_pickTestVictim >= 0,
-               "two balls are in view (run with --backyard-spawn 2 or more)")) {
+               "two balls are in view (pick-test default is --backyard-spawn 6)")) {
       finish();
       return;
     }
@@ -2121,63 +2170,64 @@ void BackyardScene::DrawWindGizmo() {
 }
 
 void BackyardScene::OnDraw() {
-  if (!m_assetsCreated) return;
-  if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle))
-    water->SetVisible(!m_hideWater);
-  m_renderContainer.Execute(pFramework->pVideoDriver, m_deltaSeconds);
+  if (m_assetsCreated) {
+    if (t850::PrimitiveInst* water = m_renderContainer.GetMesh(m_waterHandle))
+      water->SetVisible(!m_hideWater);
+    m_renderContainer.Execute(pFramework->pVideoDriver, m_deltaSeconds);
 #ifdef OS_ANDROID
-  if (m_fluidDebugView.Any() || m_showWind)
-    pFramework->pVideoDriver->SetPrePresentOverlayCallback([this]() { DrawFluidDebug(); DrawWindGizmo(); });
+    if (m_fluidDebugView.Any() || m_showWind)
+      pFramework->pVideoDriver->SetPrePresentOverlayCallback([this]() { DrawFluidDebug(); DrawWindGizmo(); });
 #else
-  DrawFluidDebug();
-  DrawWindGizmo();
+    DrawFluidDebug();
+    DrawWindGizmo();
 #endif
 
-  // The probe's readbacks stall the GPU, so skip them when nothing would be logged.
-  if (m_fluidReady && t850::Log::GetMaxLevel() >= t850::Log::LVL_INFO) {
-    static int probeFrame = 0;
-    if (++probeFrame % 60 == 0) {
-      t850::FluidSimulation::Diagnostics diagnostics;
-      if (m_fluid.ReadDiagnostics(pFramework->pVideoDriver, diagnostics))
-        T8_LOG_INFO("[Backyard][fluid] samples=%u meanSpeed=%.4f maxSpeed=%.4f nonFinite=%u",
-                    diagnostics.samples, diagnostics.meanSpeed, diagnostics.maxSpeed, diagnostics.nonFinite);
-      const t850::FluidSphere& s = m_fluid.DroppedSphere();
-      T8_LOG_INFO("[Backyard][sphere] y=%.3f vy=%.3f submerged=%.2f enabled=%d t=%.2f",
-                  s.y, s.vy, s.submerged, s.enabled ? 1 : 0, m_fluid.SimulationTime());
-      // Rendered surface elevation relative to the authored water plane, read from the
-      // texture the vertex shader displaces with. The profile is the only way to tell a
-      // dimple that tracks the body apart from waves that propagate: a rendered frame
-      // cannot show the difference.
-      std::vector<float> surface;
-      if (m_fluid.ReadSurface(pFramework->pVideoDriver, surface)) {
-        const t850::FluidSettings& fs = m_fluid.Settings();
-        const uint32_t w = fs.width, dep = fs.depth;
-        auto delta = [&](uint32_t x, uint32_t z) {
-          return surface[(x + static_cast<size_t>(w) * z) * 4];
-        };
-        float minH = 1e9f, maxH = -1e9f, sum = 0.0f, sumSq = 0.0f;
-        for (uint32_t z = 0; z < dep; ++z) {
-          for (uint32_t x = 0; x < w; ++x) {
-            const float d = delta(x, z);
-            minH = (std::min)(minH, d);
-            maxH = (std::max)(maxH, d);
-            sum += d;
-            sumSq += d * d;
+    // The probe's readbacks stall the GPU, so skip them when nothing would be logged.
+    if (m_fluidReady && t850::Log::GetMaxLevel() >= t850::Log::LVL_INFO) {
+      static int probeFrame = 0;
+      if (++probeFrame % 60 == 0) {
+        t850::FluidSimulation::Diagnostics diagnostics;
+        if (m_fluid.ReadDiagnostics(pFramework->pVideoDriver, diagnostics))
+          T8_LOG_INFO("[Backyard][fluid] samples=%u meanSpeed=%.4f maxSpeed=%.4f nonFinite=%u",
+                      diagnostics.samples, diagnostics.meanSpeed, diagnostics.maxSpeed, diagnostics.nonFinite);
+        const t850::FluidSphere& s = m_fluid.DroppedSphere();
+        T8_LOG_INFO("[Backyard][sphere] y=%.3f vy=%.3f submerged=%.2f enabled=%d t=%.2f",
+                    s.y, s.vy, s.submerged, s.enabled ? 1 : 0, m_fluid.SimulationTime());
+        // Rendered surface elevation relative to the authored water plane, read from the
+        // texture the vertex shader displaces with. The profile is the only way to tell a
+        // dimple that tracks the body apart from waves that propagate: a rendered frame
+        // cannot show the difference.
+        std::vector<float> surface;
+        if (m_fluid.ReadSurface(pFramework->pVideoDriver, surface)) {
+          const t850::FluidSettings& fs = m_fluid.Settings();
+          const uint32_t w = fs.width, dep = fs.depth;
+          auto delta = [&](uint32_t x, uint32_t z) {
+            return surface[(x + static_cast<size_t>(w) * z) * 4];
+          };
+          float minH = 1e9f, maxH = -1e9f, sum = 0.0f, sumSq = 0.0f;
+          for (uint32_t z = 0; z < dep; ++z) {
+            for (uint32_t x = 0; x < w; ++x) {
+              const float d = delta(x, z);
+              minH = (std::min)(minH, d);
+              maxH = (std::max)(maxH, d);
+              sum += d;
+              sumSq += d * d;
+            }
           }
+          const float count = static_cast<float>(w * dep);
+          const float mean = sum / count;
+          T8_LOG_INFO("[Backyard][surface] delta vs water plane (m): min=%.4f max=%.4f mean=%.4f rms=%.4f",
+                      minH, maxH, mean, std::sqrt((std::max)(sumSq / count - mean * mean, 0.0f)));
+          const float rowF = (s.z - fs.basinMinZ) / fs.cellSize;
+          const uint32_t row = static_cast<uint32_t>((std::min)((std::max)(rowF, 0.0f), static_cast<float>(dep - 1)));
+          char line[32];
+          std::string profile;
+          for (uint32_t x = 0; x < w; x += 4) {
+            std::snprintf(line, sizeof(line), " %+.0f", delta(x, row) * 100.0f);
+            profile += line;
+          }
+          T8_LOG_INFO("[Backyard][columns] surface delta (cm) along X, z=%u:%s", row, profile.c_str());
         }
-        const float count = static_cast<float>(w * dep);
-        const float mean = sum / count;
-        T8_LOG_INFO("[Backyard][surface] delta vs water plane (m): min=%.4f max=%.4f mean=%.4f rms=%.4f",
-                    minH, maxH, mean, std::sqrt((std::max)(sumSq / count - mean * mean, 0.0f)));
-        const float rowF = (s.z - fs.basinMinZ) / fs.cellSize;
-        const uint32_t row = static_cast<uint32_t>((std::min)((std::max)(rowF, 0.0f), static_cast<float>(dep - 1)));
-        char line[32];
-        std::string profile;
-        for (uint32_t x = 0; x < w; x += 4) {
-          std::snprintf(line, sizeof(line), " %+.0f", delta(x, row) * 100.0f);
-          profile += line;
-        }
-        T8_LOG_INFO("[Backyard][columns] surface delta (cm) along X, z=%u:%s", row, profile.c_str());
       }
     }
   }
@@ -2198,7 +2248,17 @@ void BackyardScene::OnDraw() {
         {m_renderContainer.Graph().GetRTHandle("Deferred"), t850::BaseDriver::DEPTH_ATTACHMENT, "WaterDepth"}};
     m_dumper.DumpFrame(
         pFramework->pVideoDriver, m_camera, m_lightCamera, SceneProp, targets, m_deltaSeconds);
-    if (m_dumper.ShouldExit()) std::exit(0);
+  }
+  // The in-process input tests end through a dump request. Exit as soon as the dump
+  // is written even if --keepRunning is set, so a finished pick/pad test never waits
+  // for a window loop; normal dumps keep using ShouldExit(). A failed test exits 1
+  // while ordinary dumps and passing/SKIP tests keep exit 0.
+  const bool pickTestDone = s_pickTest && m_pickTestDone;
+  const bool padTestDone = s_padTest && m_padTestDone;
+  if (m_dumper.ShouldExit() || pickTestDone || padTestDone) {
+    const bool testFailed = (pickTestDone && m_pickTestFailures != 0) ||
+                            (padTestDone && m_padTestFailures != 0);
+    std::exit(testFailed ? 1 : 0);
   }
 }
 
@@ -2206,6 +2266,16 @@ void BackyardScene::DrawGameplayGui(t850::DevGuiContext&) {
   // Called every frame just before DrawDevGui, which only runs while the runtime GUI is open.
   m_runtimeGuiOpen = m_devGuiDrawnThisFrame;
   m_devGuiDrawnThisFrame = false;
+  // --backyard-restart-test N: request a restart from the GUI phase every N frames. The
+  // request is queued and carried out at the start of the next OnUpdate, like the GUI button.
+  if (UsesVofFluid() && s_restartTestFrames > 0) {
+    ++m_restartTestFrame;
+    if (m_restartTestFrame % s_restartTestFrames == 0) {
+      T8_LOG_INFO("[Backyard][restart-test] frame %d: requesting VOF solver rebuild from the "
+                  "GUI phase (deferred)", m_restartTestFrame);
+      RequestFluidRebuild();
+    }
+  }
   // Hidden on request (--backyard-no-hud) so the water fills the frame unobstructed.
   if (s_hudHidden) return;
   DrawGrabCrosshair();
@@ -2787,7 +2857,7 @@ void BackyardScene::DrawDevGui(t850::DevGuiContext& gui) {
     if (gui.Button("Reseed solver"))
       ResetSimulation();
     if (gui.Button("Rebuild grid"))
-      RebuildFluid();
+      RequestFluidRebuild();
   }
 
   if (gui.BeginSection("Debug view")) {
@@ -3060,7 +3130,7 @@ void BackyardScene::DrawDevGui(t850::DevGuiContext& gui) {
   gui.Text("Values apply live. Grid size changes rebuild the solver.");
   if (gui.Button("Reset water settings")) {
     w = t850::WaterTunables{};
-    RebuildFluid();
+    RequestFluidRebuild();
   }
 
   gui.EndPanel();

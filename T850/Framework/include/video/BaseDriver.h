@@ -399,7 +399,7 @@ namespace t850 {
 	  SubmitNoPresent
 	};
 
-    BaseDriver() : CurrentRT(-1) , m_FaceCulling(FRONT_FACES) {  }
+    BaseDriver() : CurrentRT(-1) , m_FaceCulling(FRONT_FACES), width(0), height(0) {  }
 
     virtual bool UsesGLSL() const { return false; }
     virtual bool NeedsVFlip() const { return false; }
@@ -424,6 +424,44 @@ namespace t850 {
     virtual bool SupportsComputeShaders() const { return false; }
     virtual bool SupportsComputeTextures() const { return false; }
     virtual bool SupportsComputeTextures3D() const { return false; }
+    // Self-imposed floors used for capability gating, not a claim about
+    // every device: D3D11 feature level 11.0 guarantees 8 compute UAV
+    // registers and WebGPU's spec floor for storage buffers per shader
+    // stage is 8, but Vulkan's spec minimum is 4 and GLES 3.1's is 4, so
+    // GL and Vulkan override the storage-buffer value from the device.
+    // Callers that need more than the floor (for example the sorted PBF
+    // path, whose sorted whitewater kernel binds 4 UAVs + 4 read-only
+    // buffers = 8 storage buffers and whose sorted solve binds 5 read-only
+    // dynamic buffers) must compare their binding counts against these
+    // limits instead of assuming a platform name can take a wider dispatch.
+    virtual uint32_t MaxComputeUAVs() const { return 8; }
+    virtual uint32_t MaxComputeStorageBuffersPerStage() const { return 8; }
+    // WebGPU binds read-only storage buffers with dynamic offsets and limits how many
+    // can share one pipeline layout (webgpu::Limits::maxDynamicStorageBuffersPerPipelineLayout);
+    // WebGPU overrides this from the device. Other backends have no separate limit, so
+    // their per-stage storage-buffer limit above is the only restriction.
+    virtual uint32_t MaxComputeDynamicStorageBuffersPerPipelineLayout() const { return 0xFFFFFFFFu; }
+    // Number of SSBO binding points (valid binding indices are 0 .. count-1). Backends
+    // whose compute bindings use the shader's binding point directly (OpenGL:
+    // GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS) override this from the device; the default
+    // leaves callers on the existing count-based checks for APIs without a binding-point cap.
+    virtual uint32_t MaxComputeStorageBufferBindings() const { return 0xFFFFFFFFu; }
+    // Whether one compute stage can bind this many storage resources at once: read-only
+    // structured buffers, read-write structured buffers and read-write storage textures.
+    // Backends with small per-stage limits (WebGPU defaults: 8 storage buffers, 4 storage
+    // textures; D3D11: 8 UAV slots shared by read-write buffers and storage textures)
+    // report them; the default leaves callers on their fallback path.
+    virtual bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                                uint32_t storageTextures) const {
+      (void)readOnlyBuffers; (void)readWriteBuffers; (void)storageTextures;
+      return false;
+    }
+    // Whether a compute dispatch with this thread-group shape fits the device's per-group
+    // invocations and dimension limits.
+    virtual bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const {
+      (void)x; (void)y; (void)z;
+      return false;
+    }
     virtual const char* ApiTag() const { return "unknown"; }
     virtual const char* ProviderTag() const { return "native"; }
     virtual const char* UnderlyingBackendTag() const { return ApiTag(); }
@@ -471,6 +509,11 @@ namespace t850 {
 
     // ── D3D12/Vulkan explicit API (no-ops for D3D11/GL) ──
     virtual void BuildPipelineObjects() {}
+    // Blocks until the next frame may be recorded, before the platform framework reads input so the
+    // CPU wait for the GPU is not added to input latency. Empty by default; D3D12, Vulkan and Metal
+    // implement it. Does nothing when a frame is already started or its slot was already waited for;
+    // BeginFrame uses the same wait when the platform did not call it earlier.
+    virtual void WaitForFrameSlot() {}
     virtual void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) { (void)target; }
     virtual void EndFrame() {}
     virtual void CompleteFrame(FrameCompletionMode mode = FrameCompletionMode::Present) { (void)mode; SwapBuffers(); }
@@ -528,6 +571,11 @@ namespace t850 {
     // True when a requested readback completes only at a frame boundary, so a run without frames
     // never sees it; false when it only waits for the GPU (WebGPU maps whenever the copy is done).
     virtual bool ComputeReadbackWaitsForFrames() const { return true; }
+    // Number of frames that may be queued before a frame slot is reused. A frame-bound readback
+    // can legitimately arrive this many frames later; callers add a margin before giving up on
+    // the asynchronous path. Backends without queued frames or without the asynchronous path
+    // report 1.
+    virtual uint32_t FramesInFlight() const { return 1; }
 
     // Resize the swapchain, back-buffer RTVs, and depth buffer to the new
     // pixel dimensions. Returns true on success. Implementations must flush
@@ -600,8 +648,17 @@ namespace t850 {
   protected:
     virtual void OnShaderDestroying(ShaderBase&) {}
     virtual ShaderProgramFlow GetShaderProgramFlow() const { return ShaderProgramFlow::Default; }
+    // Stable id of the active pipeline target (0 = default/non-Metal). Qualifies
+    // ShaderProgramKey so target-specific shader programs never alias each other.
+    virtual uint32_t GetShaderProgramTargetId() const { return 0; }
+    // Records WaitForFrameSlot's wait under its own telemetry scope. The early call before input
+    // runs between telemetry frames, so its duration is buffered and published by BeginFrame.
+    void RecordFrameSlotWaitTelemetry(double elapsedMs);
+    void PublishPendingFrameSlotWaitTelemetry();
 
   private:
+    double m_pendingFrameSlotWaitMs = 0.0;
+    bool m_hasPendingFrameSlotWaitTelemetry = false;
     ShaderProgramCache m_shaderPrograms;
     std::string BuildOffscreenDebugDirectory();
     std::string BuildOffscreenDebugPath(unsigned long long frameNumber);

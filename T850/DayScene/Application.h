@@ -51,6 +51,7 @@ public:
 
   void LoadScene(int id) override;
   void DrawRuntimeGui();
+  void UpdateViewportCameras();
   bool RunOffscreenBenchmarkFastPath(float initialDtSecs);
   bool HandleRuntimeGuiToggle(const char* phase);
 #if T850_ENABLE_GPU_PROFILING

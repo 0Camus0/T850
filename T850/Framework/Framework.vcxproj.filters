@@ -236,6 +236,9 @@
     <ClInclude Include="include\video\ShaderProgramCache.h">
       <Filter>Header Files\video</Filter>
     </ClInclude>
+    <ClInclude Include="include\video\SpirvTypeRename.h">
+      <Filter>Header Files\video</Filter>
+    </ClInclude>
     <ClInclude Include="include\video\gl\GLCompute.h">
       <Filter>Header Files\video\GL</Filter>
     </ClInclude>
@@ -614,6 +617,9 @@
     <ClInclude Include="include\utils\RuntimeProfile.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
+    <ClInclude Include="include\utils\SelfTestEvents.h">
+      <Filter>Header Files\utils</Filter>
+    </ClInclude>
     <ClInclude Include="include\utils\ComputeKernelRegistry.h">
       <Filter>Header Files\utils</Filter>
     </ClInclude>
@@ -767,6 +773,9 @@
       <Filter>Source Files\video</Filter>
     </ClCompile>
     <ClCompile Include="src\video\ShaderProgramCache.cpp">
+      <Filter>Source Files\video</Filter>
+    </ClCompile>
+    <ClCompile Include="src\video\SpirvTypeRename.cpp">
       <Filter>Source Files\video</Filter>
     </ClCompile>
     <ClCompile Include="src\video\gl\GLCompute.cpp">
@@ -1120,6 +1129,9 @@
     <ClCompile Include="src\debug\RuntimeTelemetry.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>
+    <ClCompile Include="src\debug\LoadingProgress.cpp">
+      <Filter>Source Files\utils</Filter>
+    </ClCompile>
     <ClCompile Include="src\debug\RenderTrace.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>
@@ -1172,6 +1184,9 @@
       <Filter>Source Files\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\utils\RuntimeProfile.cpp">
+      <Filter>Source Files\utils</Filter>
+    </ClCompile>
+    <ClCompile Include="src\utils\SelfTestEvents.cpp">
       <Filter>Source Files\utils</Filter>
     </ClCompile>
     <ClCompile Include="src\utils\ShaderPermutationDump.cpp">

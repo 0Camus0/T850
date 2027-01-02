@@ -9,10 +9,12 @@
 #include <video/vulkan/VulkanTexture.h>
 #include <video/vulkan/VulkanUtils.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #include <utils/Log.h>
 #include <debug/RenderTrace.h>
+
+#include <cstdio>
 
 namespace t850 {
 
@@ -88,6 +90,9 @@ namespace t850 {
         T8_LOG_ERROR("[Vulkan] RT color image[%d] creation failed res=%d", i, res);
         return false;
       }
+      char rtColorName[48];
+      std::snprintf(rtColorName, sizeof(rtColorName), "T850 RT color image %d", i);
+      vmaSetAllocationName(allocator, vColorAllocations[i], rtColorName);
 
       VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
       ivCI.image = vColorImages[i];
@@ -150,6 +155,7 @@ namespace t850 {
         T8_LOG_ERROR("[Vulkan] RT depth image creation failed res=%d", res);
         return false;
       }
+      vmaSetAllocationName(allocator, m_depthAllocation, "T850 RT depth image");
 
       VkImageViewCreateInfo divCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
       divCI.image = m_depthImage;
@@ -360,8 +366,12 @@ namespace t850 {
     }
     vColorTextures.clear();
 
-    for (auto& view : vColorImageViews) vkDestroyImageView(device, view, nullptr);
-    for (size_t i = 0; i < vColorImages.size(); i++) vmaDestroyImage(allocator, vColorImages[i], vColorAllocations[i]);
+    // Partial LoadAPIRT failures can leave trailing entries default-initialized; only
+    // destroy handles that were created.
+    for (auto& view : vColorImageViews)
+      if (view) vkDestroyImageView(device, view, nullptr);
+    for (size_t i = 0; i < vColorImages.size(); i++)
+      if (vColorImages[i]) vmaDestroyImage(allocator, vColorImages[i], vColorAllocations[i]);
     vColorImageViews.clear();
     vColorImages.clear();
     vColorAllocations.clear();

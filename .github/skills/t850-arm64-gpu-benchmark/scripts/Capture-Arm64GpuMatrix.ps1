@@ -23,8 +23,16 @@ if (!(Test-Path $collector)) { throw "PresentMon is missing: $collector" }
 if ((Get-FileHash $collector -Algorithm SHA256).Hash -ne $expectedCollectorHash) { throw 'PresentMon hash mismatch.' }
 if (Test-Path $evidence) { throw "Use a fresh evidence root: $evidence" }
 if (Get-Process DayScene, PresentMon* -ErrorAction SilentlyContinue) { throw 'Renderer or collector already active.' }
-if (@(logman query -ets 2>&1 | Where-Object { $_ -match '^T850-' }).Count) { throw 'Owned ETW session already active.' }
-if ((wpr.exe -status 2>&1 | Out-String) -notmatch 'WPR is not recording') { throw 'WPR is already recording.' }
+$savedErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    $ownedEtwSessions = @(logman query -ets 2>&1 | Where-Object { $_ -match '^T850-' })
+    $wprStatus = (wpr.exe -status 2>&1 | Out-String)
+} finally {
+    $ErrorActionPreference = $savedErrorActionPreference
+}
+if ($ownedEtwSessions.Count) { throw 'Owned ETW session already active.' }
+if ($wprStatus -notmatch 'WPR is not recording') { throw 'WPR is already recording.' }
 [void][IO.Directory]::CreateDirectory($evidence)
 
 Add-Type @'
@@ -260,8 +268,15 @@ function Invoke-TraceCapture($Cell) {
         $null = $monitor.Handle
         $holdQpcMs = Wait-HoldMarker $process (Join-Path $directory 'engine.log') 180
         $window = Get-WindowState $process
-        wpr.exe -start GPU -filemode *> (Join-Path $directory 'wpr-start.log')
-        if ($LASTEXITCODE -ne 0) { throw 'WPR GPU start failed.' }
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            wpr.exe -start GPU -filemode *> (Join-Path $directory 'wpr-start.log')
+            $wprExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($wprExitCode -ne 0) { throw 'WPR GPU start failed.' }
         $wprStarted = $true
         $counterSet = Get-Counter '\GPU Engine(*)\Utilization Percentage' -SampleInterval 1 -MaxSamples $traceSecondsToRun
         $counterRows = foreach ($sampleSet in $counterSet.CounterSamples) {
@@ -270,8 +285,15 @@ function Invoke-TraceCapture($Cell) {
             }
         }
         $counterRows | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $directory 'gpu-engine-counters.json') -Encoding UTF8
-        wpr.exe -stop (Join-Path $directory 'gpu.etl') "T850 held-frame GPU trace $($Cell.Name)" *> (Join-Path $directory 'wpr-stop.log')
-        if ($LASTEXITCODE -ne 0) { throw 'WPR GPU stop failed.' }
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            wpr.exe -stop (Join-Path $directory 'gpu.etl') "T850 held-frame GPU trace $($Cell.Name)" *> (Join-Path $directory 'wpr-stop.log')
+            $wprExitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
+        if ($wprExitCode -ne 0) { throw 'WPR GPU stop failed.' }
         $wprStarted = $false
         Stop-PresentMon $monitor $session $directory
         Stop-OwnedProcess $process
@@ -299,7 +321,15 @@ function Invoke-TraceCapture($Cell) {
         $meta | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $directory 'capture.json') -Encoding UTF8
         return $meta
     } finally {
-        if ($wprStarted) { wpr.exe -cancel *> (Join-Path $directory 'wpr-cancel.log') }
+        if ($wprStarted) {
+            $savedErrorActionPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                wpr.exe -cancel *> (Join-Path $directory 'wpr-cancel.log')
+            } finally {
+                $ErrorActionPreference = $savedErrorActionPreference
+            }
+        }
         if ($monitor) { try { Stop-PresentMon $monitor $session $directory } catch {} ; $monitor.Dispose() }
         if ($process) { Stop-OwnedProcess $process; $process.Dispose() }
     }

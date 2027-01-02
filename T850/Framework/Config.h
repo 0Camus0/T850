@@ -25,6 +25,16 @@
 #ifndef OS_LINUX
 #define OS_LINUX
 #endif
+#elif defined(__APPLE__) && defined(__MACH__)
+#ifndef OS_MAC
+#define OS_MAC
+#endif
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#ifndef OS_IOS
+#define OS_IOS
+#endif
+#endif
 #else
 #define OS_WINDOWS
 #endif
@@ -75,7 +85,7 @@
 	#define USING_OPENGL // Default GL
 #endif
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_MAC)
 #undef USING_D3D11
 #undef USING_OPENGL
 #undef USING_OPENGL_ES20
@@ -107,7 +117,7 @@
 
 #define WINDOW_MANAGER WAYLAND_NATIVE
 
-#if defined(OS_LINUX) || defined(OS_WEB)
+#if defined(OS_LINUX) || defined(OS_WEB) || defined(OS_MAC)
 #undef WINDOW_MANAGER
 #define WINDOW_MANAGER SDL
 #endif

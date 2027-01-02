@@ -23,20 +23,31 @@ Repository root contains `documentation/` and `LaunchSolution.bat`. Source root 
 
 | Task | Load/use |
 |---|---|
-| build, run, test, config, assets | `t850-build-run` skill |
+| which skill/doc to load for a subsystem (this router) | `t850-engine` skill |
+| build, run, test, config, assets (Windows/MSBuild) | `t850-build-run` skill |
+| macOS build, configure, Debug/Release, editor, scenes, `--api metal`/`vulkan`, self-tests | `t850-macos-build-run` skill |
+| iOS Simulator/device build, install, start, signing, rotation, smoke test | `t850-ios-build-run` skill |
+| Apple packages, VerifyMacRelease, TestMacRelease, GitHub macos/ios jobs, Gatekeeper | `t850-apple-release` skill |
+| Mac/Simulator frame/GPU timing, frames in flight, `--profileGpu`, Instruments | `t850-apple-performance` skill |
 | external/private editor, static extensions, component inspectors, editor SDK | `t850-editor-extensions` skill |
-| native crash, assert, call stack, CDB, dump analysis | `t850-crash-debugging` skill |
+| native crash, assert, call stack, CDB, dump analysis, macOS/iOS Simulator crash helper | `t850-crash-debugging` skill |
 | voxel terrain, mutable mesh, chunks, streaming, block edits | `t850-voxel-terrain` skill |
 | screenshots, RT dumps, replay, visual baselines, image comparison | `t850-visual-regression` skill |
-| Android, Steam Deck, install, deploy, package, release | `t850-platform-deploy` skill |
+| same frame across D3D11, D3D12, Vulkan, OpenGL and WebGPU | `t850-api-frame-comparison` skill |
+| Android, Steam Deck, install, deploy, package, release (non-Apple) | `t850-platform-deploy` skill |
 | PresentMon, FPS/frame time, CPU/GPU bottlenecks, Deck performance loop | `t850-deck-performance` skill |
 | profiler scopes, telemetry counters, upload/streaming instrumentation, choosing built-in versus external tooling | `t850-profiling` skill |
 | runtime ImGui controls, scene/profile precedence, startup-vs-live settings | `t850-scene-runtime-controls` skill |
 | new compute kernel, `compute_kernels.json`, compute pass, `compute_buffers`, binding registers, constants builder, compute falling back to graphics | `t850-compute-kernel` skill |
+| Metal shader twin, GLSL twin, `macos`/`ios` targets, sampler/buffer limits | `t850-metal-shaders` skill |
+| native Metal backend internals, `--shaderFlow`, `MTL_DEBUG_LAYER`, frames in flight, readback delivery, Metal resource caches | `t850-metal-backend` skill |
 | GPU uploads, staging, fences, retirement, resource lifetime, memory | `t850-gpu-resource-lifetime` skill |
 | an `[ERROR]`, compute fallback, pipeline or dispatch failure, Dawn/MSBuild check failure, undefined symbols, native exit code | `t850-error-triage` skill, before any fix |
+| prove all builds pass locally, Windows/ARM64 matrix, Android ABIs | `t850-local-build-validation` skill |
+| PR/branch GitHub Actions health, failed jobs, reruns | `t850-github-ci-validation` skill |
 | before committing; reviewing another agent's change | `t850-change-self-check` skill |
 | D3D11, D3D12, GL or WebGPU build, run or parity from a Linux workstation | `t850-windows-remote-host` skill |
+| Windows x64/ARM64 GPU, CPU and shader-cost capture and reporting | `t850-arm64-gpu-benchmark` skill |
 | current implementation status | `documentation/current-status-and-roadmap.md` |
 | subsystem owner/dependencies | `documentation/dependency-map.md` then one owning document |
 | runtime scene choice | `documentation/runtime/runtime-hosts.md` |
@@ -57,6 +68,7 @@ Use only the indexed documentation tree; superseded documents belong in Git hist
 | render passes/RTs | `rendering/render-graph.md` | `RenderGraph.*`, JSON graphs |
 | compute shaders/kernels/dispatch | `rendering/compute-shader-implementation.md` | `*Compute.cpp`, `ComputeKernelRegistry.*` |
 | WebGPU/Dawn backend, shader flows | `rendering/webgpu-runtime-summary.md`, `rendering/shader-management.md` | `Framework/*/video/webgpu/` |
+| native Metal backend, macOS/iOS | `rendering/metal-backend-plan.md`, `rendering/metal-shaders.md`, `platform/macos.md`, `platform/ios.md`; skills `t850-macos-build-run`, `t850-ios-build-run`, `t850-metal-shaders` | `Framework/*/video/metal/` |
 | browser/Emscripten target | `platform/browser.md` | `Framework/src/core/WebFramework.cpp`, `T850/web/` |
 | draw path | `rendering/geometry-rendering-flow.md` | `PrimitiveInst`, mesh/skinned draw |
 | textures/IBL | `rendering/textures-and-ibl.md` | textures, `IBLResources`, material slots |

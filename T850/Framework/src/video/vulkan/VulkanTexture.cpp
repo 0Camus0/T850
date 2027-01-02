@@ -10,7 +10,7 @@
 #include <video/vulkan/VulkanShader.h>
 #include <video/vulkan/VulkanUtils.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #include <utils/Log.h>
 #include <debug/RenderTrace.h>
@@ -205,6 +205,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] Texture image creation failed res=%d (%ux%u layers=%u cube=%d)", res, x, y, layerCount, (int)isCube);
       return;
     }
+    vmaSetAllocationName(allocator, m_allocation, "T850 texture image");
     if (isCube) {
       T8_LOG_INFO("[Vulkan] Cubemap image created: %ux%u x6 faces, fmt=%d", x, y, (int)m_format);
     }
@@ -231,6 +232,7 @@ namespace t850 {
         m_image = VK_NULL_HANDLE; m_allocation = nullptr;
         return;
       }
+      vmaSetAllocationName(allocator, stagingAlloc, "T850 texture upload staging");
     }
     memcpy(stagingAllocInfo.pMappedData, uploadBuf, static_cast<size_t>(totalSize));
     RuntimeTelemetry::RecordStaging(RuntimeTelemetry::UploadResource::Texture, totalSize, 1);
@@ -426,6 +428,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] Compressed tex image failed res=%d (%ux%u)", res, x, y);
       return;
     }
+    vmaSetAllocationName(allocator, m_allocation, "T850 compressed texture image");
 
     // Compute total upload size and build copy regions
     std::vector<VkBufferImageCopy> regions;
@@ -469,6 +472,7 @@ namespace t850 {
         m_image = VK_NULL_HANDLE; m_allocation = nullptr;
         return;
       }
+      vmaSetAllocationName(allocator, stagingAlloc, "T850 compressed texture staging");
     }
     memcpy(stagingAllocInfo.pMappedData, buffer, static_cast<size_t>(totalSize));
     RuntimeTelemetry::RecordStaging(RuntimeTelemetry::UploadResource::Texture, totalSize, 1);
@@ -718,6 +722,7 @@ namespace t850 {
         vmaDestroyBuffer(allocator, stagingBuffer, stagingAlloc);
       return;
     }
+    vmaSetAllocationName(allocator, stagingAlloc, "T850 float texture upload staging");
     memcpy(stagingAllocInfo.pMappedData, data, static_cast<size_t>(totalSize));
     RuntimeTelemetry::RecordStaging(RuntimeTelemetry::UploadResource::Texture, totalSize, 1);
     res = vmaFlushAllocation(allocator, stagingAlloc, 0, totalSize);

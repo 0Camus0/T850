@@ -144,6 +144,7 @@
     <ClInclude Include="include\utils\ConfigRuntime.h" />
     <ClInclude Include="include\utils\DeviceInfo.h" />
     <ClInclude Include="include\utils\RuntimeProfile.h" />
+    <ClInclude Include="include\utils\SelfTestEvents.h" />
     <ClInclude Include="include\utils\ComputeKernelRegistry.h" />
     <ClInclude Include="include\utils\ShaderPermutationDump.h" />
     <ClInclude Include="include\utils\ShaderPrecompiler.h" />
@@ -166,6 +167,7 @@
     <ClInclude Include="include\video\BaseDriver.h" />
     <ClInclude Include="include\video\MutableGraphicsStateCache.h" />
     <ClInclude Include="include\video\ShaderProgramCache.h" />
+    <ClInclude Include="include\video\SpirvTypeRename.h" />
     <ClInclude Include="include\video\WindowHandle.h" />
     <ClInclude Include="include\video\gl\GLCompute.h" />
     <ClInclude Include="include\video\gl\GLDriver.h" />
@@ -294,6 +296,7 @@
     <ClCompile Include="src\debug\Profiler.cpp" />
     <ClCompile Include="src\debug\ProfilerGpuBackend.cpp" />
     <ClCompile Include="src\debug\RuntimeTelemetry.cpp" />
+    <ClCompile Include="src\debug\LoadingProgress.cpp" />
     <ClCompile Include="src\debug\RenderTrace.cpp" />
     <ClCompile Include="src\scene\EditorSceneFile.cpp">
       <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
@@ -344,6 +347,7 @@
     <ClCompile Include="src\utils\ConfigRuntime.cpp" />
     <ClCompile Include="src\utils\DeviceInfo.cpp" />
     <ClCompile Include="src\utils\RuntimeProfile.cpp" />
+    <ClCompile Include="src\utils\SelfTestEvents.cpp" />
     <ClCompile Include="src\utils\ComputeKernelRegistry.cpp" />
     <ClCompile Include="src\utils\ShaderPermutationDump.cpp" />
     <ClCompile Include="src\utils\ShaderPrecompiler.cpp" />
@@ -377,6 +381,7 @@
     <ClCompile Include="src\debug\GraphicsFixture.cpp" />
     <ClCompile Include="src\video\BaseDriver.cpp" />
     <ClCompile Include="src\video\ShaderProgramCache.cpp" />
+    <ClCompile Include="src\video\SpirvTypeRename.cpp" />
     <ClCompile Include="src\video\gl\GLCompute.cpp" />
     <ClCompile Include="src\video\gl\GLDriver.cpp" />
     <ClCompile Include="src\video\gl\GLDeviceContext.cpp" />

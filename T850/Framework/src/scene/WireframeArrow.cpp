@@ -10,6 +10,9 @@ namespace t850 {
   extern DeviceContext* T8DeviceContext;
 
 void WireframeArrow::Create(int circleSegments, int numRays) {
+  // Release a previous creation first (as WireframeSphere::Create does)
+  // so a second Create() does not leak the old buffers.
+  Destroy();
   char* vsSourceP = nullptr;
   char* fsSourceP = nullptr;
   const char* vsName = nullptr;
@@ -127,6 +130,7 @@ void WireframeArrow::Create(int circleSegments, int numRays) {
 
 void WireframeArrow::Draw(const XMATRIX44& vp, const XVECTOR3& position, const XVECTOR3& direction,
                           float size, const XVECTOR3& color, float lengthScale) {
+  if (!s || !IB || !VB || !CB || !T8DeviceContext) return;
   // Build orientation matrix: align local -Y axis to the light direction
   // direction = normalized light direction (where light points)
   float dx = direction.x, dy = direction.y, dz = direction.z;
@@ -195,9 +199,13 @@ void WireframeArrow::Draw(const XMATRIX44& vp, const XVECTOR3& position, const X
 }
 
 void WireframeArrow::Destroy() {
+  // Idempotent: ctor initializes the pointers, Destroy() clears them.
+  // (s is borrowed from the driver shader cache, like TextRenderer's.)
   if (VB) { VB->release(); VB = nullptr; }
   if (IB) { IB->release(); IB = nullptr; }
   if (CB) { CB->release(); CB = nullptr; }
+  s = nullptr;
+  indexCount = 0;
 }
 
 } // namespace t850

@@ -57,7 +57,7 @@ namespace PassType {
 //  Bits 15-19: effect toggles (5)
 //  Bits 20-25: pass type (6-bit enum)
 //  Bits 26-31: extended toggles / legacy material maps (6)
-//  Bits 32-63: extended material maps / reserved (32)
+//  Bits 32-63: extended material maps, toggles, and reserved (bit 44 NO_ALPHA_TEST)
 struct ShaderKey {
   uint64_t bits;
 
@@ -117,6 +117,8 @@ struct ShaderKey {
   static constexpr uint64_t NO_ENVIRONMENT = 1ull << 42;
   // Pool water surface driven by the GPU fluid solver's height/foam texture.
   static constexpr uint64_t FLUID_SURFACE = 1ull << 43;
+  // Material has no alpha-mask discard (alphaMode OPAQUE=0 or BLEND=2); MASK=1 omits it.
+  static constexpr uint64_t NO_ALPHA_TEST = 1ull << 44;
 
   // Mask of every bit that affects vertex layout / IA reflection.
   // Used by passes that re-derive a key from a base subset key (e.g.
@@ -318,7 +320,8 @@ namespace GraphicsApi {
     D3D11,
     D3D12,
     VULKAN,
-    WEBGPU
+    WEBGPU,
+    METAL
   };
 }
 
@@ -356,12 +359,16 @@ enum TextBasicParams {
     unsigned int width;
     unsigned int height;
     std::string title;
+    // Self-test runs that never present an interactive window create it hidden
+    // (SDL_WINDOW_HIDDEN on SDL platforms). Normal runs leave this false.
+    bool hiddenWindow;
     ApplicationDesc() {
       api = GraphicsApi::D3D11;
       width = 1280;
       height = 720;
       title = "My New Project";
       videoMode = VideoMode::WINDOWED;
+      hiddenWindow = false;
     }
   };
 

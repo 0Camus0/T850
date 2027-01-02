@@ -49,6 +49,31 @@ flowchart LR
   `ReadComputeBuffer`, and the asynchronous pair `RequestComputeReadback` /
   `ConsumeComputeReadback` virtual methods;
 - `SupportsComputeShaders`, `SupportsComputeTextures`, and `ApiTag` capabilities.
+- `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()`: both default
+  to a self-imposed floor of 8 in `BaseDriver`. D3D11 overrides the UAV
+  count to 8 (the feature-level 11.0 guarantee; 32 needs 11.1), GL reports
+  `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, Vulkan reports the physical
+  device's `maxPerStageDescriptorStorageBuffers` (spec minimum 4), and
+  WebGPU reports the device's `maxStorageBuffersPerShaderStage` (the
+  adapter value is requested at device creation, falling back to 8 only
+  if the device does not answer). `MaxComputeDynamicStorageBuffersPerPipelineLayout()`
+  defaults to unlimited (`0xFFFFFFFF`) in `BaseDriver`; WebGPU reports the
+  device's `maxDynamicStorageBuffersPerPipelineLayout` (the adapter value
+  is requested at device creation, falling back to 4 only if the device
+  does not answer) because WebGPU binds read-only storage buffers with
+  dynamic offsets. Kernel sets with a wide binding set (the sorted PBF
+  path: up to 4 UAVs, 8 storage buffers and 5 read-only dynamic storage
+  buffers across its kernels; sorted whitewater binds 4 UAVs + 4 read-only
+  buffers = 8 storage, and sorted solve/velocity bind 5 read-only buffers)
+  are enabled only when these limits cover the binding counts, so a device
+  that cannot take the wide dispatch keeps the fixed-capacity grid path
+  instead of a partially bound dispatch.
+
+`BaseDriver::DestroyShaders()` is the common shutdown hook called by every backend's
+`DestroyDriver()` after its last GPU work and before the device, Vulkan allocator or WebGPU
+context/state is destroyed; it releases process-global GPU caches such as
+`RenderMesh::SharedFrameConstants`. No process-global GPU object may outlive its driver
+without an explicit release there.
 
 The base implementations fail explicitly. This keeps unsupported backends safe and makes
 capability selection a render-graph concern instead of a scene-side API switch.
@@ -119,8 +144,13 @@ hand-written twin is another copy that can drift, exactly like the duplicated cb
 **The twins were brought back to parity (2026-11-05).** `VS_Mesh.wgsl` gained `TimeParams` and the
 `FLUID_SURFACE` displacement, and `FS_Mesh.wgsl` gained `CameraVP`, the `Water*` material block and
 the whole water composite (ripples, refraction, absorption, caustics, SSR, foam). The Dawn shader
-probe now reports 10/10, including `WgslVertexPermutations` and `WgslRecordedPermutations` over every
-recorded permutation, and scenes 3 and 6 render **pixel-identical** back buffers with
+probe now reports 21/21 with the four-part parallel `WgslVertexPermutationsPart*` /
+`WgslRecordedPermutationsPart*` tests, their run-start fixture setup tests, their `*Sum` coverage
+checks over every recorded permutation, and `WgslPartitionStaleResult` (each part reads the
+run-start marker, removes its own old result before running and writes the id it read at start;
+Sum compares each result's `run=` id with the marker, so a failed or never-started part cannot
+leave a result from another run for Sum), and scenes 3 and 6 render
+**pixel-identical** back buffers with
 `--shaderFlow auto` and `--shaderFlow wgsl`. Strict `wgsl` still cannot run scene 7 because the new
 fluid compute kernels are HLSL-only (no `.wgsl` twins), which fails loudly instead of rendering
 waterless.
@@ -171,6 +201,29 @@ never recycled, because it must present.
   `ReadWriteTexture` name means write-only storage, RGBA8 UNORM or RGBA16F.
   A resource cannot be both sampled/read and written in one dispatch. Samplers
   must use the texture bound at the same logical register.
+- **Per-stage storage binding counts are a capability.** `BaseDriver::SupportsComputeStorageBindings(readOnlyBuffers, readWriteBuffers, storageTextures)`
+  reports whether one compute stage can bind that combination at once. D3D11/SM5 allows 128
+  SRV slots and 8 UAV slots (read-write structured buffers and typed storage textures share the
+  UAV slots); D3D12 uses the same conservative SM5 floors; Metal uses the 30-storage-buffer /
+  31-texture floor of its lowest target family (the constant buffer takes one of Metal's 31
+  buffer slots); Vulkan queries the physical device's per-stage storage buffer/image limits;
+  GL uses `GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS`, `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`
+  (`MaxComputeStorageBufferBindings()`, checked against the highest manifest SSBO binding
+  index) and `GL_MAX_IMAGE_UNITS`; WebGPU queries the device's
+  `maxStorageBuffersPerShaderStage` and `maxStorageTexturesPerShaderStage`. `SupportsComputeThreadGroup(x, y, z)` checks the
+  per-group invocation and dimension limits (Vulkan `maxComputeWorkGroupInvocations`/`Size`,
+  WebGPU `maxComputeInvocationsPerWorkgroup`/`maxComputeWorkgroupSize*`, GL
+  `GL_MAX_COMPUTE_WORK_GROUP_*`, D3D11/D3D12 CS 5.0 and Metal's device minimum). The packed
+  water pressure kernels use both queries to choose their path: `fluid_pressure_setup` binds
+  one read-only and two read-write buffers,
+  `fluid_pressure_sweep` one of each and `fluid_pressure_store` one read-only buffer and one
+  storage texture, with thread groups 4x4x4 and 64x2x2. When a limit or the thread-group shape
+  is unavailable or a packed pipeline/buffer cannot be created,
+  `FluidSimulation` keeps the legacy `fluid_pressure` ping-pong kernel; the startup line
+  `[Fluid] Pressure solver on <api>: ...` records the path, and
+  `T850_FLUID_PRESSURE_SOLVER=legacy` forces the legacy kernel for measurement. The three
+  kernels are registered in `compute_kernels.json` and `shader_permutations.json`, with GLSL
+  twins generated from the HLSL and native Metal twins next to them.
 - **Read-only cube textures are portable.** A kernel may declare
   `"dimension": "cube"` on a `sampled_texture` binding in `compute_kernels.json`
   and sample it (`EnvironmentMap` in `CS_ParticleShade.hlsl`). Every backend binds
@@ -199,18 +252,54 @@ never recycled, because it must present.
   behind the copy has retired, then fills the caller's buffer once and
   invalidates the ticket. D3D12 uses one READBACK-heap resource per frame slot and
   Vulkan one host-visible VMA staging buffer per frame slot. Two rules: hold the
-  last value between arrivals (the first answer is two or three frames in), and
-  never derive frame identity from the back-buffer index — offscreen compute
-  frames pin it and overwrite the per-slot fence values, so D3D12 tracks a
-  monotonic frame serial and stamps the fence value at submit time. `Consume`
-  matches the ticket, and a slot is reused by the next request recorded in its
-  frame, so keep one request in flight per buffer. D3D12 transitions the source
+  last value between arrivals (a frame-bound first answer arrives when its frame
+  slot is waited for again), and never derive frame identity from the back-buffer
+  index — offscreen compute frames pin it and overwrite the per-slot fence values, so
+  D3D12 tracks a monotonic frame serial and delivers only when
+  `m_frameSerial - slot.serial` reaches `m_framesInFlight` (`T850_D3D12_FRAMES`),
+  once WaitForFrameSlot has waited for that frame; a Consume that runs before the
+  new frame's WaitForFrameSlot requires one extra completed frame
+  (`m_framesInFlight + 1`), never on an earlier fence-status poll and never by
+  waiting. SubmitNoPresent and offscreen frames pin the back buffer and wait for
+  the previous frame, and ResizeSwapchain/FlushGPUResources drain with WaitForGPU.
+  `Consume` matches the ticket, and a slot is reused by the next request recorded
+  in its frame, so keep one request in flight per buffer. D3D12 transitions the source
   to `COPY_SOURCE` before the copy (the debug layer rejects a copy from
-  `UNORDERED_ACCESS`). Vulkan counts the waits on each frame slot and treats a copy
-  as retired once that slot has been waited on again: on a GPU-bound device the
-  fence is signaled only briefly before `BeginFrame` resets it, so polling the fence
-  alone missed the completion indefinitely (the Steam Deck and the Mali tablet left
-  every floating ball on a stale water level for minutes).
+  `UNORDERED_ACCESS`). Vulkan follows the same strict slot-waited rule as Metal: it
+  counts the waits on each frame slot and delivers a copy only once that slot has
+  been waited on again (`WaitForFrameSlot` advances `m_frameSlotWaits[slot]` when
+  called before input or from `BeginFrame`, including the swapchain-recreation
+  wait there). `Consume` never accepts on an earlier
+  fence-status poll and never waits, so for a fixed readback schedule the answer
+  arrives the same number of frames later regardless of GPU speed; an earlier poll
+  made seeded scene 7 pictures vary between runs. A waited slot is accepted even
+  while it is the current frame's, because `BeginFrame` already waited for the
+  slot's previous submission before resetting its fence. A poll-only check had
+  also missed completions indefinitely on GPU-bound devices (the Steam Deck and
+  the Mali tablet left every floating ball on a stale water level for minutes).
+  Vulkan and D3D12 release every pending readback staging buffer in
+  `DestroyDriver()` after `FlushGPUResources()` and before the VMA allocator or
+  device is destroyed; Vulkan's staging allocation is persistently mapped, so it
+  is freed with `vmaDestroyBuffer()` (not `vmaUnmapMemory()`).
+  `BaseDriver::FramesInFlight()` reports the backend's queued-frame count (Vulkan
+  and D3D12 the `T850_VULKAN_FRAMES`/`T850_D3D12_FRAMES` setting, default 2,
+  range 1..3, with three swapchain images kept; on Vulkan the default 2 reaches
+  the ball's water level one frame earlier than `=3`/pre-change, so scene 7
+  pictures are byte-identical only with `T850_VULKAN_FRAMES=3` (6 % pixels,
+  0.09 % >8/255 with 2; scenes 0, 1, 2, 5, 6 identical with 2 or 3); the Metal runtime count,
+  `T850_METAL_FRAMES`; the WebGPU context's 3 native / 6 browser bound; 1 for
+  immediate backends); frame-bound callers such as
+  `FluidSimulation::QueryMaxVelocity` use `FramesInFlight() + 2` frames of
+  patience (which also covers D3D12's extra completed frame when Consume runs
+  before WaitForFrameSlot) and log a visible warning when they switch to the
+  blocking read.
+  On Win32 and Linux the framework calls `BaseDriver::WaitForFrameSlot()` for
+  D3D12, Vulkan and Metal before reading input (Android Vulkan waits in
+  `BeginFrame`, WebGPU uses the no-op default) and `BeginFrame` uses the same
+  wait, so the CPU wait for the GPU is not added to input latency and a frame
+  waits at most once; its own telemetry scope is `gpu.frame_slot_wait` (kept
+  pending until a telemetry-detailed frame is active; see
+  [Debug and diagnostics](../debug/diagnostics.md)).
 - **WebGPU readback has no frame slots.** Each request copies into its own
   `CopyDst | MapRead` staging buffer and starts `MapAsync`; `Consume` polls the future
   with a zero timeout and destroys the staging buffer once it has copied the data out.
@@ -218,16 +307,24 @@ never recycled, because it must present.
   ticket. The map completes whenever the GPU is done, frame or not, so
   `BaseDriver::ComputeReadbackWaitsForFrames()` returns `false` here, and callers
   wait longer before falling back to the synchronous path:
-  `FluidSimulation::QueryMaxVelocity` waits 120 frames instead of 3. Chrome and Edge
-  answer within a few frames; Firefox (159) answers about 100 ms late.
+  `FluidSimulation::QueryMaxVelocity` waits 120 frames instead of
+  `FramesInFlight() + 2`. Chrome and Edge answer within a few frames; Firefox (159)
+  answers about 100 ms late.
 - **Driver-side bind caching (W-15 P4/P5).** Vulkan caches each fully written
   compute descriptor set for the frame, keyed by the set layout, every bound
   resource identity and the constant bytes, and clears it with the descriptor pool.
   A dispatch that binds inline `ReadOnlyBuffer` data is never cached: the key cannot
-  see those bytes. D3D12 skips `SetDescriptorHeaps`, the root signature and the PSO
-  when they match the last ones bound. Code that binds any of these directly on the
-  command list (the ImGui backend, a mid-frame command-list reset) must call
-  `D3D12Driver::InvalidatePipelineStateCache()` afterwards.- **WebGPU bind-group caches.** Firefox frees a bind group only when JavaScript
+  see those bytes. D3D12 skips `SetDescriptorHeaps`, the root signature, the PSO and
+  graphics root descriptor-table binds when they match the last handles recorded on
+  the command list (`D3D12Driver::BindDescriptorHeaps`,
+  `BindGraphicsRootDescriptorTable`). The descriptor-heap cache and the graphics table
+  handles reset with a graphics root-signature change, with every command-list reset
+  (`BeginFrame`, screenshot/RT-dump/readback reopen) and in
+  `InvalidatePipelineStateCache()`; a real descriptor-heap change also clears the
+  cached graphics table handles. Code
+  that binds any of these directly on the command list (the ImGui backend, a mid-frame
+  command-list reset) must call `D3D12Driver::InvalidatePipelineStateCache()` afterwards.
+- **WebGPU bind-group caches.** Firefox frees a bind group only when JavaScript
   garbage-collects it. Creating about 550 a frame (470 compute and 80 render) caused
   `GPUOutOfMemoryError` after 60-70 Backyard balls: around 60,000 render or 125,000
   compute groups created in quick succession. Chrome and Edge were unaffected.
@@ -262,7 +359,14 @@ callers retain graphics-only behavior because storage defaults to false.
 `D3D11ComputePipeline` compiles HLSL as `cs_5_0`, reflects the compiled shader, and records
 constant-buffer, structured-buffer, texture, UAV, and sampler registers. A dispatch is
 rejected unless every reflected binding appears exactly once with the expected type and
-constant count.
+constant count. Compiled bytecode is cached through `ShaderDiskCache` as `cs.dxbc`; the key
+contains the full source after define prepending, the entry point, the `cs_5_0` target, the
+compile flags (Debug and Release differ) and the driver signature with the
+`d3dcompiler_47.dll` (FXC) version. Hits and misses use the `shader.cache.hits` /
+`shader.cache.misses` telemetry counters like D3D12; a missing, damaged or stale entry
+falls back to a fresh compile rather than an error, and
+`scripts/validation/check_d3d11_compute_shader_cache.ps1` checks that a warm start and
+`--backyard-restart-test` restarts compile nothing.
 
 `D3D11ComputeBuffer` creates an SRV and, for ReadWrite capability, a UAV. Diagnostic
 readback copies to a `D3D11_USAGE_STAGING` buffer and maps it for CPU access.
@@ -291,8 +395,11 @@ shader disk-cache hierarchy. Reflection creates:
 The driver validates a complete binding set before recording commands. Buffers and textures
 transition to `NON_PIXEL_SHADER_RESOURCE` or `UNORDERED_ACCESS`; written resources receive a
 UAV barrier; texture wrappers then return to their graphics-readable state. Graphics PSO,
-root-signature, shader, and constant-buffer caches are invalidated after dispatch so the next
-draw cannot reuse stale compute state.
+root-signature, graphics-table, shader, and constant-buffer caches are invalidated after
+dispatch so the next draw cannot reuse stale compute state. `Clear()` and `PopRT()` bind the
+shared offscreen target and leave `CurrentRT` pointing at it in `--offscreen` mode;
+`DispatchCompute` accepts that target (a named render target still rejects the dispatch) and
+leaves its binding in place for the next graphics pass.
 
 Storage-enabled render targets own SRV and UAV descriptors and share their tracked state with
 the owning `D3D12RT`. Diagnostic buffer readback transitions to copy source, copies into a
@@ -396,12 +503,33 @@ and never waits. Ordinary render-graph execution never maps or waits. Device hea
 dispatch, and readback so validation or device-loss failures surface through the normal
 WebGPU diagnostics.
 
+**A failed pipeline does not poison later pipelines.** `WebGPUComputePipeline::Create`
+and `GetVariant` wrap shader-module, bind-group-layout, pipeline-layout and pipeline
+creation in a validation error scope (`WebGPUContext::PushValidationErrorScope` /
+`PopValidationErrorScope`, waiting on `wgpu::Device::PopErrorScope`). A validation error
+is returned to that pipeline, logged as
+`[WebGPU][Compute] Pipeline '<name>' failed: <Dawn text>`, and makes
+`CreateComputePipeline` return null; it does not reach the uncaptured-error callback and
+therefore does not set `WebGPUContext::Health`. The next pipeline creates normally, so
+`PbfFluid` can fall back to the fixed-capacity grid path when a sorted pipeline fails.
+Uncaptured errors (device loss, out-of-memory/internal) still call `Health::Fail`, and
+`CheckHealth()` still stops the app. A lazily created non-filtering variant that fails is
+cached as failed and returns false from dispatch without touching Health. Similarly, when
+the last PBF substep falls back to the fixed-capacity grid, the next anisotropy and
+whitewater calls take the grid path (they rebuild the fixed-capacity grid once) instead of
+reading stale sorted arrays.
+
 **Device limits follow the adapter (`a9a8d6d`).** The device requests the adapter's
-`maxStorageBufferBindingSize` and `maxBufferSize`, logged as
-`[WebGPU] storage limits: ...`. The WebGPU defaults (128 MiB and 256 MiB) are too small for
-full-screen per-pixel buffers at 4K: the particle solver's window buffer is 20 B per pixel,
-165,888,000 B at 3840x2160, and every bind group that carried it was rejected at 4K while
-the 1080p cells passed. Never request more than the adapter reports; Dawn errors otherwise.
+`maxStorageBufferBindingSize`, `maxBufferSize`, `maxStorageBuffersPerShaderStage` and
+`maxDynamicStorageBuffersPerPipelineLayout`, logged as `[WebGPU] storage limits: ...`.
+The WebGPU defaults (128 MiB and 256 MiB) are too small for full-screen per-pixel buffers
+at 4K: the particle solver's window buffer is 20 B per pixel, 165,888,000 B at 3840x2160,
+and every bind group that carried it was rejected at 4K while the 1080p cells passed.
+Read-only compute storage buffers are bound with dynamic offsets (`hasDynamicOffset`), so a
+kernel with more than four of them (the sorted PBF solve and velocity kernels use five; the
+sorted anisotropy/whitewater/diffuse post passes use four) needs the adapter's
+`maxDynamicStorageBuffersPerPipelineLayout`; the default of 4 would reject the pipeline
+layout. Never request more than the adapter reports; Dawn errors otherwise.
 
 ## OpenGL behavior
 
@@ -539,6 +667,235 @@ generic typed resource resolution and dispatch.
 
 ## Compute shaders
 
+### Kernel source rules and SPIR-V validation
+
+**No buffer or texture as a function parameter in HLSL.** Pass indices/values, not
+`StructuredBuffer<...>`, `RWStructuredBuffer<...>`, `Buffer<...>`, `Texture*` or
+`SamplerState` parameters; read the global binding instead. glslang compiled without
+optimisation (the engine's setting) emits invalid SPIR-V for a buffer parameter
+(`VUID-VkShaderModuleCreateInfo-pCode-08737`), which lost the Vulkan device on Windows for
+`CS_PbfSortedSolve` `Collide`.
+
+**HLSL evaluates both sides of `?:`, `&&` and `||` — never put an invalid index in an
+arm/condition.** A load in `cond ? a[i] : 0u` still executes `a[i]` when `cond` is false,
+so `i < n ? buf[i] : 0u` or `a[(lane & ~(s - 1u)) - 1u]` can read past the end or at
+`a[-1]` even though the selected value is correct. Desktop GPUs often return a harmless
+value; Arm Mali faults and recreates the Vulkan queue. On the Mali tablet that showed as
+heavy artifacts and flickering in scene 8, with 47-69 `VK_ERROR_DEVICE_LOST` messages in
+10 seconds of the app's logcat (~5-7/s) while the engine logged no `[ERROR]` line. Search
+logcat for `VK_ERROR_DEVICE_LOST` first; switching PBF dispatches off in groups, then one
+at a time, traced it to the sort-cells dispatch (`CS_PbfSortCells`). Select/clamp or mask
+the index before the load, or use a real `if` branch:
+
+```hlsl
+const uint countIndex = min(i, bins - 1u);
+const uint v = i < bins ? Counts[countIndex] : 0u;
+const uint srcIndex = ((lane & ~(s - 1u)) - 1u) & 255u;
+const uint srcVal = (lane & s) != 0u ? a[srcIndex] : 0u;
+```
+
+`CS_PbfSortCells.hlsl` uses both forms above (the `Counts` read in the last group and the
+`groupshared` prefix-scan read). Mirror the bound index in its hand-maintained
+`CS_PbfSortCells.metal` twin and regenerate the GLSL twin with
+`T850/scripts/shaders/generate_gl_compute_twins.py`; `check_gl_twins.py` verifies the GLSL
+twin. Verify the generated SPIR-V for any fix: the `OpAccessChain` index must come from
+`OpUMin` / `OpBitwiseAnd` (or a branch), not a raw wrapping subtraction. The source rule in
+`check_compute_spirv.py` scans every `*.hlsl`/`include/*.inc` for array loads inside
+`?:`, `&&`, `||` and `if`/`for`/`while` conditions whose index shares identifiers with the
+guard and has no visible `min`/`max`/`clamp` or trailing numeric bit mask;
+`--conditional-only` runs it without glslang/spirv-val.
+
+`T850/scripts/validation/check_compute_spirv.py` checks every `CS_*.hlsl` under
+`T850/Assets/Shaders` (manifest kernels with their entry point and permutation defines from
+`compute_kernels.json` / `shader_permutations.json`, the runtime
+`SEED_DIVERGENT` variant of `CS_FluidSeed3D`, and the unregistered volume kernels with
+entry `CS`). It runs:
+
+```bash
+python3 T850/scripts/validation/check_compute_spirv.py
+GLSLANG=/path/glslangValidator SPIRV_VAL=/path/spirv-val \
+  python3 T850/scripts/validation/check_compute_spirv.py --shaders T850/Assets/Shaders
+```
+
+Options: `--shaders DIR` (default `T850/Assets/Shaders`), `--manifest PATH` (default
+`<shaders>/compute_kernels.json`), `--glslang PATH` / `--spirv-val PATH` (defaults `$GLSLANG` /
+`$SPIRV_VAL` or `PATH`), `--verbose` (print one `ok` line per validated variant) and
+`--conditional-only` (run only the conditional-index source rule; no tools or manifest needed).
+
+The script translates each shader with `glslangValidator -D -V -S comp -e <entry>
+--auto-map-bindings --auto-map-locations -Od --target-env vulkan1.0` and the engine's
+`T850_SPIRV=1` / `T850_VULKAN=1` plus manifest defines, then runs
+`spirv-val --target-env vulkan1.0` on the result. `-Od` is required: without it
+glslangValidator post-processes the SPIR-V and hides invalid HLSL output the engine emits.
+The script first runs the conditional-index source rule over every `*.hlsl` and
+`include/*.inc` (it reports file, line, array and condition; exit `1` on a hit). Then exit
+code `0` means every shader validated; `1` names the invalid shader (and prints the
+glslang/spirv-val diagnostic); `77` is **SKIP** because `glslangValidator` or `spirv-val`
+is missing (`--glslang`, `--spirv-val`, `GLSLANG`, `SPIRV_VAL` or `PATH`; SKIP is never
+PASS). The steamdeck CI job installs `glslang-tools` and `spirv-tools` and runs the script.
+The compute SPIR-V check passes all 76 shader files / 78 manifest variants with glslang
+16.2.0 and SPIRV-Tools 1.4.341.0 on macOS; restoring the old `Collide` buffer parameter
+makes `spirv-val` exit 1 naming `CS_PbfSortedSolve.hlsl`. The original
+`CS_PbfSortCells.hlsl` conditional loads are caught by the source rule (both line 63
+`Counts[i]` and line 67 `a[... - 1u]`); the fixed file passes.
+
+`check_gl_twins.py` and both generators (`generate_gl_compute_twins.ps1` and
+`generate_gl_compute_twins.py`) hash the HLSL without CR, so a Windows checkout with
+`core.autocrlf=true` (CRLF on disk) matches the committed `hlsl-sha256` banners. Run from
+`T850/` (or pass `--shaders T850/Assets/Shaders` from the repository root):
+
+```bash
+python3 T850/scripts/validation/check_gl_twins.py --shaders T850/Assets/Shaders
+```
+
+### Sorted PBF neighbour path (scene 8)
+
+`PbfFluid` has two forms of the same solver. The sorted-by-cell path below is
+the default wherever the device limits allow it; the fixed-capacity grid
+(`CS_PbfClearGrid`/`CS_PbfBuildGrid`, 64 slots per cell, running
+`CS_PbfDensity`/`CS_PbfSolve`/`CS_PbfUpdateVelocity` over its buckets) is the
+fallback when the sorted path is unavailable or a sorted dispatch fails. The
+sorted path counting-sorts predicted positions (and velocities)
+by grid cell once per substep — `CS_PbfSortClear`/`SortCount` (atomic
+in-cell slots, as in `BuildGrid`), `SortSums`/`SortBlocks`/`SortCells`
+(prefix scans over `cells + 2` bins, the last two being a
+retired-particle sentinel and its exclusive end; `SortSums`/`SortCells`
+use 256-thread groups, `SortBlocks` is a single group whose lane 0 scans
+all block sums serially, up to 2048 blocks at the grid limit), `SortScatter` — then runs
+`CS_PbfSortedDensity`/`CS_PbfSortedSolve` over sorted cell ranges,
+`CS_PbfUnsort` copies the result back by original particle id, and
+`CS_PbfSortedVelocity` does the XSPH update on the sorted arrays. Those ten
+kernels share the shipped `PbfConstants` cbuffer (36 DWORDs); density and
+solve keep the shipped `PairOffset`, boundary and Poly6/Spiky normalisation,
+and neighbour scans walk cells in fixed `z/y` order, so per-particle sums
+do not depend on thread finish order (only the in-cell slot order from the
+atomic, exactly as in `BuildGrid`). Density, solve and velocity compute
+`h2`/`h3`/`h6`/`h9` once per thread and pass them to the Poly6/Spiky helpers,
+so no neighbour evaluation evaluates `pow(h, 9)` or `pow(h, 6)`.
+The same sorted arrays drive the per-frame post passes:
+`CS_PbfSortedAnisotropy`, `CS_PbfSortedWhitewater` and
+`CS_PbfSortedDiffuse` scan `CellStart` + `SortedPositions` with
+`SortedIds` and read the final velocities from `Velocities` by original id.
+They write their renderer-facing buffers (and whitewater's secondary ring and
+wetness) by original id, include the particle itself where the grid kernel
+does (anisotropy), and read no `GridBuffer`, so `ComputeAnisotropy` and
+`ComputeWhitewater` skip the fixed-capacity grid clear/build on the sorted
+path. After `CS_PbfCull` parks retired particles in `Positions`/`Velocities`,
+`CS_PbfSortedSync` mirrors `Positions[SortedIds[k]]` into `SortedPositions[k]`
+so those passes see the culled `w = 0` flags and parked positions (2 read-only
++ 1 read-write buffer). The three post kernels bind four read-only buffers
+each; sorted whitewater also binds four read-write buffers (4 UAVs, 8 storage
+buffers total), which fits D3D11's 8 UAV / 8 storage floor and WebGPU's four
+dynamic read-only storage buffers (the sorted solve/velocity kernels still
+use five read-only buffers and are covered by the existing limit gate). They
+run on the sorted arrays only when the last substep finished on the sorted
+path (`PbfFluid::HasSortedPostState()`); after a grid-fallback substep,
+particle-buffer rebuild or shutdown, or a runtime rejection of a sorted post
+dispatch (logged once; the grid post kernels take over until pipelines are
+rebuilt), the grid anisotropy/whitewater/diffuse path runs unchanged and
+rebuilds the grid. A GL device with only 8 `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS`
+points stays on the grid path too (sorted whitewater uses SSBO binding 8).
+The `SortBlocks` serial scan is
+intentional: it is the whole per-frame block-prefix pass (one short
+single-group dispatch over at most 2048 block sums), and a parallel rewrite
+must still cover every block and preserve the exclusive prefix — the earlier
+256-entry shared scan left `BlockSums[256..]` as raw sums and corrupted
+`CellStart` above 65,536 bins — so do not replace it with a first-256 scan.
+
+**Dispatch order and buffers (`PbfFluid::Step` → `StepSorted`, `ComputeAnisotropy`,
+`ComputeWhitewater`).** After `CS_PbfIntegrate` writes `Predicted`, a sorted substep runs:
+
+1. `CS_PbfSortClear` — zero `SortCounts[0..cells+1]` (bins = grid cells + 2 sentinel bins).
+2. `CS_PbfSortCount` — each particle gets `(cell, in-cell slot)` in `SortSlots` via atomic
+   increments of `SortCounts[cell]`; retired particles go to the sentinel bins.
+3. `CS_PbfSortSums` — per-256-bin block sums of `SortCounts` into `SortBlockSums` (256-thread
+   groups, one group per block).
+4. `CS_PbfSortBlocks` — exclusive prefix scan of the block sums (single 256-thread group; lane 0
+   scans all block sums serially).
+5. `CS_PbfSortCells` — exclusive prefix scan inside each 256-bin block, offset by the scanned
+   block sums, writing `CellStart[i]` = first sorted slot of bin `i`.
+6. `CS_PbfSortScatter` — write `Predicted`, `Velocities` and original ids into `SortedPositions[0]`,
+   `SortedVelocities` and `SortedIds` at `CellStart[cell] + slot`.
+7. For each solver iteration (ping-pong `SortedPositions[iter & 1]` → `[iter+1 & 1]`):
+   `CS_PbfSortedDensity` (reads `CellStart`, positions, `SortedIds`, solid boxes; writes
+   `SortedLambda`) then `CS_PbfSortedSolve` (reads the same plus `SortedLambda`; writes the partner
+   positions). No unsort happens between iterations.
+8. `CS_PbfUnsort` — copies the final sorted positions and lambdas back to `Predicted` and `Lambda`
+   by original particle id.
+9. `CS_PbfSortedVelocity` — XSPH velocity update on the final sorted positions; writes the live
+   `Positions` and `Velocities` by original id (no separate copy-back dispatch). The final sorted
+   index is kept for the post passes.
+10. After `CS_PbfCull`, `CS_PbfSortedSync` mirrors `Positions[SortedIds[k]]` into
+    `SortedPositions[k]` so retired particles carry their parked position and `w = 0` for the post
+    passes.
+11. Per frame, `CS_PbfSortedAnisotropy` / `CS_PbfSortedWhitewater` / `CS_PbfSortedDiffuse` scan
+    `CellStart` + sorted positions + `SortedIds` and read final `Velocities` by original id; they
+    write renderer buffers (and whitewater's secondary ring/wetness) by original id and bind no
+    `GridBuffer`, so no grid clear/build runs on this path.
+
+Scratch buffers (`PbfFluid::EnsureSortedBuffers`, sized for the particle count on the first sorted
+substep and rebuilt after a seed/append): `SortCounts` (`uint[bins]`), `SortStart`/`CellStart`
+(`uint[bins]`), `SortBlockSums` (`uint[max(blocks, 256)]`), `SortSlots` (`uint2[particles]`),
+ping-pong `SortedPositions A/B` (`float4[particles]`), `SortedVelocities` (`float4`),
+`SortedIds` (`uint`), `SortedLambda` (`float4`). The ten solver kernels and `CS_PbfSortedSync`
+share the 36-DWORD `PbfConstants`; sorted anisotropy uses `PbfAnisotropyConstants` and sorted
+whitewater/diffuse use `PbfWhitewaterConstants`. A sorted substep dispatches the ten solver kernels
+and the post-cull sync in the order above; `SortSums`, `SortCells` and the particle kernels have
+the 256-thread / 64-thread group shapes checked at pipeline creation.
+
+**When the grid path runs instead.** `PbfFluid::CreatePipelines` enables the sorted set only when
+all fourteen sorted pipelines exist and the driver's `MaxComputeUAVs()`,
+`MaxComputeStorageBuffersPerStage()`, `MaxComputeDynamicStorageBuffersPerPipelineLayout()`,
+`SupportsComputeStorageBindings()`, `MaxComputeStorageBufferBindings()` (highest SSBO binding
+index, 8 in sorted whitewater) and `SupportsComputeThreadGroup(64,1,1)` /
+`SupportsComputeThreadGroup(256,1,1)` cover every sorted kernel, checked against the manifest
+before any sorted pipeline is created and re-checked on the reflected pipeline layout/threadgroup
+after creation. Otherwise, or when a sorted dispatch or scratch allocation fails before the unsort,
+the grid path runs that substep from the untouched `Predicted` buffer (`CS_PbfClearGrid`,
+`CS_PbfBuildGrid`, `CS_PbfDensity`, `CS_PbfSolve`, `CS_PbfUpdateVelocity`, and the grid
+`CS_PbfAnisotropy` / `CS_PbfWhitewater` / `CS_PbfDiffuse`); a post-pass failure switches the post
+passes to the grid kernels until pipelines are rebuilt. There is no runtime CLI or environment
+switch for the path; the startup log and the device limits select it.
+
+**Comparing the two paths.** Run scene 8 on a device whose compute limits take the sorted path and
+confirm the log line `[PBF] Sorted-by-cell path enabled (UAV limit ..., storage-buffer limit ...,
+dynamic-storage-buffer limit ...)`; on a device that fails the gate (for example an OpenGL device
+with 8 `GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS` points or a WebGPU device with fewer than five
+dynamic storage buffers) confirm `[PBF] Sorted-by-cell path unavailable; using the fixed-capacity
+grid path` (a disabled kernel logs its own `[PBF] Sorted path disabled: ...` reason). Run the same
+fixed-step capture on both (`--scene 8 --backyard-no-hud --backyard-start water --width 960
+--height 540 --regressionFixedDt 0.0166667 --dump-frame 90 --logLevel info`, or
+`scripts/validation/backyard8_regression.py --api <api>` for the nine captures plus water-level
+checks), and with `T850_ENABLE_GPU_PROFILING=1` add `--profileGpu` to see which dispatch rows ran:
+the sorted path reports the `CS_PbfSort*` / `CS_PbfSorted*` / `CS_PbfUnsort` rows and no
+`CS_PbfClearGrid`/`CS_PbfBuildGrid` per-frame rebuild, the grid path reports
+`CS_PbfClearGrid`, `CS_PbfBuildGrid`, `CS_PbfDensity`, `CS_PbfSolve`, `CS_PbfUpdateVelocity` and
+the grid post kernels. Both paths run the same arithmetic with a different neighbour traversal
+order, so compare the water-level check and the regression tolerances rather than expecting
+byte-identical dumps.
+The sorted path is enabled (and is the default) in
+`PbfFluid::CreatePipelines` only when all fourteen pipelines exist and the
+driver's `MaxComputeUAVs()` / `MaxComputeStorageBuffersPerStage()` /
+`MaxComputeDynamicStorageBuffersPerPipelineLayout()` limits,
+`SupportsComputeStorageBindings()`, `MaxComputeStorageBufferBindings()` (the
+highest SSBO binding index must fit the binding-point count) and the 64x1x1 /
+256x1x1 `SupportsComputeThreadGroup()` shapes cover every sorted kernel; the limits are
+checked against the manifest bindings before any sorted pipeline is created, so
+a device with only 4 dynamic storage buffers (WebGPU's default) skips the sorted
+path without a failed pipeline layout. Each kernel chain (including the
+non-sorted PBF kernels) also checks its 64x1x1 threadgroup before creation, and
+the post-creation check verifies the reflected layout and threadgroup sizes.
+When it is disabled or a sorted dispatch (or the scratch allocation) fails
+before the unsort, the grid path runs that substep from the untouched
+`Predicted` buffer; on WebGPU a failed pipeline creation is isolated by its
+validation error scope (see "WebGPU/Dawn implementation") and returns null
+without poisoning the grid pipelines. The Metal `SortSums`/`SortCells` kernels
+declare their `threadgroup` storage inside the kernel body: the Metal
+encoder binds only argument buffers and never calls `setThreadgroupMemory`,
+so a `[[threadgroup(0)]]` parameter fails the debug layer. HLSL/GL scan
+kernels use `groupshared`/`shared` the same way; `SortBlocks` needs no
+shared storage (lane 0 serial scan).
+
 ### Arithmetic
 
 `CS_Arithmetic.hlsl` is the standalone structured-buffer diagnostic. It evaluates
@@ -660,9 +1017,11 @@ DayScene and T8ditor share the parser; `auto` is rejected.
 `--compute-selftest` starts a minimal application and defaults to D3D12 on Windows or Vulkan
 on Linux unless an API is explicit. Linux runs the same minimal application through its
 Vulkan framework; before 2026-11-02 `LinuxFramework::OnCreateApplication` ran the interactive
-loop itself, so every self-test flag on Linux silently ran the scene instead. The self-test validates arithmetic buffer compute, then writes and reads
-deterministic RGBA8 images at `1x1`, `7x5`, and `257x129`, checking every pixel after GPU
-readback.
+loop itself, so every self-test flag on Linux silently ran the scene instead. The self-test first
+validates the CPU binding rules (`ComputePipeline::ValidateBindings`: valid, missing, surplus,
+duplicate layout/write, read/write alias and constant-count mismatch), then validates
+arithmetic buffer compute, then writes and reads deterministic RGBA8 images at `1x1`, `7x5`,
+and `257x129`, checking every pixel after GPU readback.
 `--compute-selftest-wait N` adds capture windows before and after dispatch.
 
 Visual Studio projects, filters, desktop CMake, and Android CMake register all new Framework

@@ -138,6 +138,24 @@ GPU shadow rendering are unchanged. Hardware CPU-cache misses were not measured;
 this optimization removes repeated calculations and lookups, not a proven
 hardware-cache pathology.
 
+Mesh passes also share frame constants across geometries and passes through
+`RenderMesh::SharedFrameConstants` (`RenderMesh.h`/`RenderMesh.cpp`): one block
+per exact camera/light/parallax input set, keyed on the mesh packing kind, camera
+matrices and planes, light list and scales, scene pointer and parallax tuple.
+`RenderMesh`, `RenderSkinnedMesh` and `MutableMesh` reuse it on non-GL backends;
+OpenGL keeps the per-geometry frame fill and combined buffer. `Acquire()` and
+`Commit()` are render-thread-affine, and `Commit()` invalidates tracker slot 0
+so the next bind re-emits the backend `Set()` (including D3D12 root bindings).
+The cache owns process-global GPU buffers: `SharedFrameConstants::ReleaseAll()`
+releases both entries and clears their device/key/valid state, and is called from
+`BaseDriver::DestroyShaders()` (the common path of every backend's `DestroyDriver()`)
+after the last GPU work and before the device, Vulkan allocator or WebGPU
+context/state is destroyed. It is idempotent and safe with no entries; the
+device/API-object address check in `Acquire()` is only a second guard because
+addresses can be reused after `ChangeAPI`, Android runtime recreation or WebGPU
+device recovery. No process-global GPU object may outlive the driver without an
+explicit shutdown release.
+
 Validation: `T-GRAPH-MESH-PREPARATION-01` covers empty-pass clear/pop/post-state
 semantics, mesh eligibility changes, hidden meshes, input/environment replacement,
 target reconstruction, callback mutation, shared materials, masking and transmission.
@@ -159,6 +177,156 @@ quality reduction was performed. The tested build was subsequently published
 as web v0.1.10; deployment details are in the browser platform guide.
 
 Evidence: `%LOCALAPPDATA%/T850Profiles/render-graph-optimization-20260918`.
+
+### Unchanged Shadow Map Cache
+
+`RenderGraph::Execute()` caches the output of unchanged shadow-depth passes using a
+two-part, exact byte key. A pass is a shadow pass when `pass.kind == "shadow_depth"` or,
+in legacy graphs without a kind, all of its draws are mesh draws with the
+`SHADOW_MAP_PASS` signature. Comparison is byte-vector equality, not a hash. When both
+parts match, every enabled shadow pass is skipped without pushing, clearing, loading or
+popping its target, and without changing render state tracking or drawing meshes; the
+target retains its previous contents.
+
+The **small part** is built every frame from state that can change per frame:
+
+- shadow and quality settings in `SceneProps` (`ToogleShadow`, `ShadowBias`, `ShadowMin`,
+  `ShadowMapResolution`, PCF scale/samples, cascade-debug and parallax-shadow settings,
+  frustum culling, point-light toggle, light scales/volume steps, and the other
+  `QualityDesc` values: God Rays resolution, SSAO kernel size/radius, DOF sample
+  settings);
+- every light and light camera, and all resolved shadow projections and cascade views
+  (descriptors, split boundaries, atlas layout/transform, viewport, camera,
+  view-projection, frustum corners);
+- each shadow pass's target (handle, size, color/depth formats, attachments), pass
+  name/kind/target/camera, viewport, clear/push/pop policy, pre/post render state, active
+  light camera, Gaussian kernel selection, selected shadow camera (generated
+  projection/cascade camera, light camera or main camera as applicable), disabled-pass
+  flag, draw list, mesh indices and resolved `ShaderKey` signature;
+- each drawn caster's mesh index, base pointer, visibility, transform (`Final`),
+  feature/pass/instance-material-map masks, skinned flags/width/snapshot flag, and
+  `MutableMesh::GeometryRevision()`. Hidden or otherwise non-drawn casters contribute
+  nothing, so their motion does not invalidate the map; any change that makes them drawn
+  adds their entry (and hiding a drawn caster removes it).
+
+Skinned bone texture data is not copied into the small key every frame.
+`RenderSkinnedMesh::GetBoneTextureData()` is compared directly (size and `memcmp`)
+against the stored pose data from the previous stored small key; a difference marks the
+small part as changed and copies the new pose only when it changes. A pose change
+therefore takes the small-different path below (redraw and invalidate the large part).
+
+The **large part** is built only when the small part equals the previous frame's small
+part. It contains:
+
+- each drawn caster's entity id, brightness, parallax sample/height inputs and persistent
+  texture bindings (excluding transient depth/scene-color and environment slots);
+- for `RenderMesh`/`RenderSkinnedMesh`: mesh asset/geometry identity, bounds,
+  vertex/index buffers and pools, subsets, full subset `ShaderKey` (including the
+  alpha-mask / `NO_ALPHA_TEST` bit), shared `MaterialAsset` content/params/textures and
+  legacy subset material fields;
+- for `MutableMesh`: snapshot version, readiness, counts, bounds, sections and materials
+  (including material `alphaMode`, which selects `NO_ALPHA_TEST`). `GeometryRevision()`
+  is in the small part because a committed snapshot replacement invalidates the map
+  immediately.
+
+State machine per `Execute()` (when shadows are enabled):
+
+1. **Small part differs** (including the first frame, a bone-pose change, or no stored
+   small part): store the new small part, mark the stored large part invalid, and redraw
+   the shadow passes. This is the only part paid while casters, bones, cameras or quality
+   settings move every frame.
+2. **Small part equal, stored large part invalid**: build and store the large part and
+   redraw once more. This is the single extra redraw after movement stops (or after a
+   small-part invalidation).
+3. **Small part equal, stored large part valid**: build the large part and compare it with
+   the stored large part. If equal, keep the shadow map; if different (for example a
+   material parameter, shader key, legacy material field or `MutableMesh` snapshot
+   material changed while frame-varying inputs stayed still), redraw and store the new
+   large part. The next still frame keeps again.
+
+The cache is only eligible when every enabled shadow pass is a plain graphics mesh pass:
+no texture inputs, no cube faces, no environment binding, no callbacks, non-empty draws and
+only known `RenderMesh`/`RenderSkinnedMesh`/`MutableMesh` primitives. Another pass shape
+fails the small build; an unknown drawn primitive fails the large build, and both keep
+redrawing conservatively. Disabled shadow passes are recorded in the small part; a call
+that actually disables or enables a pass invalidates both parts, as do `Load()`,
+`Configure()`, `DestroyRenderTargets()` (and therefore `CreateRenderTargets()` and resize),
+`InvalidateShadowCache()`, and `ToogleShadow == 0`. `InvalidateShadowCache()` also clears
+the stored bone poses. `RenderGraph::DisablePass()`/`EnablePass()` invalidate both key parts when
+the pass set changes (`IsShadowPass()` classifies `shadow_depth` passes and legacy all-mesh
+`SHADOW_MAP_PASS` graphs). `RenderContainer::Resize()` destroys and recreates targets, so the
+first frame after a resize redraws. `Configure()` expands or rebuilds shadow passes; the
+first frame after loading or reconfiguration also redraws.
+
+A skipped pass still applies the state it would leave behind: pre-state and post-state
+depth/cull/blend, `ActiveLightCamera`, and `ActiveGaussKernel`; its camera override is
+scoped by `ExecutePass()` and therefore needs no restoration. Skipped passes emit
+`render.pass.shadow_kept` (+1 per skipped pass) and are not counted in `render.pass.count`.
+The graph logs `[RenderGraph] Shadow depth map kept: inputs unchanged (N pass(es) skipped)`
+once when it enters the kept state, and a debug line when it redraws.
+
+Scene 8's static sun shadow pass is kept during normal gameplay (one pass per frame),
+including moving fluid particles/whitewater and wall-clock time; its large part is
+rebuilt and compared on each kept frame so material/mesh changes are still caught. Scene
+5's static voxel terrain keeps its shadow pass too once chunk streaming settles, and
+Minecraft redraws while chunks stream or enemies move and then keeps its four generated
+CSM passes once casters settle (an enemy moving every frame redraws and pays only the
+small part). Scenes 1 and 7 change a light camera/light or a scripted caster every frame,
+so they redraw and pay only the small part. `RenderMesh` and `RenderSkinnedMesh` caster
+changes (transform, visibility, material, shader key, bone pose) and `MutableMesh`
+snapshot replacements invalidate the map; `MutableMesh::GeometryRevision()` increments on
+every committed `ReplaceSnapshot()` even when callers leave `MutableMeshSnapshot::version`
+at 0.
+
+`T-GRAPH-MESH-PREPARATION-01` exercises the state machine on `NullTestDriver`: first
+draw/clear, first still frame rebuilds/stores the large part and redraws, repeated still
+frames keep, explicit invalidation (redraw, large rebuild, keep), the trace moving ->
+still -> still -> still -> material change -> still (redraw, redraw, keep, keep, redraw,
+keep), visibility, material shader key, light camera, light list/colour, shadow
+quality/resolution, non-shadow quality settings, pass disable/enable, shadow toggle, target
+recreation and graph reload. The CPU fixture does not populate `RenderSkinnedMesh`'s
+private bone texture data; skinned pose invalidation is covered by the direct pose compare
+and by the animated scene runs.
+
+#### Measured per-scene cost (macOS arm64)
+
+Measured in this workspace with temporary instrumentation around the small/large key
+builders (not part of the shipped code), Release build, Apple M5, Metal backend, 640x360,
+`--profile --profileFrames 120` (scenes 0 and 2: 30 frames), `--logLevel error`, via the
+updated background `run-safe.sh` (window not activated). Values are medians over steady
+frames (or all 181 Execute calls for scenes 1 and 7); macOS background scheduling made
+absolute times vary during a run, so these are approximate CPU costs on this machine, not
+a comparison to another host. Bytes are exact builder output sizes for one frame. For
+scenes 1 and 7 the large part is normally skipped while moving; the large bytes/time shown
+are a measured build of that part on the same frame.
+
+| Scene (args) | Small bytes | Small ms | Large bytes | Large ms | Behaviour |
+|---|---:|---:|---:|---:|---|
+| 0 Sandbox | 0 | 0.000 | 0 | 0.000 | shadows off; no key built |
+| 2 Quake3 | 0 | 0.000 | 0 | 0.000 | shadows off; no key built |
+| 1 DayScene | 1436 | 0.010 | 33519 | 0.071 | small differs every frame (rotating light camera); redraw every frame |
+| 5 Voxel (`--scene 5`) | 3664 | 0.015 | 11275 | 0.043 | kept (1 pass) once chunk streaming settles; redraws while chunks commit |
+| 6 Minecraft (`--scene 6 --minecraftEnemyCount 0 --minecraftDrawDistance 2`) | 16484 | 0.266 | 55180 | 0.334 | kept (4 CSM passes) after streaming; large built every kept frame |
+| 6 Minecraft (`--scene 6 --minecraftEnemyCount 1 --minecraftDrawDistance 2`) | 16868 | 0.246 | 65580 | 0.345 | moving enemy: small differs every frame; redraw every frame; large skipped |
+| 7 Backyard (`--scene 7 --backyard-spawn-seed 1`) | 2002 | 0.013 | 157924 | 0.295 | moving scripted ball: small differs every frame; redraw every frame; large skipped |
+| 8 Backyard8 (`--scene 8 --backyard-no-hud --backyard-start water --postProcessMode compute`) | 1906 | 0.014 | 156489 | 0.315 | kept (1 pass) steady; large built and compared every kept frame |
+
+For context, the earlier single-key implementation measured on Steam Deck (Release, mean
+200 frames, user measurement, before this split): scene 1 0.09 ms / 35 KB, never kept;
+scene 5 0.05 ms / 15 KB, kept (frame 1.96 -> 1.87 ms); scene 6 0.98 ms / 330 KB, never
+kept; scene 7 0.47 ms / 160 KB, never kept; scene 8 0.46 ms / 158 KB, kept (frame 26.9 ->
+26.2 ms); scenes 0 and 2 shadows off. The two-part key removes the large mesh/material
+part from the per-frame cost of the moving/redraw scenes; the kept scenes (5 and 8) still
+build the large part each kept frame to preserve exact material invalidation.
+
+Metal native and SPIR-V dump comparisons at 960x540 with `MTL_DEBUG_LAYER=1` matched
+byte-for-byte on every dumped target for scenes 0-7 in both shader flows (including
+`ShadowMap_Depth` where dumped); scene 8 matched on all non-fluid targets
+(`GBuffer_Albedo`, `GBuffer_Normals`, `Deferred`, `WaterDepth`) while the PBF
+fluid-dependent targets varied between runs. The game self-test passes 78 tests, the
+compute and fluid self-tests pass, and telemetry runs reported `render.pass.shadow_kept =
+1` on steady frames for scenes 5 and 8, `4` for settled Minecraft (no enemies), and none
+for scenes 1 and 7 and Minecraft with a moving enemy.
 
 The authored [ForwardScene graph](../../T850/Assets/Scenes/ForwardScene_RenderGraph.json)
 is a single-target example shared by native D3D12 and the first WebGPU scene.
@@ -196,6 +364,7 @@ Top-level shape:
 | `storage` | bool | Requests storage/UAV creation usage on D3D11, D3D12, Vulkan, WebGPU, and desktop OpenGL 4.3+. |
 | `initialized` | bool | Requests a deterministic one-time zero clear before the first graph execution after allocation/recreation; defaults to false. |
 | `size_ref` | string | Named dynamic size such as `$shadow_resolution` or `$god_rays_resolution`. |
+| `layout` | string | Named colour layout (for example `"gbuffer"`). Supplies `color_count` and `color_formats` from the active pipeline target; see [Named colour layouts](#named-colour-layouts). |
 
 Supported color format strings:
 
@@ -214,6 +383,54 @@ Supported depth format strings:
 - `FD16` (requires backend support; currently D3D11)
 - `F32`
 - `CUBE_F32`
+
+### Named colour layouts
+
+The optional `layout` field on `RTDesc` names a target-defined colour layout:
+a named set of colour formats defined alongside the pipeline target table
+(`macos`, `ios`, and the existing `pc/*`/`android/*` targets) rather than as
+separate user-editable JSON. The only named layout used today is `"gbuffer"`,
+and the nine scene render graphs use it for their GBuffer target:
+
+```json
+{ "name": "GBuffer", "layout": "gbuffer", "depth_format": "F32", "size": [0,0], "linear_filter": true }
+```
+
+- `layout` supplies `color_count` and `color_formats` (the full ordered
+  colour-attachment list) for the **active** target, resolved before graph
+  validation and target creation. `macos` and every non-Apple target resolve
+  `gbuffer` to the historic 7 attachments / 36 bytes per pixel
+  (`RGBA8, RGBA16F, RGBA8, RGBA8, RGBA16F, RGBA8, RGBA8`); `ios` resolves it
+  to 7 attachments / 32 bytes per pixel (only COLOR4 differs, `RGBA8` packed
+  emissive instead of `RGBA16F`).
+- A render target with `layout` may omit `color_count` (it is resolved from
+  the layout). If it specifies `color_count` explicitly — including
+  `color_count: 1` — the value must equal the layout's colour-attachment
+  count; a non-empty authored `color_formats` must also match the resolved
+  formats. Either mismatch fails loading with a layout-mismatch diagnostic:
+  `[InvalidRenderTarget] target='<name>' feature='layout=<value>' layout
+  mismatch: authored color_count=<n> differs from resolved <m>` (or
+  `authored color_formats differ from resolved layout`).
+- `depth_format`, `size`, `linear_filter`, `generate_mips`, `storage`,
+  `initialized` and `size_ref` stay explicit per target — all nine GBuffer
+  entries keep `"depth_format": "F32"` and `"size": [0,0]`.
+- Explicit `color_format` / `color_formats` / `color_count` remain valid for
+  any target and any scene without `layout`; `ForwardScene_RenderGraph.json`
+  uses no layout and is unchanged.
+- Diagnostics for an unknown layout remain
+  `[InvalidRenderTarget] target='<name>' feature='layout=<value>'`; the
+  layout-mismatch cases above are reported the same way with `layout
+  mismatch: ...`.
+- The source descriptor stays exactly as parsed (it keeps
+  `"layout": "gbuffer"` and no derived fields are written into it). Layout
+  resolution works on a resolved copy, so `GetSourceDescriptor()` exposes the
+  layout name while `GetEffectiveDescriptor()` exposes concrete
+  `color_count`/`color_formats`; validation, resource-lifetime checks,
+  `CreateRenderTargets` and compute storage-format checks all see the
+  resolved copy.
+- A Metal render-target creation whose summed colour bytes exceed the active
+  target's budget also fails with
+  `limit=maxColorBytesPerPixel needed=<sum> available=<target limit>`.
 
 ### Validation and capabilities
 
@@ -382,7 +599,7 @@ Graphs without a `compute_buffers` key load exactly as before, so this is additi
 |---|---|---|
 | Vulkan | Verified | Graph logged `Compute buffer '<name>': N elements x M bytes`; compute pass resolved the `buffer_read`/`buffer_write` bindings on the live driver. |
 | D3D11 | Verified through DXVK-D3D11 (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, `FluidParticles` non-empty and identical to D3D12/Vulkan. PBF buffers are now `float4`/`SolidBox`, matching the D3D11 view strides. Native Windows driver run still pending. |
-| D3D12 | Verified through vkd3d-proton (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, non-empty `FluidParticles` RT, root cost 10/64 after the B2 root-CBV fallback. Native Windows driver run still pending. |
+| D3D12 | Verified through vkd3d-proton (not a native Windows driver) | `particle_splat` graph ran under GE-Proton 11-11: named buffers resolved, both particle passes dispatched, non-empty `FluidParticles` RT, root cost 10/64 after the root-CBV fallback. Native Windows driver run still pending. |
 | OpenGL | **Not validated on-device** | As D3D11 (`GLCompute.cpp`). GL also needs the `.glsl` twin of any new kernel. |
 | WebGPU | **Not validated on-device** | Graph path is backend-agnostic; WebGPU buffer limits (size, binding count) are unexercised. |
 
@@ -455,6 +672,16 @@ Supported pass signatures include:
 
 Unknown signatures log an error and resolve to an empty valid key.
 
+Mesh draws in `FORWARD_PASS`, `G_BUFFER_PASS` and `SHADOW_MAP_PASS` use the rasterized fragment
+depth; `FS_Mesh` does not write `SV_Depth`/`gl_FragDepth`/`frag_depth`/`[[depth(any)]]`.
+`RADIAL_DEPTH_PASS` is the one mesh signature with a custom fragment depth (`gl_FragDepth`
+radial distance in `FS_Mesh.glsl`, GL only); GLES 3.0/3.1 also keeps `gl_FragDepth` in the
+G-buffer and shadow passes because it has no `glClipControl`. Mesh material keys carry
+`NO_ALPHA_TEST` for OPAQUE/BLEND materials (discard compiled out) and omit it for MASK
+(cutout discard kept). `RenderMesh::GatherInfo` decides it once from `alphaMode` and
+prewarms only that variant per material key/pass; `MutableMesh` keeps both variants for
+its non-forward passes.
+
 `LIGHT_ADD` is a strict two-texture operation: the additive source must be bound at slot 0
 and the base scene at slot 1. A pass that only copies one render target must bind it at slot
 0 and use `FSQUAD_1_TEX`. `RenderGraph::Load` rejects `LIGHT_ADD` passes missing either slot;
@@ -502,6 +729,9 @@ It first scans enabled passes to detect whether `DEFERRED_LIGHT_VOLUME_PASS` is 
 Some pass skipping is hard-coded:
 
 - `Shadow Depth` is skipped when shadows are disabled.
+- Unchanged shadow-depth passes are skipped by the shadow-map cache described under
+  [Unchanged Shadow Map Cache](#unchanged-shadow-map-cache); the skip preserves target
+  contents and still applies the pass's state side effects.
 - `Shadow Accumulation`, `Shadow Blur V`, and `Shadow Blur H` are skipped when both shadows and SSAO are disabled.
 - Certain inputs are skipped/cleared when shadows or SSAO are disabled, such as `DepthPass:DEPTH`, `GBuffer:COLOR3`, `@ssao_noise`, and `ShadowAccum:*`.
 
@@ -726,7 +956,7 @@ from this run are local ignored outputs under `bin/x64/Release` and
 - `clear_depth` exists in the descriptor but is not directly used by the current clear call.
 - State restoration is explicit. If a pass sets blend/depth/cull without `post_state`, later passes inherit that state.
 - `@environment_map` is documented in comments as a possible built-in source, but current execution uses `bind_environment_map`.
-- Pass skip logic for shadows/SSAO depends on specific pass names.
+- Pass skip logic for shadows/SSAO depends on specific pass names; the unchanged-shadow cache recognizes `shadow_depth` passes and legacy all-mesh `SHADOW_MAP_PASS` passes instead. Its two-part key is an exact byte vector compared byte-for-byte (not a hash): it includes mesh texture pointers, the RT handle/format/size, and camera/light/mesh/material/bone inputs, but not texture contents; it only handles plain graphics mesh passes. It assumes shadow-target contents persist across frames while no pass writes them, including when no clear/push/pop is recorded.
 - `push=false`/`pop=false` continuation passes require careful ordering and can leave a target current longer than expected.
 - D3D11/GL mip generation on pop is implemented, but D3D12/Vulkan mip generation is not equivalent in this path.
 - `RenderGraph::Execute()` needs a contiguous `PrimitiveInst` array; editor code copies visible objects into one before executing.

@@ -6,8 +6,11 @@ directly with Python. It implements the JSON-RPC methods needed by MCP clients:
 initialize, tools/list, and tools/call.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
+import math
 import os
 import struct
 import sys
@@ -84,6 +87,99 @@ def write_ppm(path: str, width: int, height: int, data: bytes) -> None:
         handle.write(data)
 
 
+def _is_gbuffer_emissive_target(target: str) -> bool:
+    """True for the packed-HDR GBuffer emissive target (RT_Dump_GBuffer_Emissive)."""
+    stem = os.path.splitext(os.path.basename(target))[0].lower()
+    return "gbuffer_emissive" in stem
+
+
+def _emissive_sidecar_path(ppm_path: str) -> str:
+    """Raw RGBA8 sidecar next to a PPM: <same stem>.rgba (no header)."""
+    return os.path.splitext(ppm_path)[0] + ".rgba"
+
+
+def decode_emissive_texel(r: float, g: float, b: float, a: float) -> tuple[float, float, float]:
+    """CPU equivalent of T850DecodeEmissive in Assets/Shaders/include/GBufferEmissive.inc.
+
+    Inputs are normalized floats (byte / 255), as returned by a Metal
+    texture2d<float>.read() on an RGBA8Unorm texture:
+        E = min(floor(a * 255 + 0.5), 80);  E <= 0 -> (0, 0, 0)
+        m = floor(rgb * 255 + 0.5) per channel
+        decoded = (m / 255) * 2 ** (E - 64)
+    """
+    exponent = min(math.floor(a * 255.0 + 0.5), 80)
+    if exponent <= 0:
+        return (0.0, 0.0, 0.0)
+    scale = math.ldexp(1.0, int(exponent) - 64)
+    return tuple(
+        (math.floor(channel * 255.0 + 0.5) / 255.0) * scale
+        for channel in (r, g, b)
+    )  # type: ignore[return-value]
+
+
+def decode_emissive_byte(r: int, g: int, b: int, a: int) -> tuple[float, float, float]:
+    """decode_emissive_texel for raw RGBA8 bytes (each byte / 255 first)."""
+    return decode_emissive_texel(r / 255.0, g / 255.0, b / 255.0, a / 255.0)
+
+
+def _decoded_to_ppm_byte(value: float) -> int:
+    """Match MetalDriver::SaveRTToFile's clampByte: clamp to 0..1, then
+    (uint8_t)(v * 255.0f) truncation (not rounding)."""
+    if value < 0.0:
+        value = 0.0
+    elif value > 1.0:
+        value = 1.0
+    return int(value * 255.0)
+
+
+def emissive_sidecar_to_ppm_bytes(sidecar_path: str, width: int, height: int) -> bytes:
+    """Decode a headerless RGBA8 .rgba sidecar to clamped PPM RGB bytes.
+
+    The sidecar has no dimensions of its own, so width/height come from the
+    PPM in the same dump directory; the file must hold exactly
+    width * height * 4 bytes.
+    """
+    with open(sidecar_path, "rb") as handle:
+        raw = handle.read()
+    expected = width * height * 4
+    if len(raw) != expected:
+        raise ValueError(
+            f"{sidecar_path}: expected {expected} RGBA bytes for {width}x{height}, got {len(raw)}"
+        )
+    out = bytearray()
+    for offset in range(0, len(raw), 4):
+        decoded = decode_emissive_byte(raw[offset], raw[offset + 1], raw[offset + 2], raw[offset + 3])
+        for value in decoded:
+            out.append(_decoded_to_ppm_byte(value))
+    return bytes(out)
+
+
+def _load_comparable_image(
+    directory: str, target: str, decode_ios_emissive: bool = False
+) -> tuple[PpmImage, str]:
+    """Load a target as RGB bytes for comparison.
+
+    Without the decode flag (or for non-emissive targets) this is the PPM.
+    With it, a GBuffer_Emissive target is decoded from its .rgba sidecar
+    (using the PPM only for dimensions), never from the raw packed PPM RGB.
+    Returns (image, source) where source is "ppm" or "rgba_sidecar".
+    Raises ValueError on a malformed (wrong-length) sidecar.
+    """
+    ppm_path = _target_path(directory, target)
+    ppm = read_ppm(ppm_path)
+    if not decode_ios_emissive or not _is_gbuffer_emissive_target(target):
+        return ppm, "ppm"
+    sidecar_path = _emissive_sidecar_path(ppm_path)
+    if not os.path.isfile(sidecar_path):
+        # No sidecar on this side: this is the Mac (already clamped PPM)
+        # side of a Mac-vs-ios pair; the other side is decoded when it
+        # has a sidecar. compare_frame reports an error only when
+        # neither side has one.
+        return ppm, "ppm"
+    decoded = emissive_sidecar_to_ppm_bytes(sidecar_path, ppm.width, ppm.height)
+    return PpmImage(ppm.width, ppm.height, 255, decoded), "rgba_sidecar"
+
+
 def list_snapshot_targets(directory: str) -> dict[str, Any]:
     if not os.path.isdir(directory):
         raise ValueError(f"Snapshot directory does not exist: {directory}")
@@ -124,11 +220,15 @@ def _target_path(directory: str, target: str) -> str:
     return path
 
 
-def compare_frame(reference_dir: str, candidate_dir: str, target: str, tolerance: int = 0) -> dict[str, Any]:
+def compare_frame(
+    reference_dir: str,
+    candidate_dir: str,
+    target: str,
+    tolerance: int = 0,
+    decode_ios_emissive: bool = False,
+) -> dict[str, Any]:
     reference_path = _target_path(reference_dir, target)
     candidate_path = _target_path(candidate_dir, target)
-    reference = read_ppm(reference_path)
-    candidate = read_ppm(candidate_path)
 
     result: dict[str, Any] = {
         "target": os.path.basename(reference_path),
@@ -136,6 +236,56 @@ def compare_frame(reference_dir: str, candidate_dir: str, target: str, tolerance
         "candidate": candidate_path,
         "tolerance": tolerance,
     }
+    if decode_ios_emissive:
+        result["decode_ios_emissive"] = True
+
+    # With --decode-ios-emissive, decode any GBuffer_Emissive side that
+    # has a .rgba sidecar (ios dump) and compare it against the other
+    # side's PPM (Mac clamped picture, or its own decoded sidecar).
+    # If neither side has a sidecar, the packed exponent is lost, so
+    # report an error instead of comparing raw packed RGB. Other
+    # targets always compare directly.
+    if decode_ios_emissive and _is_gbuffer_emissive_target(target):
+        reference_sidecar = _emissive_sidecar_path(reference_path)
+        candidate_sidecar = _emissive_sidecar_path(candidate_path)
+        if not os.path.isfile(reference_sidecar) and not os.path.isfile(candidate_sidecar):
+            result.update(
+                {
+                    "status": "missing_emissive_sidecar",
+                    "error": (
+                        "Missing .rgba sidecar for GBuffer_Emissive with --decode-ios-emissive "
+                        "(neither side); refusing to compare raw packed RGB to the Mac picture"
+                    ),
+                    "reference_sidecar": reference_sidecar,
+                    "candidate_sidecar": candidate_sidecar,
+                }
+            )
+            return result
+        try:
+            reference, reference_source = _load_comparable_image(
+                reference_dir, target, decode_ios_emissive=True
+            )
+            candidate, candidate_source = _load_comparable_image(
+                candidate_dir, target, decode_ios_emissive=True
+            )
+        except (OSError, ValueError) as exc:
+            result.update(
+                {
+                    "status": "invalid_emissive_sidecar",
+                    "error": str(exc),
+                    "reference_sidecar": reference_sidecar,
+                    "candidate_sidecar": candidate_sidecar,
+                }
+            )
+            return result
+        result["reference_source"] = reference_source
+        result["candidate_source"] = candidate_source
+    else:
+        reference, reference_source = _load_comparable_image(reference_dir, target)
+        candidate, candidate_source = _load_comparable_image(candidate_dir, target)
+        if decode_ios_emissive:
+            result["reference_source"] = reference_source
+            result["candidate_source"] = candidate_source
 
     if (reference.width, reference.height) != (candidate.width, candidate.height):
         result.update(
@@ -192,7 +342,12 @@ def compare_frame(reference_dir: str, candidate_dir: str, target: str, tolerance
     return result
 
 
-def compare_snapshots(reference_dir: str, candidate_dir: str, tolerance: int = 0) -> dict[str, Any]:
+def compare_snapshots(
+    reference_dir: str,
+    candidate_dir: str,
+    tolerance: int = 0,
+    decode_ios_emissive: bool = False,
+) -> dict[str, Any]:
     reference_targets = {
         target["name"]
         for target in list_snapshot_targets(reference_dir)["targets"]
@@ -205,8 +360,11 @@ def compare_snapshots(reference_dir: str, candidate_dir: str, tolerance: int = 0
     }
 
     common = sorted(reference_targets & candidate_targets)
-    comparisons = [compare_frame(reference_dir, candidate_dir, target, tolerance) for target in common]
-    return {
+    comparisons = [
+        compare_frame(reference_dir, candidate_dir, target, tolerance, decode_ios_emissive)
+        for target in common
+    ]
+    result: dict[str, Any] = {
         "reference_dir": reference_dir,
         "candidate_dir": candidate_dir,
         "tolerance": tolerance,
@@ -216,10 +374,17 @@ def compare_snapshots(reference_dir: str, candidate_dir: str, tolerance: int = 0
         "comparisons": comparisons,
         "summary": _summarize_comparisons(comparisons),
     }
+    if decode_ios_emissive:
+        result["decode_ios_emissive"] = True
+    return result
 
 
 def _summarize_comparisons(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
-    changed = [item for item in comparisons if item.get("diff_pixels", 0) > 0]
+    changed = [
+        item
+        for item in comparisons
+        if item.get("diff_pixels", 0) > 0 or item.get("status") in ("missing_emissive_sidecar", "invalid_emissive_sidecar")
+    ]
     worst = sorted(
         changed,
         key=lambda item: (item.get("diff_percent", 0.0), item.get("max_channel_delta", 0)),
@@ -250,6 +415,10 @@ def suggest_likely_cause(comparison: dict[str, Any]) -> list[str]:
 
     if comparison.get("status") == "size_mismatch":
         return ["Snapshot target dimensions differ; verify resolution, render scale, and dump timing."]
+    if comparison.get("status") == "missing_emissive_sidecar":
+        return ["GBuffer_Emissive .rgba sidecar missing with --decode-ios-emissive; dump with the ios sidecar or compare without decoding."]
+    if comparison.get("status") == "invalid_emissive_sidecar":
+        return ["GBuffer_Emissive .rgba sidecar is malformed; check its byte length against the PPM dimensions."]
     if diff_percent <= 0.0:
         return ["No pixel differences above the selected tolerance."]
     if "normal" in target:
@@ -283,15 +452,20 @@ def analyze_artifacts(
     candidate_dir: str,
     target: str | None = None,
     tolerance: int = 0,
+    decode_ios_emissive: bool = False,
 ) -> dict[str, Any]:
     if target:
-        comparisons = [compare_frame(reference_dir, candidate_dir, target, tolerance)]
+        comparisons = [compare_frame(reference_dir, candidate_dir, target, tolerance, decode_ios_emissive)]
     else:
-        comparisons = compare_snapshots(reference_dir, candidate_dir, tolerance)["comparisons"]
+        comparisons = compare_snapshots(reference_dir, candidate_dir, tolerance, decode_ios_emissive)["comparisons"]
 
     findings = []
     for comparison in comparisons:
-        if comparison.get("diff_pixels", 0) <= 0 and comparison.get("status") != "size_mismatch":
+        if comparison.get("diff_pixels", 0) <= 0 and comparison.get("status") not in (
+            "size_mismatch",
+            "missing_emissive_sidecar",
+            "invalid_emissive_sidecar",
+        ):
             continue
         findings.append(
             {
@@ -317,9 +491,18 @@ def _heatmap_name(target: str) -> str:
     return f"{safe}_diff.ppm"
 
 
-def _write_heatmap(reference_dir: str, candidate_dir: str, target: str, output_dir: str) -> str | None:
-    reference = read_ppm(_target_path(reference_dir, target))
-    candidate = read_ppm(_target_path(candidate_dir, target))
+def _write_heatmap(
+    reference_dir: str,
+    candidate_dir: str,
+    target: str,
+    output_dir: str,
+    decode_ios_emissive: bool = False,
+) -> str | None:
+    try:
+        reference, _ = _load_comparable_image(reference_dir, target, decode_ios_emissive)
+        candidate, _ = _load_comparable_image(candidate_dir, target, decode_ios_emissive)
+    except (OSError, ValueError):
+        return None
     if (reference.width, reference.height) != (candidate.width, candidate.height):
         return None
     heatmap = bytearray()
@@ -341,18 +524,21 @@ def generate_visual_report(
     output_dir: str,
     target: str | None = None,
     tolerance: int = 0,
+    decode_ios_emissive: bool = False,
 ) -> dict[str, Any]:
     os.makedirs(output_dir, exist_ok=True)
     if target:
-        comparisons = [compare_frame(reference_dir, candidate_dir, target, tolerance)]
+        comparisons = [compare_frame(reference_dir, candidate_dir, target, tolerance, decode_ios_emissive)]
     else:
-        comparisons = compare_snapshots(reference_dir, candidate_dir, tolerance)["comparisons"]
+        comparisons = compare_snapshots(reference_dir, candidate_dir, tolerance, decode_ios_emissive)["comparisons"]
 
     heatmaps: dict[str, str] = {}
     for comparison in comparisons:
-        if comparison.get("status") == "size_mismatch":
+        if comparison.get("status") in ("size_mismatch", "missing_emissive_sidecar", "invalid_emissive_sidecar"):
             continue
-        heatmap_path = _write_heatmap(reference_dir, candidate_dir, str(comparison["target"]), output_dir)
+        heatmap_path = _write_heatmap(
+            reference_dir, candidate_dir, str(comparison["target"]), output_dir, decode_ios_emissive
+        )
         if heatmap_path:
             heatmaps[str(comparison["target"])] = heatmap_path
 
@@ -1406,17 +1592,20 @@ def main() -> int:
     compare_parser.add_argument("candidate_dir")
     compare_parser.add_argument("target")
     compare_parser.add_argument("--tolerance", type=int, default=0)
+    compare_parser.add_argument("--decode-ios-emissive", action="store_true", help="Decode GBuffer_Emissive .rgba sidecars instead of comparing packed PPM RGB.")
 
     snapshots_parser = subparsers.add_parser("compare-snapshots", help="Compare all matching render targets.")
     snapshots_parser.add_argument("reference_dir")
     snapshots_parser.add_argument("candidate_dir")
     snapshots_parser.add_argument("--tolerance", type=int, default=0)
+    snapshots_parser.add_argument("--decode-ios-emissive", action="store_true", help="Decode GBuffer_Emissive .rgba sidecars instead of comparing packed PPM RGB.")
 
     analyze_parser = subparsers.add_parser("analyze-artifacts", help="Return heuristic artifact findings.")
     analyze_parser.add_argument("reference_dir")
     analyze_parser.add_argument("candidate_dir")
     analyze_parser.add_argument("--target")
     analyze_parser.add_argument("--tolerance", type=int, default=0)
+    analyze_parser.add_argument("--decode-ios-emissive", action="store_true", help="Decode GBuffer_Emissive .rgba sidecars instead of comparing packed PPM RGB.")
 
     report_parser = subparsers.add_parser("generate-report", help="Generate HTML report and heatmaps.")
     report_parser.add_argument("reference_dir")
@@ -1424,6 +1613,7 @@ def main() -> int:
     report_parser.add_argument("output_dir")
     report_parser.add_argument("--target")
     report_parser.add_argument("--tolerance", type=int, default=0)
+    report_parser.add_argument("--decode-ios-emissive", action="store_true", help="Decode GBuffer_Emissive .rgba sidecars instead of comparing packed PPM RGB.")
 
     summarize_parser = subparsers.add_parser("summarize-trace", help="Summarize one trace.json.")
     summarize_parser.add_argument("directory")
@@ -1468,13 +1658,13 @@ def main() -> int:
     if args.command == "list":
         result = list_snapshot_targets(args.directory)
     elif args.command == "compare-frame":
-        result = compare_frame(args.reference_dir, args.candidate_dir, args.target, args.tolerance)
+        result = compare_frame(args.reference_dir, args.candidate_dir, args.target, args.tolerance, args.decode_ios_emissive)
     elif args.command == "compare-snapshots":
-        result = compare_snapshots(args.reference_dir, args.candidate_dir, args.tolerance)
+        result = compare_snapshots(args.reference_dir, args.candidate_dir, args.tolerance, args.decode_ios_emissive)
     elif args.command == "analyze-artifacts":
-        result = analyze_artifacts(args.reference_dir, args.candidate_dir, target=args.target, tolerance=args.tolerance)
+        result = analyze_artifacts(args.reference_dir, args.candidate_dir, target=args.target, tolerance=args.tolerance, decode_ios_emissive=args.decode_ios_emissive)
     elif args.command == "generate-report":
-        result = generate_visual_report(args.reference_dir, args.candidate_dir, args.output_dir, args.target, args.tolerance)
+        result = generate_visual_report(args.reference_dir, args.candidate_dir, args.output_dir, args.target, args.tolerance, args.decode_ios_emissive)
     elif args.command == "summarize-trace":
         result = summarize_trace(args.directory)
     elif args.command == "compare-traces":

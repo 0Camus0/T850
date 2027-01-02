@@ -9,7 +9,7 @@
 
 #include <Config.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 // Include all per-class headers
 #include <video/vulkan/VulkanVertexBuffer.h>
@@ -50,13 +50,37 @@ namespace t850 {
   // ══════════════════════════════════════════════════════
   class VulkanDriver : public BaseDriver {
   public:
-    static constexpr uint32_t kBackBufferCount = 3;  // triple-buffer for full CPU-GPU overlap
+    static constexpr uint32_t kBackBufferCount = 3;  // swapchain images / max frame slots
+    static constexpr uint32_t kFramesInFlight = 2;
 
     VulkanDriver() { m_currentAPI = GraphicsApi::VULKAN; }
     const char* ApiTag() const override { return "vulkan"; }
+    uint32_t FramesInFlight() const override { return m_framesInFlight; }
     bool SupportsComputeShaders() const override { return m_supportsComputeShaders; }
+    // Physical device's maxPerStageDescriptorStorageBuffers (spec minimum
+    // 4); queried lazily, BaseDriver floor until a device is selected.
+    uint32_t MaxComputeStorageBuffersPerStage() const override;
     bool SupportsComputeTextures() const override { return m_supportsComputeTextures; }
     bool SupportsComputeTextures3D() const override { return m_supportsComputeTextures; }
+    bool SupportsComputeStorageBindings(uint32_t readOnlyBuffers, uint32_t readWriteBuffers,
+                                        uint32_t storageTextures) const override {
+      if (m_physicalDevice == VK_NULL_HANDLE) return false;
+      VkPhysicalDeviceProperties properties{};
+      vkGetPhysicalDeviceProperties(m_physicalDevice, &properties);
+      return readOnlyBuffers + readWriteBuffers <= properties.limits.maxPerStageDescriptorStorageBuffers &&
+             storageTextures <= properties.limits.maxPerStageDescriptorStorageImages;
+    }
+    bool SupportsComputeThreadGroup(uint32_t x, uint32_t y, uint32_t z) const override {
+      if (m_physicalDevice == VK_NULL_HANDLE) return false;
+      VkPhysicalDeviceProperties properties{};
+      vkGetPhysicalDeviceProperties(m_physicalDevice, &properties);
+      const uint64_t threads = static_cast<uint64_t>(x) * y * z;
+      return x > 0u && y > 0u && z > 0u &&
+             threads <= properties.limits.maxComputeWorkGroupInvocations &&
+             x <= properties.limits.maxComputeWorkGroupSize[0] &&
+             y <= properties.limits.maxComputeWorkGroupSize[1] &&
+             z <= properties.limits.maxComputeWorkGroupSize[2];
+    }
     int SurfaceColorFormat() const override {
       if (m_swapChainFormat == VK_FORMAT_R8G8B8A8_UNORM) return BaseRT::RGBA8;
       if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM) return BaseRT::BGRA8;
@@ -89,6 +113,7 @@ namespace t850 {
 #endif
 
     // ── Vulkan-specific overrides ──
+    void WaitForFrameSlot() override;
     void BeginFrame(FrameTargetMode target = FrameTargetMode::Swapchain) override;
     void EndFrame() override;
     void WaitForGPU() override;
@@ -110,7 +135,7 @@ namespace t850 {
                uint32_t groupCountX, uint32_t groupCountY, uint32_t groupCountZ) override;
     bool ReadComputeBuffer(ComputeBuffer& buffer, void* destination, size_t byteCount) override;
     // W-04 step 5: copy into a host-visible staging slot recorded in the current frame and
-    // report readiness from that frame's in-flight fence.
+    // deliver it only once that frame slot is waited for again (strict slot-waited rule).
     int RequestComputeReadback(ComputeBuffer& buffer, size_t byteCount) override;
     bool ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) override;
 
@@ -129,6 +154,10 @@ namespace t850 {
     VmaAllocator       GetAllocator() const { return m_allocator; }
     VkPhysicalDevice   GetPhysicalDevice() const { return m_physicalDevice; }
     VkInstance          GetInstance() const { return m_instance; }
+    // True when the device was created with VK_KHR_portability_subset (MoltenVK).
+    // Shader module creation renames SPIR-V type names on such devices; all other
+    // Vulkan drivers keep the original module words.
+    bool                HasPortabilitySubset() const { return m_hasPortabilitySubset; }
     VkQueue            GetGraphicsQueue() const { return m_graphicsQueue; }
     uint32_t           GetGraphicsQueueFamily() const { return m_graphicsQueueFamily; }
     VkRenderPass       GetBackbufferRenderPass() const { return m_backbufferRenderPass; }
@@ -290,6 +319,7 @@ namespace t850 {
     uint32_t            m_presentQueueFamily = 0;
     bool                m_supportsComputeShaders = false;
     bool                m_supportsComputeTextures = false;
+    bool                m_hasPortabilitySubset = false;
 
     // Surface & swap chain
     VkSurfaceKHR        m_surface = VK_NULL_HANDLE;
@@ -337,14 +367,19 @@ namespace t850 {
       uint32_t frame = 0;
       int ticket = 0;
       bool pending = false;
-      // m_frameSlotWaits[frame] when the copy was recorded; any later wait on that slot
-      // proves the copy finished, even though BeginFrame has since reset the fence.
+      // m_frameSlotWaits[frame] when the copy was recorded; Consume delivers only after that
+      // count advances (the slot was waited for again). It never polls the fence and never
+      // waits; a waited slot is accepted even while it is the current frame's slot.
       uint64_t slotWaitsAtRequest = 0;
     };
     static constexpr uint32_t kReadbackSlotsPerFrame = 4;
     PendingReadback m_pendingReadbacks[kBackBufferCount][kReadbackSlotsPerFrame];
     int m_readbackTicketCounter = 0;
+    // Monotonic per-slot count of frame-slot fence waits (WaitForFrameSlot/BeginFrame and the
+    // swapchain recreation wait there). The only readback delivery gate; see ConsumeComputeReadback.
     uint64_t        m_frameSlotWaits[kBackBufferCount] = {};
+    uint32_t        m_framesInFlight = kFramesInFlight;  // 1..kBackBufferCount (T850_VULKAN_FRAMES)
+    bool            m_frameSlotWaited = false;
     uint32_t        m_currentFrame = 0;
     uint64_t        m_gpuSubmissionSerial = 0;
     uint64_t        m_gpuCompletedSubmissionSerial = 0;

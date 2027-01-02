@@ -4,10 +4,19 @@ cmake_policy(SET CMP0091 NEW)
 
 project(T850 LANGUAGES C CXX)
 
+if(APPLE)
+	enable_language(OBJCXX)
+endif()
+
 set(T850_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD ${T850_CXX_STANDARD})
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(APPLE)
+	set(CMAKE_OBJCXX_STANDARD ${T850_CXX_STANDARD})
+	set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+	set(CMAKE_OBJCXX_EXTENSIONS OFF)
+endif()
 if(MSVC)
 	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -29,6 +38,11 @@ if(WIN32 AND NOT MSVC)
 endif()
 
 option(T850_PLATFORM_STEAM_DECK "Build the native Linux/Steam Deck Vulkan target" OFF)
+option(T850_PLATFORM_MACOS "Build the native macOS SDL/Vulkan (MoltenVK) target" OFF)
+option(T850_PLATFORM_IOS "Build the native iOS Metal target" OFF)
+option(T850_METAL_NATIVE_ONLY "Build Metal without the HLSL->SPIR-V->MSL translator (no glslang/SPIRV-Cross/Vulkan; Apple platforms)" OFF)
+option(T850_IOS_ADHOC_SIGN "Ad-hoc sign the staged iOS app bundle (codesign --sign -)" ON)
+set(T850_BUILD_EDITOR_DEFAULT ON)
 
 if(WIN32 AND (CMAKE_VS_PLATFORM_NAME STREQUAL "Win32" OR CMAKE_GENERATOR_PLATFORM STREQUAL "Win32"))
 	set(T850_ARCH "x86")
@@ -51,8 +65,52 @@ elseif(UNIX AND NOT APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd
 	set(T850_VCPKG_TRIPLET "x64-linux")
 	set(T850_VCPKG_STATIC_TRIPLET "x64-linux")
 	set(T850_PLATFORM_STEAM_DECK ON CACHE BOOL "Build the native Linux/Steam Deck Vulkan target" FORCE)
+elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "iOS")
+	# Native iOS Metal target (device or simulator): always Metal-only and translator-free.
+	if(NOT CMAKE_OSX_ARCHITECTURES)
+		set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "iOS architecture" FORCE)
+	endif()
+	if(NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+		message(FATAL_ERROR "T850 iOS builds require -DCMAKE_OSX_ARCHITECTURES=arm64 (got '${CMAKE_OSX_ARCHITECTURES}').")
+	endif()
+	set(T850_ARCH "arm64")
+	string(TOLOWER "${CMAKE_OSX_SYSROOT}" T850_IOS_SYSROOT_LOWER)
+	if(T850_IOS_SYSROOT_LOWER MATCHES "iphonesimulator")
+		set(T850_VS_PLATFORM "iOS-Simulator")
+		set(T850_VCPKG_TRIPLET "arm64-ios-simulator")
+	else()
+		set(T850_VS_PLATFORM "iOS")
+		set(T850_VCPKG_TRIPLET "arm64-ios")
+	endif()
+	set(T850_VCPKG_STATIC_TRIPLET "${T850_VCPKG_TRIPLET}")
+	set(T850_PLATFORM_IOS ON CACHE BOOL "Build the native iOS Metal target" FORCE)
+	set(T850_PLATFORM_MACOS ON CACHE BOOL "Build the native macOS SDL/Vulkan (MoltenVK) target" FORCE)
+	set(T850_METAL_NATIVE_ONLY ON CACHE BOOL "Build Metal without the HLSL->SPIR-V->MSL translator (no glslang/SPIRV-Cross/Vulkan; Apple platforms)" FORCE)
+	set(T850_BUILD_EDITOR_DEFAULT OFF)
+	set(T850_BUILD_EDITOR OFF CACHE BOOL "Build T8ditor" FORCE)
+elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+	set(T850_ARCH "arm64")
+	# Translator-free macOS builds get their own output dirs so building one configuration
+	# never overwrites the other's binary/library with different compile definitions.
+	if(T850_METAL_NATIVE_ONLY)
+		set(T850_VS_PLATFORM "macOS-NativeOnly")
+	else()
+		set(T850_VS_PLATFORM "macOS")
+	endif()
+	set(T850_VCPKG_TRIPLET "arm64-osx")
+	set(T850_VCPKG_STATIC_TRIPLET "arm64-osx")
+	set(T850_PLATFORM_MACOS ON CACHE BOOL "Build the native macOS SDL/Vulkan (MoltenVK) target" FORCE)
 else()
-	message(FATAL_ERROR "Unsupported T850 CMake platform. Steam Deck builds require x86_64 Linux; Windows builds require MSVC.")
+	message(FATAL_ERROR "Unsupported T850 CMake platform. Steam Deck builds require x86_64 Linux, macOS builds require arm64 Apple Silicon; Windows builds require MSVC.")
+endif()
+
+if(T850_PLATFORM_STEAM_DECK OR T850_PLATFORM_MACOS)
+	set(T850_PLATFORM_SDL_VULKAN ON)
+endif()
+if(T850_METAL_NATIVE_ONLY AND NOT APPLE)
+	# The translator-free mode replaces the Metal fallback path; it is only implemented on Apple.
+	message(STATUS "T850_METAL_NATIVE_ONLY is only supported on Apple platforms; ignoring it on ${CMAKE_SYSTEM_NAME}")
+	set(T850_METAL_NATIVE_ONLY OFF)
 endif()
 
 set(T850_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
@@ -64,7 +122,17 @@ set(T850_VCPKG_STATIC ${T850_VCPKG_ROOT}/${T850_VCPKG_STATIC_TRIPLET})
 set(T850_VCPKG_DYNAMIC ${T850_VCPKG_ROOT}/${T850_VCPKG_TRIPLET})
 set(T850_SDL3_ROOT ${T850_SOURCE_DIR}/Librerias/SDL3)
 
-set(T850_BUILD_EDITOR_DEFAULT ON)
+set(T850_IOS_INFO_PLIST "")
+if(T850_PLATFORM_IOS)
+	set(T850_IOS_MIN_VERSION "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+	if(NOT T850_IOS_MIN_VERSION)
+		set(T850_IOS_MIN_VERSION "17.0")
+	endif()
+	file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/ios)
+	configure_file(${T850_SOURCE_DIR}/cmake/ios/Info.plist.in ${CMAKE_BINARY_DIR}/ios/Info.plist @ONLY)
+	set(T850_IOS_INFO_PLIST ${CMAKE_BINARY_DIR}/ios/Info.plist)
+endif()
+
 option(T850_BUILD_EDITOR "Build T8ditor" ${T850_BUILD_EDITOR_DEFAULT})
 option(T850_AUTO_INSTALL_VCPKG_DEPS "Install T850 vcpkg dependencies during CMake configure" ON)
 option(T850_BOOTSTRAP_VCPKG "Clone/bootstrap vcpkg when T850_AUTO_INSTALL_VCPKG_DEPS is enabled" ON)
@@ -130,55 +198,119 @@ function(t850_ensure_vcpkg)
 	endif()
 
 	if(NOT WIN32)
-		set(T850_VCPKG_LINUX_MANIFEST_DIR ${CMAKE_BINARY_DIR}/vcpkg-linux-manifest)
-		set(T850_VCPKG_LINUX_OVERLAY_DIR ${CMAKE_BINARY_DIR}/vcpkg-linux-overlays)
-		file(MAKE_DIRECTORY ${T850_VCPKG_LINUX_MANIFEST_DIR})
-		file(MAKE_DIRECTORY ${T850_VCPKG_LINUX_OVERLAY_DIR})
-		file(COPY ${T850_VCPKG_SOURCE_DIR}/ports/imgui DESTINATION ${T850_VCPKG_LINUX_OVERLAY_DIR})
-		file(READ ${T850_VCPKG_LINUX_OVERLAY_DIR}/imgui/vcpkg.json T850_IMGUI_PORT_JSON)
-		string(REPLACE
+		if(APPLE AND T850_PLATFORM_IOS)
+			# iOS overlay: the imgui port restricts its Metal binding to osx; allow ios, and
+			# pin the vcpkg iOS triplets to the iphoneos/iphonesimulator SDKs + min version.
+			set(T850_VCPKG_IOS_OVERLAY_DIR ${CMAKE_BINARY_DIR}/vcpkg-ios-overlays)
+			file(MAKE_DIRECTORY ${T850_VCPKG_IOS_OVERLAY_DIR})
+			file(COPY ${T850_VCPKG_SOURCE_DIR}/ports/imgui DESTINATION ${T850_VCPKG_IOS_OVERLAY_DIR})
+			file(READ ${T850_VCPKG_IOS_OVERLAY_DIR}/imgui/vcpkg.json T850_IMGUI_PORT_JSON)
+			string(REPLACE "\"supports\": \"osx\"" "\"supports\": \"osx | ios\"" T850_IMGUI_PORT_JSON "${T850_IMGUI_PORT_JSON}")
+			file(WRITE ${T850_VCPKG_IOS_OVERLAY_DIR}/imgui/vcpkg.json "${T850_IMGUI_PORT_JSON}")
+			set(T850_VCPKG_IOS_TRIPLET_DIR ${CMAKE_BINARY_DIR}/vcpkg-ios-triplets)
+			file(MAKE_DIRECTORY ${T850_VCPKG_IOS_TRIPLET_DIR})
+			set(T850_IOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+			if(NOT T850_IOS_DEPLOYMENT_TARGET)
+				set(T850_IOS_DEPLOYMENT_TARGET "17.0")
+			endif()
+			foreach(T850_IOS_TRIPLET arm64-ios arm64-ios-simulator)
+				if(T850_IOS_TRIPLET STREQUAL "arm64-ios")
+					set(T850_IOS_TRIPLET_SYSROOT "iphoneos")
+				else()
+					set(T850_IOS_TRIPLET_SYSROOT "iphonesimulator")
+				endif()
+				file(WRITE ${T850_VCPKG_IOS_TRIPLET_DIR}/${T850_IOS_TRIPLET}.cmake
+"set(VCPKG_TARGET_ARCHITECTURE arm64)
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE static)
+set(VCPKG_CMAKE_SYSTEM_NAME iOS)
+set(VCPKG_OSX_SYSROOT ${T850_IOS_TRIPLET_SYSROOT})
+set(VCPKG_OSX_DEPLOYMENT_TARGET ${T850_IOS_DEPLOYMENT_TARGET})
+")
+			endforeach()
+			# Classic-mode install per package: manifest mode shares --x-install-root with the
+			# macOS/simulator deps and would prune the other triplets from installed/.
+			message(STATUS "Installing vcpkg packages for ${T850_ARCH} (${T850_VCPKG_TRIPLET})")
+			t850_execute_process("vcpkg install"
+				COMMAND ${T850_VCPKG_EXE} install
+					--triplet=${T850_VCPKG_TRIPLET}
+					--host-triplet=arm64-osx
+					--overlay-ports=${T850_VCPKG_IOS_OVERLAY_DIR}
+					--overlay-triplets=${T850_VCPKG_IOS_TRIPLET_DIR}
+					--no-print-usage
+					"draco:${T850_VCPKG_TRIPLET}"
+					"joltphysics:${T850_VCPKG_TRIPLET}"
+					"recastnavigation:${T850_VCPKG_TRIPLET}"
+					"sdl3[core]:${T850_VCPKG_TRIPLET}"
+					"imgui[docking-experimental,metal-binding,opengl3-binding,sdl3-binding]:${T850_VCPKG_TRIPLET}"
+				WORKING_DIRECTORY ${T850_VCPKG_SOURCE_DIR})
+			return()
+		elseif(APPLE)
+			set(T850_VCPKG_MANIFEST_DIR ${CMAKE_BINARY_DIR}/vcpkg-macos-manifest)
+			set(T850_VCPKG_MANIFEST_NAME "t850-macos-deps")
+			set(T850_VCPKG_SDL3_FEATURES "\"vulkan\"")
+			# Native Metal backend: HLSL -> SPIR-V -> MSL through SPIRV-Cross.
+			set(T850_VCPKG_SPIRV_CROSS_DEP "    \"spirv-cross\",\n")
+			set(T850_VCPKG_IMGUI_EXTRA_FEATURE ", \"metal-binding\"")
+		else()
+			set(T850_VCPKG_SPIRV_CROSS_DEP "")
+			set(T850_VCPKG_IMGUI_EXTRA_FEATURE "")
+			set(T850_VCPKG_MANIFEST_DIR ${CMAKE_BINARY_DIR}/vcpkg-linux-manifest)
+			set(T850_VCPKG_MANIFEST_NAME "t850-steamdeck-deps")
+			set(T850_VCPKG_SDL3_FEATURES "\"vulkan\", \"wayland\", \"x11\"")
+		endif()
+		file(MAKE_DIRECTORY ${T850_VCPKG_MANIFEST_DIR})
+		set(T850_VCPKG_OVERLAY_ARGS "")
+		if(NOT APPLE)
+			set(T850_VCPKG_LINUX_OVERLAY_DIR ${CMAKE_BINARY_DIR}/vcpkg-linux-overlays)
+			file(MAKE_DIRECTORY ${T850_VCPKG_LINUX_OVERLAY_DIR})
+			file(COPY ${T850_VCPKG_SOURCE_DIR}/ports/imgui DESTINATION ${T850_VCPKG_LINUX_OVERLAY_DIR})
+			file(READ ${T850_VCPKG_LINUX_OVERLAY_DIR}/imgui/vcpkg.json T850_IMGUI_PORT_JSON)
+			string(REPLACE
 "        \"sdl3\""
 "        {
           \"name\": \"sdl3\",
           \"default-features\": false,
           \"features\": [\"vulkan\", \"wayland\", \"x11\"]
         }"
-			T850_IMGUI_PORT_JSON "${T850_IMGUI_PORT_JSON}")
-		file(WRITE ${T850_VCPKG_LINUX_OVERLAY_DIR}/imgui/vcpkg.json "${T850_IMGUI_PORT_JSON}")
-		set(T850_VCPKG_LINUX_EDITOR_DEPS "")
-		if(T850_BUILD_EDITOR)
-			set(T850_VCPKG_LINUX_EDITOR_DEPS ",\n    \"imguizmo\"")
+				T850_IMGUI_PORT_JSON "${T850_IMGUI_PORT_JSON}")
+			file(WRITE ${T850_VCPKG_LINUX_OVERLAY_DIR}/imgui/vcpkg.json "${T850_IMGUI_PORT_JSON}")
+			set(T850_VCPKG_OVERLAY_ARGS --overlay-ports=${T850_VCPKG_LINUX_OVERLAY_DIR})
 		endif()
-		file(WRITE ${T850_VCPKG_LINUX_MANIFEST_DIR}/vcpkg.json
+		set(T850_VCPKG_EDITOR_DEPS "")
+		if(T850_BUILD_EDITOR)
+			set(T850_VCPKG_EDITOR_DEPS ",\n    \"imguizmo\"")
+		endif()
+		file(WRITE ${T850_VCPKG_MANIFEST_DIR}/vcpkg.json
 "{
-  \"name\": \"t850-steamdeck-deps\",
+  \"name\": \"${T850_VCPKG_MANIFEST_NAME}\",
   \"version-string\": \"0\",
   \"dependencies\": [
     \"draco\",
     \"glslang\",
     \"joltphysics\",
     \"recastnavigation\",
-    \"vulkan-headers\",
+${T850_VCPKG_SPIRV_CROSS_DEP}    \"vulkan-headers\",
     \"vulkan-loader\",
     \"vulkan-memory-allocator\",
     {
       \"name\": \"sdl3\",
       \"default-features\": false,
-      \"features\": [\"vulkan\", \"wayland\", \"x11\"]
+      \"features\": [${T850_VCPKG_SDL3_FEATURES}]
     },
     {
       \"name\": \"imgui\",
-      \"features\": [\"docking-experimental\", \"vulkan-binding\", \"opengl3-binding\", \"sdl3-binding\"]
-    }${T850_VCPKG_LINUX_EDITOR_DEPS}
+      \"features\": [\"docking-experimental\", \"vulkan-binding\", \"opengl3-binding\", \"sdl3-binding\"${T850_VCPKG_IMGUI_EXTRA_FEATURE}]
+    }${T850_VCPKG_EDITOR_DEPS}
   ]
 }
 ")
-		message(STATUS "Installing vcpkg packages for ${T850_ARCH} via manifest: ${T850_VCPKG_LINUX_MANIFEST_DIR}")
+		message(STATUS "Installing vcpkg packages for ${T850_ARCH} via manifest: ${T850_VCPKG_MANIFEST_DIR}")
 		t850_execute_process("vcpkg install"
 			COMMAND ${T850_VCPKG_EXE} install
-				--x-manifest-root=${T850_VCPKG_LINUX_MANIFEST_DIR}
+				--x-manifest-root=${T850_VCPKG_MANIFEST_DIR}
 				--x-install-root=${T850_VCPKG_SOURCE_DIR}/installed
-				--overlay-ports=${T850_VCPKG_LINUX_OVERLAY_DIR}
+				${T850_VCPKG_OVERLAY_ARGS}
 				--triplet=${T850_VCPKG_STATIC_TRIPLET}
 				--host-triplet=${T850_VCPKG_STATIC_TRIPLET}
 				--no-print-usage
@@ -278,6 +410,11 @@ endfunction()
 t850_ensure_vcpkg()
 
 list(APPEND CMAKE_PREFIX_PATH ${T850_VCPKG_STATIC})
+if(T850_PLATFORM_IOS)
+	# CMake's iOS cross-compile mode roots find_package() in the SDK sysroot; add the
+	# arm64-ios vcpkg tree so Config packages (Jolt, SDL3, draco, imgui, Recast) resolve.
+	list(APPEND CMAKE_FIND_ROOT_PATH ${T850_VCPKG_STATIC})
+endif()
 set(CMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO Release)
 set(CMAKE_MAP_IMPORTED_CONFIG_MINSIZEREL Release)
 if(WIN32 AND T850_ARCH STREQUAL "x64")
@@ -291,12 +428,24 @@ if(WIN32 AND T850_ARCH STREQUAL "x64")
 endif()
 find_package(Jolt CONFIG REQUIRED)
 find_package(recastnavigation CONFIG REQUIRED)
-if(T850_PLATFORM_STEAM_DECK)
-	find_package(Vulkan REQUIRED)
+if(T850_PLATFORM_SDL_VULKAN)
+	if(NOT T850_METAL_NATIVE_ONLY)
+		find_package(Vulkan REQUIRED)
+		find_package(glslang CONFIG REQUIRED)
+	endif()
 	find_package(SDL3 CONFIG REQUIRED)
 	find_package(draco CONFIG REQUIRED)
-	find_package(glslang CONFIG REQUIRED)
 	find_package(imgui CONFIG REQUIRED)
+	if(TARGET imgui::imgui)
+		# vcpkg exports imgui's iOS "-framework OpenGLES" dependency as two list items
+		# ("-framework;OpenGLES"), which the Ninja link rule mis-emits as "-framework -framework
+		# OpenGLES"; re-join it into the single-string form CMake emits as "-framework OpenGLES".
+		get_target_property(T850_IMGUI_LINK_LIBS imgui::imgui INTERFACE_LINK_LIBRARIES)
+		if(T850_IMGUI_LINK_LIBS)
+			string(REPLACE "-framework;OpenGLES" "-framework OpenGLES" T850_IMGUI_LINK_LIBS "${T850_IMGUI_LINK_LIBS}")
+			set_target_properties(imgui::imgui PROPERTIES INTERFACE_LINK_LIBRARIES "${T850_IMGUI_LINK_LIBS}")
+		endif()
+	endif()
 	if(T850_BUILD_EDITOR)
 		find_package(imguizmo CONFIG REQUIRED)
 	endif()
@@ -336,7 +485,17 @@ function(t850_apply_common target)
 		target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS GLEW_STATIC)
 	else()
 		target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-		target_compile_definitions(${target} PRIVATE T850_STEAM_DECK=1)
+		if(APPLE)
+			target_compile_definitions(${target} PRIVATE T850_PLATFORM_MACOS=1)
+			if(T850_PLATFORM_IOS)
+				target_compile_definitions(${target} PRIVATE T850_PLATFORM_IOS=1)
+			endif()
+		else()
+			target_compile_definitions(${target} PRIVATE T850_STEAM_DECK=1)
+		endif()
+		if(T850_METAL_NATIVE_ONLY)
+			target_compile_definitions(${target} PRIVATE T850_METAL_NATIVE_ONLY=1)
+		endif()
 	endif()
 
 	if(T850_ARCH STREQUAL "x86")
@@ -366,6 +525,15 @@ function(t850_apply_app target)
 	t850_apply_common(${target})
 	t850_apply_runtime_output(${target})
 	target_compile_definitions(${target} PRIVATE _CONSOLE)
+	if(T850_PLATFORM_IOS)
+		set_target_properties(${target} PROPERTIES
+			MACOSX_BUNDLE TRUE
+			MACOSX_BUNDLE_INFO_PLIST "${T850_IOS_INFO_PLIST}"
+			MACOSX_BUNDLE_BUNDLE_NAME "T850 DayScene"
+			MACOSX_BUNDLE_GUI_IDENTIFIER "com.t850.dayscene"
+			MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+			MACOSX_BUNDLE_BUNDLE_VERSION "1")
+	endif()
 	target_include_directories(${target} PRIVATE
 		${T850_SOURCE_DIR}/Librerias/tinyxml2/include
 		${T850_SOURCE_DIR}/DayScene
@@ -411,16 +579,48 @@ function(t850_apply_app target)
 		target_link_libraries(${target} PRIVATE
 			Framework
 			SDL3::SDL3
-			Vulkan::Vulkan
-			draco::draco
-			glslang::glslang
-			glslang::SPIRV
-			glslang::glslang-default-resource-limits)
+			draco::draco)
+		if(NOT T850_METAL_NATIVE_ONLY)
+			target_link_libraries(${target} PRIVATE
+				Vulkan::Vulkan
+				glslang::glslang
+				glslang::SPIRV
+				glslang::glslang-default-resource-limits)
+		endif()
 	endif()
 endfunction()
 
 function(t850_stage_runtime target)
 	cmake_parse_arguments(ARG "COPY_DRACO" "" "" ${ARGN})
+
+	if(T850_PLATFORM_IOS)
+		# iOS app bundles are read-only and self-contained: copy the real assets into
+		# DayScene.app/<Asset> instead of symlinking them (as on macOS/Linux).
+		foreach(asset Shaders Models Fonts Textures Scenes Layouts)
+			add_custom_command(TARGET ${target} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+					${T850_SOURCE_DIR}/Assets/${asset}
+					$<TARGET_FILE_DIR:${target}>/${asset}
+				COMMENT "Staging iOS bundle asset ${asset}"
+				VERBATIM)
+		endforeach()
+		# The iOS bundle ships its own default configuration (not the desktop/Windows
+		# launcher state in the source-root config.json); CLI arguments override it.
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${T850_SOURCE_DIR}/cmake/ios/config.json $<TARGET_FILE_DIR:${target}>
+			VERBATIM)
+		# Ad-hoc sign the staged bundle so it installs on simulator/device without Xcode.
+		# Re-sign with a development identity for on-device deployment:
+		#   codesign --force --sign "Apple Development: ..." DayScene.app
+		find_program(T850_CODESIGN_EXECUTABLE codesign)
+		if(T850_CODESIGN_EXECUTABLE AND T850_IOS_ADHOC_SIGN)
+			add_custom_command(TARGET ${target} POST_BUILD
+				COMMAND ${T850_CODESIGN_EXECUTABLE} --force --sign - $<TARGET_FILE_DIR:${target}>
+				COMMENT "Ad-hoc signing iOS bundle ${target}.app"
+				VERBATIM)
+		endif()
+		return()
+	endif()
 
 	foreach(asset Shaders Models Fonts Textures Scenes Layouts)
 		add_custom_command(TARGET ${target} POST_BUILD

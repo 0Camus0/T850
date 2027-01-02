@@ -1828,13 +1828,21 @@ void main(){
 		gl_FragColor = texture2D(tex0,coords);
 	#endif
 }
+#elif defined(DEPTH_PRE_PASS)
+void main(){
+	#ifdef ES_30
+		colorOut = vec4(0.0, 0.0, 0.0, 1.0);
+	#else
+		gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+	#endif
+}
 #elif defined(FSQUAD_2_TEX)
 uniform mediump sampler2D tex0;
 uniform mediump sampler2D tex1;
 void main(){
 	lowp vec2 coords = vecUVCoords;
 	coords.y = 1.0 - coords.y;
-	
+
 	#ifdef ES_30
 		colorOut = texture(tex0,coords) + texture(tex1,coords);
 	#else

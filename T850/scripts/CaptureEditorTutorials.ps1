@@ -30,6 +30,7 @@ foreach ($step in $Steps) {
     $process = $null
     try {
         $process = Start-Process $executable -WorkingDirectory $directory -ArgumentList $arguments -PassThru
+        $null = $process.Handle
         if (-not $process.WaitForExit(120000)) { throw "Tutorial capture timed out: $step" }
         $text = Get-Content (Join-Path $directory $log) -Raw
         if ($process.ExitCode -ne 0 -or $text -match '\[ERROR\]' -or $text -notmatch "\[TutorialCapture\] Ready $step") { throw "Tutorial capture failed: $log" }

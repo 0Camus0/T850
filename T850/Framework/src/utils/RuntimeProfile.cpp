@@ -1,12 +1,14 @@
 #include <pch.h>
 
 #include <utils/RuntimeProfile.h>
+#include <utils/Log.h>
 #include <Config.h>
 #include <core/Config.h>
 #include <scene/SceneDescriptor.h>
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 #include <sstream>
 
 #if defined(OS_WINDOWS)
@@ -43,6 +45,10 @@ namespace t850 {
       return "android";
 #elif defined(OS_WINDOWS)
       return "windows";
+#elif defined(OS_IOS)
+      return "ios";
+#elif defined(OS_MAC)
+      return "macos";
 #elif defined(OS_LINUX)
       return "linux";
 #else
@@ -146,6 +152,8 @@ namespace t850 {
 
     std::string RecommendedProfile(const RuntimeProfileInfo& info) {
       if (g_config.sceneProfile.size()) return g_config.sceneProfile;
+      if (info.platform == "macos") return "macos";
+      if (info.platform == "ios") return "ios";
       if (info.platform == "android") {
         if (info.gpuFamily == "mali-g700") return "android/mali-g700";
         if (info.gpuFamily == "mali-g600") return "android/mali-g600";
@@ -156,6 +164,97 @@ namespace t850 {
       if (info.architecture == "arm64") return "pc/arm64";
       if (info.architecture == "x64") return "pc/x64";
       return "pc/base";
+    }
+
+    // Platform default target name used when g_config.target is empty; deliberately ignores
+    // g_config.sceneProfile so --sceneProfile never changes the pipeline target.
+    std::string DefaultProfileTargetName(const RuntimeProfileInfo& info) {
+      const std::string platform = Lower(info.platform);
+      if (platform == "macos") return "macos";
+      if (platform == "ios") return "ios";
+      if (platform == "android") {
+        if (info.gpuFamily == "mali-g700") return "android/mali-g700";
+        if (info.gpuFamily == "mali-g600") return "android/mali-g600";
+        if (info.gpuFamily == "adreno-800") return "android/adreno-800";
+        if (info.gpuFamily == "adreno-700") return "android/adreno-700";
+        return "android/default";
+      }
+      if (info.architecture == "arm64") return "pc/arm64";
+      if (info.architecture == "x64") return "pc/x64";
+      return "pc/base";
+    }
+
+    // Running platform -> fallback scene-profile platform. Keyed on the runtime platform,
+    // not on RecommendedProfile()'s target row. Empty means no fallback.
+    std::string SceneProfileFallbackPlatform(const std::string& runtimePlatform) {
+      struct FallbackEntry { const char* platform; const char* fallback; };
+      static const FallbackEntry kFallbacks[] = {
+        {"macos", "windows"},
+        {"ios", "windows"},
+        {"linux", "windows"},
+      };
+      const std::string platform = Lower(runtimePlatform);
+      for (const auto& entry : kFallbacks) {
+        if (platform == entry.platform) return entry.fallback;
+      }
+      return {};
+    }
+
+    uint32_t ColorFormatBytesPerPixel(const std::string& formatName) {
+      const std::string format = Lower(formatName);
+      if (format == "rgba8" || format == "rgb8" || format == "bgra8") return 4;
+      if (format == "rgba16f") return 8;
+      if (format == "rgba32f") return 16;
+      if (format == "r8") return 1;
+      if (format == "f16") return 2;
+      if (format == "f32") return 4;
+      if (format == "rg11b10f" || format == "rg11b10float" ||
+          format == "rgb9e5" || format == "rgb9e5float" ||
+          format == "rgb10a2" || format == "rgb10a2unorm") return 8;
+      return 0;
+    }
+
+    ProfileGpuLimits AppleTargetLimits(uint32_t maxColorBytesPerPixel) {
+      ProfileGpuLimits limits;
+      limits.argumentBufferTier = 1;
+      limits.maxColorAttachments = 7;
+      limits.maxColorBytesPerPixel = maxColorBytesPerPixel;
+      limits.maxSamplersPerStage = 16;
+      limits.maxTexturesPerStage = 31;
+      limits.maxBuffersPerStage = 31;
+      limits.maxThreadgroupMemoryBytes = 16384;
+      limits.maxBufferLengthBytes = 64ull * 1024ull * 1024ull;
+      return limits;
+    }
+
+    std::string JoinValues(const std::vector<std::string>& values, const char* separator) {
+      std::string out;
+      for (const auto& value : values) {
+        if (!out.empty()) out += separator;
+        out += value;
+      }
+      return out;
+    }
+
+    std::string FormatRequiredLimits(const ProfileGpuLimits& limits) {
+      std::ostringstream out;
+      bool any = false;
+      auto append = [&](const char* name, uint64_t value) {
+        if (value == 0) return;
+        if (any) out << ' ';
+        out << name << ">=" << value;
+        any = true;
+      };
+      // Keep the Apple target summary fields in a stable order.
+      append("maxColorAttachments", limits.maxColorAttachments);
+      append("maxColorBytesPerPixel", limits.maxColorBytesPerPixel);
+      append("maxSamplersPerStage", limits.maxSamplersPerStage);
+      append("maxTexturesPerStage", limits.maxTexturesPerStage);
+      append("maxBuffersPerStage", limits.maxBuffersPerStage);
+      append("maxThreadgroupMemoryBytes", limits.maxThreadgroupMemoryBytes);
+      append("maxBufferLengthBytes", limits.maxBufferLengthBytes);
+      append("argumentBufferTier", limits.argumentBufferTier);
+      return any ? out.str() : std::string("none");
     }
 
     bool StringFieldMatches(const std::string& required, const std::string& actual) {
@@ -244,6 +343,20 @@ namespace t850 {
       {"Android Adreno 800", "android/adreno-800", "android", "", "adreno-800"},
       {"Android Mali G600", "android/mali-g600", "android", "", "mali-g600"},
       {"Android Mali G700", "android/mali-g700", "android", "", "mali-g700"},
+      {"macOS", "macos", "macos", "", "",
+       {}, // layouts: default fallback (the shared 36 B/px gbuffer)
+       {}, // default texture format policy
+       {"FS_Mesh", "FS_Quad"}, // target shaders under Shaders/targets/macos/
+       "", // any backend
+       {"auto", "metal", "spirv"},
+       AppleTargetLimits(36)},
+      {"iOS", "ios", "ios", "", "",
+       {{"gbuffer", {"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA8", "RGBA8", "RGBA8"}}},
+       {}, // default texture format policy
+       {"FS_Mesh", "FS_Quad"}, // target shaders under Shaders/targets/ios/
+       "metal",
+       {"auto", "metal"},
+       AppleTargetLimits(32)},
     };
     return targets;
   }
@@ -254,6 +367,163 @@ namespace t850 {
       if (targets[i].name == name) return i;
     }
     return 0;
+  }
+
+  int FindProfileTargetIndexByName(const std::string& name) {
+    const auto& targets = GetProfileTargets();
+    const std::string lowered = Lower(name);
+    for (int i = 0; i < (int)targets.size(); ++i) {
+      if (Lower(targets[i].name) == lowered) return i;
+    }
+    return -1;
+  }
+
+  const std::vector<ProfileRenderTargetLayoutDesc>& GetDefaultRenderTargetLayouts() {
+    static const std::vector<ProfileRenderTargetLayoutDesc> layouts = {
+      {"gbuffer", {"RGBA8", "RGBA16F", "RGBA8", "RGBA8", "RGBA16F", "RGBA8", "RGBA8"}},
+    };
+    return layouts;
+  }
+
+  bool ResolveProfileRenderTargetLayout(const ProfileTargetDesc& target,
+                                        const std::string& layoutName,
+                                        ProfileRenderTargetLayoutDesc& out,
+                                        std::string* diagnostic) {
+    const std::string lowered = Lower(layoutName);
+    for (const auto& layout : target.layouts) {
+      if (Lower(layout.name) == lowered) {
+        out = layout;
+        if (diagnostic) diagnostic->clear();
+        return true;
+      }
+    }
+    for (const auto& layout : GetDefaultRenderTargetLayouts()) {
+      if (Lower(layout.name) == lowered) {
+        out = layout;
+        if (diagnostic) diagnostic->clear();
+        return true;
+      }
+    }
+    out = {};
+    if (diagnostic) {
+      *diagnostic = "Unknown render target layout '" + layoutName + "' for target '" +
+                    (target.name.empty() ? std::string("<unnamed>") : target.name) + "'";
+    }
+    return false;
+  }
+
+  bool ResolveProfileRenderTargetLayout(const std::string& layoutName,
+                                        ProfileRenderTargetLayoutDesc& out,
+                                        std::string* diagnostic) {
+    return ResolveProfileRenderTargetLayout(GetActiveProfileTarget(), layoutName, out, diagnostic);
+  }
+
+  std::string CheckProfileGpuLimits(const ProfileGpuLimits& required, const ProfileGpuLimits& available) {
+    std::ostringstream failures;
+    bool any = false;
+    auto check = [&](const char* field, uint64_t needed, uint64_t have) {
+      if (needed == 0 || have >= needed) return;
+      if (any) failures << "; ";
+      failures << "limit=" << field << " needed=" << needed << " available=" << have;
+      any = true;
+    };
+    check("argumentBufferTier", required.argumentBufferTier, available.argumentBufferTier);
+    check("maxColorAttachments", required.maxColorAttachments, available.maxColorAttachments);
+    check("maxColorBytesPerPixel", required.maxColorBytesPerPixel, available.maxColorBytesPerPixel);
+    check("maxSamplersPerStage", required.maxSamplersPerStage, available.maxSamplersPerStage);
+    check("maxTexturesPerStage", required.maxTexturesPerStage, available.maxTexturesPerStage);
+    check("maxBuffersPerStage", required.maxBuffersPerStage, available.maxBuffersPerStage);
+    check("maxThreadgroupMemoryBytes", required.maxThreadgroupMemoryBytes, available.maxThreadgroupMemoryBytes);
+    check("maxBufferLengthBytes", required.maxBufferLengthBytes, available.maxBufferLengthBytes);
+    return failures.str();
+  }
+
+  bool ValidateProfileTargetForBackend(const ProfileTargetDesc& target,
+                                       const std::string& hostPlatform,
+                                       const std::string& backend,
+                                       const std::string& shaderFlow,
+                                       std::string* diagnostic) {
+    const std::string targetName = target.name.empty() ? target.platform : target.name;
+    const std::string targetPlatform = Lower(target.platform.empty() ? target.name : target.platform);
+    const std::string host = Lower(hostPlatform);
+    const std::string backendName = Lower(backend);
+    const std::string flowRaw = Lower(shaderFlow);
+    const std::string flow = flowRaw.empty() ? std::string("auto") : flowRaw;
+
+    auto fail = [&](const std::string& message) {
+      if (diagnostic) *diagnostic = message;
+      return false;
+    };
+
+    if ((targetPlatform == "macos" || targetPlatform == "ios") && host != "macos" && host != "ios") {
+      return fail("target='" + targetName + "' backend='" + backendName + "' flow='" + flow +
+                  "' is not supported on platform '" + host + "' (Apple target)");
+    }
+    if (!target.backend.empty() && backendName != Lower(target.backend)) {
+      return fail("target='" + targetName + "' backend='" + backendName + "' flow='" + flow +
+                  "' requires backend '" + target.backend + "'");
+    }
+    if (!target.shaderFlows.empty()) {
+      bool allowed = false;
+      for (const auto& candidate : target.shaderFlows) {
+        if (Lower(candidate) == flow) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) {
+        std::string allowedList;
+        for (const auto& candidate : target.shaderFlows) {
+          if (!allowedList.empty()) allowedList += ", ";
+          allowedList += Lower(candidate);
+        }
+        std::string message = "target='" + targetName + "' backend='" + backendName + "' flow='" + flow +
+                              "' is not supported by target '" + targetName + "' (allowed: " + allowedList;
+        if (targetPlatform == "ios") message += "; HLSL does not pack emissive";
+        message += ")";
+        return fail(message);
+      }
+    }
+    if (diagnostic) diagnostic->clear();
+    return true;
+  }
+
+  const ProfileTargetDesc& GetActiveProfileTarget() {
+    const auto& targets = GetProfileTargets();
+    const RuntimeProfileInfo& runtime = GetRuntimeProfileInfo();
+    const std::string requested = g_config.target.empty() ? std::string("auto") : g_config.target;
+    int index = -1;
+    if (!g_config.target.empty()) {
+      index = FindProfileTargetIndexByName(Lower(g_config.target));
+    } else {
+      index = FindProfileTargetIndexByName(DefaultProfileTargetName(runtime));
+    }
+    if (index < 0 || index >= (int)targets.size()) index = 0;
+    const ProfileTargetDesc& target = targets[(size_t)index];
+
+    static std::once_flag s_selectionLogOnce;
+    std::call_once(s_selectionLogOnce, [&]() {
+      ProfileRenderTargetLayoutDesc layout;
+      ResolveProfileRenderTargetLayout(target, "gbuffer", layout, nullptr);
+      uint32_t bytesPerPixel = 0;
+      for (const auto& format : layout.colorFormats) bytesPerPixel += ColorFormatBytesPerPixel(format);
+      const std::string flows = target.shaderFlows.empty() ? std::string("any") : JoinValues(target.shaderFlows, ",");
+      const std::string limits = FormatRequiredLimits(target.requiredLimits);
+      T8_LOG_INFO("[Profile] target='%s' requested='%s' platform=%s arch=%s gbuffer='%s'(%zu colors, %u B/px) "
+                  "shaders=%s backend=%s flows=%s limits=%s",
+                  target.name.c_str(),
+                  requested.c_str(),
+                  runtime.platform.c_str(),
+                  runtime.architecture.c_str(),
+                  layout.name.c_str(),
+                  layout.colorFormats.size(),
+                  (unsigned)bytesPerPixel,
+                  target.targetShaders.empty() ? "shared" : "target",
+                  target.backend.empty() ? "any" : target.backend.c_str(),
+                  flows.c_str(),
+                  limits.c_str());
+    });
+    return target;
   }
 
   int DefaultProfileTargetIndex() {
@@ -274,43 +544,81 @@ namespace t850 {
     profile.gpu_family = target.gpuFamily;
   }
 
-  int ScoreSceneProfileMatch(const SandboxProfileDesc& profile, const std::string& modelKey) {
-    const RuntimeProfileInfo& runtime = GetRuntimeProfileInfo();
-    if (!profile.model.empty()) {
-      std::string profileModel = Lower(profile.model);
-      std::replace(profileModel.begin(), profileModel.end(), '\\', '/');
-      size_t slash = profileModel.find_last_of('/');
-      if (slash != std::string::npos) profileModel = profileModel.substr(slash + 1);
-      if (!modelKey.empty() && profileModel != Lower(modelKey)) return -1;
-    }
+  namespace {
+    int ScoreSceneProfileMatchWithRuntime(const SandboxProfileDesc& profile,
+                                          const RuntimeProfileInfo& runtime,
+                                          const std::string& modelKey,
+                                          bool* usedFallback) {
+      if (usedFallback) *usedFallback = false;
+      if (!profile.model.empty()) {
+        std::string profileModel = Lower(profile.model);
+        std::replace(profileModel.begin(), profileModel.end(), '\\', '/');
+        size_t slash = profileModel.find_last_of('/');
+        if (slash != std::string::npos) profileModel = profileModel.substr(slash + 1);
+        if (!modelKey.empty() && profileModel != Lower(modelKey)) return -1;
+      }
 
-    if (!g_config.sceneProfile.empty()) {
-      if (Lower(profile.name) != Lower(g_config.sceneProfile)) return -1;
-      int score = 100000;
-      if (!profile.model.empty()) score += 4;
+      if (!g_config.sceneProfile.empty()) {
+        if (Lower(profile.name) != Lower(g_config.sceneProfile)) return -1;
+        int score = 100000;
+        if (!profile.model.empty()) score += 4;
+        if (!profile.platform.empty()) score += 16;
+        if (!profile.architecture.empty()) score += 8;
+        if (!profile.gpu_family.empty()) score += 32;
+        if (!profile.gpu_name_contains.empty()) score += 24;
+        score += ExactProfileTargetBonus(profile);
+        return score;
+      }
+
+      const std::string runtimePlatform = Lower(runtime.platform);
+      const std::string fallbackPlatform = SceneProfileFallbackPlatform(runtimePlatform);
+      const bool platformSpecified = !profile.platform.empty();
+      const std::string profilePlatform = Lower(profile.platform);
+      bool viaFallback = false;
+
+      if (platformSpecified && profilePlatform != runtimePlatform) {
+        // Fallback acceptance: platform-only Windows profile on macOS/iOS/Linux. Its
+        // architecture is ignored (e.g. pc/x64 runs on an arm64 Mac) and GPU selectors
+        // must be absent.
+        if (fallbackPlatform.empty() || profilePlatform != fallbackPlatform) return -1;
+        if (!profile.gpu_family.empty() || !profile.gpu_name_contains.empty()) return -1;
+        viaFallback = true;
+      } else {
+        if (!StringFieldMatches(profile.architecture, runtime.architecture)) return -1;
+        if (!StringFieldMatches(profile.gpu_family, runtime.gpuFamily)) return -1;
+        if (!profile.gpu_name_contains.empty() && !Contains(runtime.gpuName, profile.gpu_name_contains)) return -1;
+      }
+
+      int score = profile.model.empty() ? 0 : 4;
       if (!profile.platform.empty()) score += 16;
       if (!profile.architecture.empty()) score += 8;
       if (!profile.gpu_family.empty()) score += 32;
       if (!profile.gpu_name_contains.empty()) score += 24;
-      score += ExactProfileTargetBonus(profile);
+      if (!profile.name.empty()) {
+        if (profile.name == runtime.recommendedProfile) score += 64;
+        else score += 2;
+        score += ExactProfileTargetBonus(profile);
+      }
+      if (viaFallback) {
+        score += 500000;
+        if (usedFallback) *usedFallback = true;
+      } else if (platformSpecified && !fallbackPlatform.empty()) {
+        // Only tier platforms that have a fallback platform; Windows/Android/Web keep
+        // their exact existing scores and ordering.
+        score += 1000000;
+      }
       return score;
     }
+  }
 
-    if (!StringFieldMatches(profile.platform, runtime.platform)) return -1;
-    if (!StringFieldMatches(profile.architecture, runtime.architecture)) return -1;
-    if (!StringFieldMatches(profile.gpu_family, runtime.gpuFamily)) return -1;
-    if (!profile.gpu_name_contains.empty() && !Contains(runtime.gpuName, profile.gpu_name_contains)) return -1;
+  int ScoreSceneProfileMatchForRuntime(const SandboxProfileDesc& profile,
+                                       const RuntimeProfileInfo& runtime,
+                                       const std::string& modelKey,
+                                       bool* usedFallback) {
+    return ScoreSceneProfileMatchWithRuntime(profile, runtime, modelKey, usedFallback);
+  }
 
-    int score = profile.model.empty() ? 0 : 4;
-    if (!profile.platform.empty()) score += 16;
-    if (!profile.architecture.empty()) score += 8;
-    if (!profile.gpu_family.empty()) score += 32;
-    if (!profile.gpu_name_contains.empty()) score += 24;
-    if (!profile.name.empty()) {
-      if (profile.name == ActiveProfileName()) score += 64;
-      else score += 2;
-      score += ExactProfileTargetBonus(profile);
-    }
-    return score;
+  int ScoreSceneProfileMatch(const SandboxProfileDesc& profile, const std::string& modelKey, bool* usedFallback) {
+    return ScoreSceneProfileMatchForRuntime(profile, GetRuntimeProfileInfo(), modelKey, usedFallback);
   }
 }

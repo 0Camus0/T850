@@ -441,13 +441,51 @@ function Test-BallTextureManifest {
     # Run it as a child process: `exit` inside a dot-sourced/piped script does not reliably reach
     # $LASTEXITCODE in the caller, and this check lives or dies by that exit code.
     $shell = (Get-Process -Id $PID).Path
-    $output = @(& $shell -NoProfile -File $script -SkipDisk 2>&1 | ForEach-Object { [string]$_ })
-    $exitCode = $LASTEXITCODE
+    $savedErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = @(& $shell -NoProfile -File $script -SkipDisk 2>&1 | ForEach-Object { [string]$_ })
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $savedErrorActionPreference
+    }
     Assert-True ($exitCode -eq 0) "check_ball_textures.ps1 -SkipDisk exited ${exitCode}`n$($output -join [Environment]::NewLine)"
     Write-Output ($output | Select-Object -Last 1)
 }
 
 Test-BallTextureManifest
+
+function Test-ReleasePackageValidation {
+    $script = Join-Path $PSScriptRoot 'ValidateReleasePackages.ps1'
+    Assert-True (Test-Path -LiteralPath $script) 'ValidateReleasePackages.ps1 is missing'
+    $root = Join-Path ([IO.Path]::GetTempPath()) ("T850 package validation test " + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($root)
+    $packages = @(
+        @{ Name = 'T850-x64-Release.zip'; Error = 'No Windows release ZIPs were found.' },
+        @{ Name = 'T850-Web-Release.zip'; Error = 'Expected one WebAssembly release ZIP, found 0.' },
+        @{ Name = 'T850-macOS-arm64-Release.zip'; Error = 'Expected one macOS release ZIP, found 0.' },
+        @{ Name = 'T850-iOS-Simulator-Release.zip'; Error = 'Expected one iOS Simulator release ZIP, found 0.' },
+        @{ Name = 'T850-iOS-Device-Release-1.0-unsigned.zip'; Error = 'Expected one unsigned iOS device release ZIP, found 0.' }
+    )
+    try {
+        foreach ($missing in $packages) {
+            $directory = Join-Path $root $missing.Name
+            [void][IO.Directory]::CreateDirectory($directory)
+            foreach ($package in $packages) {
+                if ($package.Name -eq $missing.Name) { continue }
+                [IO.File]::WriteAllBytes((Join-Path $directory $package.Name), [byte[]]@(0))
+            }
+            $message = ''
+            try { & $script -ReleaseDirectory $directory | Out-Null } catch { $message = [string]$_.Exception.Message }
+            Assert-True ($message -eq $missing.Error) "Missing $($missing.Name) reported '$message' instead of '$($missing.Error)'"
+        }
+        Write-Output 'Release package validation tests PASS'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Test-ReleasePackageValidation
 
 function Test-LauncherUi([string]$Name) {
     $parseErrors = $null

@@ -10,7 +10,7 @@
 #include <video/vulkan/VulkanDeviceContext.h>
 #include <video/vulkan/VulkanUtils.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #include <utils/Log.h>
 #include <debug/RenderTrace.h>
@@ -53,6 +53,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] IB create failed res=%d", res);
       return;
     }
+    vmaSetAllocationName(allocator, m_allocation, "T850 index buffer");
     m_mappedData = allocInfo.pMappedData;
 
     if (initialData) {

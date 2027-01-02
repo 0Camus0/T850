@@ -78,13 +78,17 @@ namespace Log {
   static uint32_t GetTID() {
 #ifdef OS_WINDOWS
     return (uint32_t)GetCurrentThreadId();
+#elif defined(OS_MAC)
+    // pthread_t is an opaque pointer on macOS; the Mach thread port is a compact id.
+    return (uint32_t)pthread_mach_thread_np(pthread_self());
 #else
     return (uint32_t)pthread_self();
 #endif
   }
 
   static size_t GetProcessRAM_MB() {
-#if defined(OS_ANDROID) || defined(__EMSCRIPTEN__)
+#if defined(OS_ANDROID) || defined(__EMSCRIPTEN__) || defined(OS_IOS)
+    // iOS has no /proc; Android uses logcat and Emscripten has no process status file.
     return 0;
 #elif defined(OS_WINDOWS)
     PROCESS_MEMORY_COUNTERS pmc;

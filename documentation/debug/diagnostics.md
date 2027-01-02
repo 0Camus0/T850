@@ -54,7 +54,8 @@ flowchart LR
 
 | File/class | Role |
 |---|---|
-| `Framework/include/debug/LoadingProgress.h` | Header-only loading progress state, scoped steps, snapshots, and frame callback. |
+| `Framework/include/debug/LoadingProgress.h` / `Framework/src/debug/LoadingProgress.cpp` | Loading progress state, scoped steps, snapshots, and frame callback; the `.cpp` raises the SDL quit event on desktop and calls `RequestCancel()` on Android so the header has no SDL include. |
+| `Framework/include/utils/SelfTestEvents.h` / `Framework/src/utils/SelfTestEvents.cpp` | Event pump, progress heartbeat and interruption exit codes for self-tests that run their own loops (`--compute-selftest`, `--fluid-selftest`, `--backyard-selftest`). |
 | `Framework/include/debug/RuntimeTelemetry.h` / `Framework/src/debug/RuntimeTelemetry.cpp` | Runtime frame sampling, scope timers, counters, and telemetry JSON output. |
 | `Framework/include/debug/FrameDumper.h` / `Framework/src/debug/FrameDumper.cpp` | Render-target dump, snapshot capture, snapshot replay, frame-dump triggers. |
 | `Framework/src/debug/FrameDumperIO.cpp` | Glaze JSON snapshot load/save plus legacy text snapshot parser. |
@@ -92,8 +93,36 @@ Important APIs:
 | `Complete()` | Marks total complete and forces a frame request. |
 | `GetSnapshot()` | Returns a thread-safe progress snapshot. |
 | `SetFrameCallback()` | Installs a callback for rendering/loading-frame pumping. |
+| `RequestCancel()` / `IsCancelRequested()` | Marks the current load cancelled (called from the loading frame when a quit request arrives); the next `RequestFrame()` throws `LoadingCancelled`. |
+| `SetQuitAtProgress(int)` / `ProgressEventCount()` | Hidden test hook backing `--loadingQuitAt N` and the count-only `N=0` mode. |
 
-`LoadingProgress` throttles frame callback requests to roughly 33 ms unless forced. `FrameworkImGui::ImGuiSystem` installs a callback that renders a loading frame while long tasks run, and T8ditor can format snapshots for the console/loading UI.
+`LoadingProgress` throttles frame callback requests to roughly 33 ms unless forced. `FrameworkImGui::ImGuiSystem` installs a callback that renders a loading frame while long tasks run, and T8ditor can format snapshots for the console/loading UI. On DayScene the loading frame pumps `ProcessInput()`; when a quit request (window close, Escape, SIGINT/SIGTERM) arrives during loading, `RequestCancel()` makes the next `RequestFrame()` throw `LoadingCancelled`, which `App::CreateAssets()` catches and logs `[App] Loading cancelled by quit request` instead of finishing a long map load. Shutdown still runs `DestroyAssets()` (ImGui shutdown) before `DestroyDriver()`, including when `LinuxFramework::m_inited` is already false.
+
+The hidden DayScene option `--loadingQuitAt N` (not listed in `--help`) reproduces that path deterministically: N > 0 pushes the normal `SDL_EVENT_QUIT` at the Nth progress event (or calls `RequestCancel()` on Android, which has no SDL video event queue), and N=0 counts events, logs `[LoadingProgress] progress events=K (quitAt=0)` in `Clear()`, and quits cleanly after loading. An N larger than the scene's progress-event total also quits cleanly after loading: `Clear()` logs the total and raises the normal quit once if event N was not reached. `T850/scripts/validation/test_loading_quit.py` counts a scene, samples progress indices and checks exit 0, `[App] Loading cancelled by quit request`, `ImGuiSystem] Shutdown complete`, `[Vulkan] Driver destroyed`, and no VMA leak report/assertion. Its options: `--exe-dir PATH` (default `T850/bin/macOS/Debug`), `--exe NAME` (default `DayScene`), `--api VALUE` (default `vulkan`), `--scenes "ID ..."` (default `0 1 2 3 4 5 6 7 8`), `--samples N` (default 5 progress indices per scene), `--seconds N` (default 180, the run-safe time limit per run), `--log-dir PATH` (default `T850/build/diag/loading_quit`), `--run-safe PATH` (default `T850/scripts/macos/run-safe.sh`), `--scene-arg SCENE=ARGS` (repeatable, for example `--scene-arg "2=--sceneFile Scenes/Q3/q3dm6_mod_3.t8scene"`) and `--extra-quits "SCENE=N,N ..."` for exact progress indices. Every run goes through `run-safe.sh` on macOS with the GPU lock (`T850_LOCKED` is removed from the environment). See the `t850-gpu-resource-lifetime` and `t850-crash-debugging` skills for the full procedure and ownership rules; VMA leak logging (`[Vulkan][VMA] ...` plus `vmaSetAllocationName()` names) is active in every build and reports from `VulkanDriver.cpp`.
+
+### SelfTestEvents
+
+`SelfTestEvents` (`Framework/include/utils/SelfTestEvents.h`,
+`Framework/src/utils/SelfTestEvents.cpp`) is the event pump and progress heartbeat for self-tests
+that run their own loops outside `RootFramework::UpdateApplication()`:
+`--compute-selftest`, `--fluid-selftest` and `--backyard-selftest` (the WebGPU recovery self-test
+stays in the framework loop and uses `RootFramework::WasInterrupted()`/`InterruptReason()`).
+
+| API | Meaning |
+|---|---|
+| `SelfTestEvents(const char* tag)` | Installs SIGINT/SIGTERM handlers (reference-counted, restored on destruction; skipped on Emscripten) and stores the log tag (`[SelfTest]` when null). Polls SDL window-close events only when SDL video is initialized and not on Android (Android builds Framework without SDL; only signals can interrupt there). |
+| `Tick(stage, step, total)` | Call once per loop step. Remembers the position, polls events/signals every 8 calls or 100 ms, logs `<tag> progress: stage=<stage> step=N of M` at info about every 5 s (never more often), and returns true once a quit request (window close, `SDL_EVENT_QUIT`, SIGINT or SIGTERM) arrived. |
+| `Poll()` | Polls SDL events and signal flags immediately and returns whether a quit request is pending. |
+| `WaitSeconds(seconds, stage)` | Interruptible sleep in 50 ms slices with per-second progress ticks; returns true if interrupted. |
+| `QuitRequested()` / `QuitReason()` | Current quit state and reason (`SIGINT`, `SIGTERM`, `signal`, `window close`). |
+| `SetProgressInterval(seconds)` | Progress log interval (default 5 s; non-positive resets to 5 s). |
+| `LogInterrupted()` | Logs `<tag> interrupted (<reason>) at step N of M (stage: <stage>)` using the last position; no `PASS` line is printed. |
+| `InterruptedExitCode(failureCount)` / `kInterruptedExitCode` | Returns `1` when a gate already failed, otherwise `130` (`kInterruptedExitCode`; 128 + SIGINT, used for every interruption). Clean PASS/SKIP exits 0. |
+
+The self-tests that use it create a hidden window (`ApplicationDesc::hiddenWindow`,
+`SDL_WINDOW_HIDDEN`) so they still own the real Vulkan/Metal/D3D surface while running without a
+visible window. `run-safe.sh`'s own time limit exits 124; a direct SIGTERM to DayScene lets the
+test's 130 through.
 
 Common call sites include:
 
@@ -167,6 +196,10 @@ do not sum parent and child scopes or interpret a wait as active CPU execution.
 Opt-in GPU timestamp builds provide separate whole-frame and render-graph-pass
 queries for D3D12, Vulkan, and WebGPU; see the
 [GPU performance profiling workflow](../rendering/gpu-performance-profiling-workflow.md).
+Vulkan ends each GPU timestamp frame in `CompleteFrame`, immediately before
+`vkEndCommandBuffer` in both branches and after the pre-present overlay callback;
+`ClearWithColor` does not end it, so overlay GPU work is inside `gpu.frame` and
+scenes without `ClearWithColor` finish `--profileGpu`.
 Cumulative draw/triangle totals are 64-bit; normalize them by the sample count
 before comparing workloads.
 
@@ -451,7 +484,18 @@ JSON version 2 retains named scopes/counters and adds actual `cpuFrameMs`
 (not simulation `deltaMs`), startup epochs, uploads, availability and backend
 metadata. Unsupported ring/pool/driver fields are `null`, never fabricated zero.
 Existing event-counter names are preserved. Driver phase names are `gpu.encode`,
-`gpu.submit`, `gpu.present` and `gpu.gpu_wait` where the phase exists. No wait or
+`gpu.submit`, `gpu.present`, `gpu.gpu_wait` and `gpu.frame_slot_wait` where the
+phase exists. `gpu.frame_slot_wait` is the early `BaseDriver::WaitForFrameSlot()`
+wait that the Win32 and Linux framework loops run for D3D12, Vulkan and Metal
+before reading input (Android Vulkan waits in `BeginFrame()`; WebGPU has no early
+wait): it runs between telemetry frames, so the driver buffers its duration
+(`BaseDriver::RecordFrameSlotWaitTelemetry()`) and publishes it
+(`BaseDriver::PublishPendingFrameSlotWaitTelemetry()`) at the next `BeginFrame`
+with an active telemetry frame (keeping it pending across non-detailed frames and
+the offscreen benchmark fast path).
+`gpu.gpu_wait` keeps wrapping the
+wait inside `BeginFrame` and reads about zero when the early wait already served
+the frame. No wait or
 flush was added to produce a metric; implicit D3D11/GL submission is not reported
 as a separate queue-submit duration.
 
@@ -474,7 +518,16 @@ time; `asset.gltf.image_decode` is worker CPU work.
 `camera.controller.update` is the inclusive controller phase. `physics.queries`
 measures actual casts/overlaps, not all pre-physics components. Raw `gpu.draws`
 and `gpu.indices` remain intact. Per-pass and named effect/text counters identify
-where work differs; unclassified work uses `gpu.auxiliary_*`.
+where work differs; unclassified work uses `gpu.auxiliary_*`. Skipped unchanged
+shadow-depth passes increment `render.pass.shadow_kept` once per skipped pass (scene 8
+normally 1; Minecraft's four generated CSM passes once chunk streaming settles) and are
+absent from `render.pass.count`; no `render.pass.shadow_kept` on a frame means no shadow
+pass was kept that frame (for example when a light, caster, camera or quality input
+changed). The two-part shadow cache key also redraws the first still frame after a
+small-part change (for example movement stopping, a bone-pose change, or after an
+invalidation) to rebuild/store the large part; the following still frame can keep again.
+Material/mesh changes while still are caught by the large part comparison and redraw that
+frame.
 
 ### Startup attribution
 
@@ -495,7 +548,9 @@ An unreached milestone is `null`. The startup frame retains uploads and scopes:
   engine-owned creation operations. D3D11 has shader objects, not explicit PSOs;
   OpenGL reports program linking as pipeline creation.
 - `shader.cache.hits`, `.misses`, `.uncached`, and `shader.packaged.stages`:
-  provenance. Browser package-load timing does not replay offline compiler times.
+  provenance. D3D11 compute reports hits/misses like D3D12 (`cs.dxbc`);
+  Metal/Vulkan/GL compute pipelines without a disk cache report `.uncached`.
+  Browser package-load timing does not replay offline compiler times.
 
 These are infrequent resource-creation events, not per-draw API tracing or a
 measurement of time inside Dawn. Shader caches are not cleared by the harness;

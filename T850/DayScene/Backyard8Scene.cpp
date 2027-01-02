@@ -6,6 +6,7 @@
 #include <core/EngineContext.h>
 #include <imgui/DevGuiContext.h>
 #include <scene/ParticleSystem.h>
+#include <utils/DeviceInfo.h>
 #include <scene/PrimitiveManager.h>
 #include <scene/SceneDescriptor.h>
 #include <utils/Log.h>
@@ -48,6 +49,41 @@ double Backyard8Scene::s_windSpeed = -1.0;
 double Backyard8Scene::s_windHeading = 0.0;
 int Backyard8Scene::s_renderMode = -1;
 const char* Backyard8Scene::s_configPath = "Scenes/Backyard8Fluid.json";
+std::string Backyard8Scene::s_quality;
+
+bool Backyard8Scene::SetDeckQuality(const std::string& name, const char* source) {
+  t850::Backyard8DeckQuality parsed;
+  if (!t850::ParseBackyard8DeckQuality(name, parsed)) {
+    T8_LOG_ERROR("[Backyard8] %s '%s' is not 'full', 'quality', 'balanced' or 'fast'",
+                 source ? source : "--backyard8-quality", name.c_str());
+    return false;
+  }
+  s_quality = name;
+  return true;
+}
+
+void Backyard8Scene::AccumulateTiming(float deltaSeconds, int steps, bool capped,
+                                      float stepSeconds) {
+  if (deltaSeconds > 0.0f) m_timingWall += deltaSeconds;
+  m_timingSim += static_cast<float>(steps) * stepSeconds;
+  m_timingSteps += steps;
+  if (capped) ++m_timingCapped;
+  ++m_timingFrames;
+  if (m_timingWall < 5.0f) return;
+  T8_LOG_INFO("[Backyard8][timing] sim/wall = %.2f quality=%s deck=%d (%d frames), "
+              "steps %.2f/frame, capped %.0f%%, sim %.2f s / wall %.2f s",
+              m_timingWall > 0.0f ? m_timingSim / m_timingWall : 0.0f,
+              m_activeQuality.c_str(), m_deckProfileApplied ? 1 : 0, m_timingFrames,
+              m_timingFrames > 0 ? static_cast<float>(m_timingSteps) /
+                                       static_cast<float>(m_timingFrames)
+                                 : 0.0f,
+              m_timingFrames > 0 ? 100.0f * m_timingCapped /
+                                       static_cast<float>(m_timingFrames)
+                                 : 0.0f,
+              m_timingSim, m_timingWall);
+  m_timingWall = m_timingSim = 0.0f;
+  m_timingSteps = m_timingCapped = m_timingFrames = 0;
+}
 
 void Backyard8Scene::SetWind(double speed, double headingDeg) {
   s_windSpeed = speed;
@@ -62,9 +98,30 @@ Backyard8Scene::~Backyard8Scene() = default;
 
 bool Backyard8Scene::LoadFluidConfig() {
   if (m_configLoaded) return true;
-  std::string error;
-  if (!t850::LoadBackyard8FluidConfig(s_configPath, m_config, error) && !error.empty())
+  std::string error, activeQuality;
+  // Device check here, before any override: OS_ANDROID is compile-time in
+  // the loader; the Deck is a runtime probe (scene 7 / WaterTunables does
+  // the same), so a desktop Linux session must not be capped by mistake.
+  // T850_BACKYARD8_FORCE_DECK=1 forces the Deck levels for off-Deck checks;
+  // it changes only this scene's profile choice.
+  bool isSteamDeck = t850::GetDeviceInfo().steamDeck;
+#if !defined(OS_ANDROID)
+  if (const char* force = std::getenv("T850_BACKYARD8_FORCE_DECK");
+      force && std::string(force) == "1")
+    isSteamDeck = true;
+#endif
+  if (!t850::LoadBackyard8FluidConfig(s_configPath, m_config, error, s_quality, isSteamDeck,
+                                      activeQuality) &&
+      !error.empty())
     T8_LOG_ERROR("[Backyard8] Fluid config rejected: %s (using built-in defaults)", error.c_str());
+  m_activeQuality = activeQuality;
+#if defined(OS_ANDROID)
+  m_deckProfileApplied = false;
+#else
+  // full is a Deck selection with no override, so only the tuned levels count
+  // as an applied Deck profile in the timing line.
+  m_deckProfileApplied = isSteamDeck && m_activeQuality != "base" && m_activeQuality != "full";
+#endif
   m_configLoaded = true;
   if (s_startMode >= 0) m_config.scene.startMode = s_startMode;
   if (s_renderMode >= 0) m_config.particles.renderMode = s_renderMode;
@@ -142,6 +199,9 @@ void Backyard8Scene::BuildSettings(t850::PbfSettings& out) const {
 void Backyard8Scene::CreateAssets() {
   // Runs on startup (App::InitVars -> InitVars + CreateAssets) and is also what
   // BackyardScene::OnLoadScene calls on a scene transition.
+  m_pendingRestart = false;
+  m_pendingWhitewaterApply = false;
+  m_pendingWhitewaterResize = false;
   //
   // Order matters: the solver must exist BEFORE the render graph loads, because the graph
   // resolves its "particle_system" pass by name and needs the particle count to size the
@@ -412,6 +472,7 @@ bool Backyard8Scene::InitPbf() {
   // the VOF path does (slot 23, RGBA16F, width x depth over the basin footprint).
   const t850::PbfSettings& applied = m_pbf.Settings();
   if (m_waterSurfaceRT >= 0) {
+    driver->FlushGPUResources();
     driver->DestroyRT(m_waterSurfaceRT);
     m_waterSurfaceRT = -1;
   }
@@ -442,12 +503,36 @@ bool Backyard8Scene::InitPbf() {
   return true;
 }
 
+bool Backyard8Scene::RequestPbfRestart() {
+  // Queue the re-seed for the next OnUpdate so the current frame's command buffer (already
+  // recording the old surface) is submitted before the old surface RT is destroyed.
+  if (!m_pbf.IsReady()) return false;
+  m_pendingRestart = true;
+  m_reseedDelay = -1.0f;
+  return true;
+}
+
+bool Backyard8Scene::WhitewaterLayoutWouldResize() const {
+  const t850::PbfWhitewaterSettings desired = WhitewaterSettings();
+  const t850::PbfWhitewaterLayout layout = m_pbf.WhitewaterLayout();
+  return layout.diffuseCapacity != desired.maxDiffuse ||
+         layout.wetWidth != desired.wetResolution ||
+         layout.wetHeight != desired.wetResolution ||
+         layout.wetTexel != desired.wetTexel;
+}
+
 bool Backyard8Scene::ReinitializePbf() {
   // Any immediate re-seed (Restart, start-mode change, load) cancels a pending debounce.
   m_reseedDelay = -1.0f;
   if (!pFramework || !pFramework->pVideoDriver) return false;
   t850::BaseDriver* driver = pFramework->pVideoDriver;
   if (!m_configLoaded) LoadFluidConfig();
+
+  // Callers run at the start of OnUpdate, before this frame records anything. Flush every
+  // prior submission (and drain retired compute/staging) before TryInitialize releases the
+  // old solver resources and before the old surface RT is destroyed: a frame still writing
+  // or sampling it must finish first.
+  driver->FlushGPUResources();
 
   t850::PbfSettings settings;
   BuildSettings(settings);
@@ -490,11 +575,32 @@ bool Backyard8Scene::ReinitializePbf() {
 }
 
 void Backyard8Scene::ApplyStartMode() {
-  if (!m_pbf.IsReady()) return;
-  if (!ReinitializePbf()) T8_LOG_ERROR("[Backyard8] Start mode re-seed failed");
+  // Called from GUI/draw-phase controls and quick actions while frame N is being recorded;
+  // queue the re-seed for the start of the next OnUpdate instead of rebuilding in place.
+  if (!RequestPbfRestart()) return;
+  T8_LOG_INFO("[Backyard8] Start mode %d queued for the next update", s_startMode);
 }
 
 void Backyard8Scene::OnUpdate(float deltaSeconds) {
+  // Carry out GUI/quick-action requests before anything of this frame is recorded. The
+  // requested re-seed flushes the GPU before destroying the old surface RT and solver
+  // resources; a Whitewater layout change flushes before recreating its buffers.
+  if (pFramework && pFramework->pVideoDriver) {
+    if (m_pendingRestart) {
+      m_pendingRestart = false;
+      m_pendingWhitewaterApply = false;
+      m_pendingWhitewaterResize = false;
+      if (!ReinitializePbf()) T8_LOG_ERROR("[Backyard8] Re-seed failed");
+    }
+    if (m_pendingWhitewaterApply) {
+      m_pendingWhitewaterApply = false;
+      const bool resize = m_pendingWhitewaterResize;
+      m_pendingWhitewaterResize = false;
+      if (resize) pFramework->pVideoDriver->FlushGPUResources();
+      m_pbf.SetWhitewater(WhitewaterSettings());
+      RegisterParticleSystem();
+    }
+  }
   // Parent: camera, picking, GUI state, ball body integration (buoyancy is fed by the
   // VOF solver in the parent, so with PBF the balls keep their analytic model).
   BackyardScene::OnUpdate(deltaSeconds);
@@ -548,6 +654,13 @@ void Backyard8Scene::OnUpdate(float deltaSeconds) {
     m_pbfAccumulator -= kStep;
     ++steps;
   }
+  // Capped when the step budget ran out with simulated time still pending
+  // (or the incoming delta was clamped away): the sim then runs slow
+  // motion instead of the frame running long.
+  const bool capped =
+      (steps >= kMaxStepsPerFrame && m_pbfAccumulator >= kStep) ||
+      (deltaSeconds > kStep * static_cast<float>(kMaxStepsPerFrame));
+  AccumulateTiming(deltaSeconds > 0.0f ? deltaSeconds : 0.0f, steps, capped, kStep);
 
   // Anisotropic particle shapes for the screen-space depth splat, from the committed positions
   // of this frame. The water shade (both surface reconstructions) reads them.
@@ -676,8 +789,24 @@ void Backyard8Scene::DumpParticleFieldsIfRequested() {
 }
 
 void Backyard8Scene::OnDestoryScene() {
+  m_pendingRestart = false;
+  m_pendingWhitewaterApply = false;
+  m_pendingWhitewaterResize = false;
   if (pFramework && pFramework->pVideoDriver) m_pbf.Shutdown(pFramework->pVideoDriver);
   BackyardScene::OnDestoryScene();
+}
+
+// Plain app quit goes through App::DestroyAssets -> m_actualScene->DestroyAssets,
+// not through OnDestoryScene (scene transitions only), so shut the particle
+// solver down here too, before the base class tears down the render
+// container. PbfFluid::Shutdown is idempotent, so a prior OnDestoryScene
+// shutdown is safe and no live PBF resource survives driver deletion.
+void Backyard8Scene::DestroyAssets() {
+  m_pendingRestart = false;
+  m_pendingWhitewaterApply = false;
+  m_pendingWhitewaterResize = false;
+  if (pFramework && pFramework->pVideoDriver) m_pbf.Shutdown(pFramework->pVideoDriver);
+  BackyardScene::DestroyAssets();
 }
 
 namespace {
@@ -791,7 +920,7 @@ void Backyard8Scene::DrawSolverPanel(t850::DevGuiContext& gui) {
     controls.sliderInt("pbf8_max_steps", "max steps per frame", sc.maxStepsPerFrame, 1.0f, 6.0f, 1.0f);
     gui.Separator();
     if (gui.Button("Restart (re-seed the water)")) {
-      if (!ReinitializePbf()) T8_LOG_ERROR("[Backyard8] Re-seed failed");
+      RequestPbfRestart();
     }
   }
 
@@ -1221,8 +1350,10 @@ void Backyard8Scene::DrawWaterShadingPanel(t850::DevGuiContext& gui) {
     // or wetTexel change; refresh the descriptor's pool capacity and wetness map size from
     // the new layout so the render graph keeps matching the solver.
     if (solverChanged) {
-      m_pbf.SetWhitewater(WhitewaterSettings());
-      RegisterParticleSystem();
+      m_pendingWhitewaterApply = true;
+      m_pendingWhitewaterResize = m_pendingWhitewaterResize || WhitewaterLayoutWouldResize();
+      // Applied at the start of the next OnUpdate (flushes first when the layout resizes);
+      // the GUI phase must not free buffers the current frame may still reference.
     }
   }
 
@@ -1245,6 +1376,18 @@ void Backyard8Scene::DrawWaterShadingPanel(t850::DevGuiContext& gui) {
 }
 
 void Backyard8Scene::DrawGameplayGui(t850::DevGuiContext& gui) {
+  // --backyard-restart-test N: request a restart from the GUI phase every N frames, alternating
+  // Restart still (lake) and Restart + falling ball (water). The request is queued through the
+  // quick-action path and carried out at the start of the next OnUpdate.
+  if (s_restartTestFrames > 0) {
+    ++m_restartTestFrame;
+    if (m_restartTestFrame % s_restartTestFrames == 0) {
+      const bool drop = (m_restartTestToggle++ & 1) != 0;
+      T8_LOG_INFO("[Backyard8][restart-test] frame %d: requesting %s from the GUI phase (deferred)",
+                  m_restartTestFrame, drop ? "restart + falling ball" : "restart still");
+      PerformSceneQuickAction(drop ? QuickBarAction::RestartDrop : QuickBarAction::RestartStill);
+    }
+  }
 #ifdef OS_ANDROID
   (void)gui;
   m_runtimeGuiOpen = m_devGuiDrawnThisFrame;

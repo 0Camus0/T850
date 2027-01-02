@@ -32,6 +32,7 @@ public:
   void CreateAssets() override;
   void OnLoadScene() override;
   void OnDestoryScene() override;
+  void DestroyAssets() override;
   void OnUpdate(float deltaSeconds) override;
   void DrawDevGui(t850::DevGuiContext& gui) override;
   // Android: replace the inherited Backyard 7 quick bar (balls/wind) with the three
@@ -62,11 +63,27 @@ public:
   static void SetRenderMode(int mode) { s_renderMode = mode; }
   // --fluid-config <path>.
   static void SetConfigPath(const char* path) { if (path && *path) s_configPath = path; }
+  // --backyard8-quality full|quality|balanced|fast (also T850_BACKYARD8_QUALITY).
+  // Validates before the config loads; returns false for an unknown name so
+  // App can exit nonzero instead of silently falling back. full selects the
+  // unmodified base profile; quality/balanced/fast select the tuned Deck levels.
+  // The name only
+  // selects a Deck level: LoadFluidConfig applies it when GetDeviceInfo()
+  // reports a Steam Deck (or T850_BACKYARD8_FORCE_DECK=1 forces it for
+  // off-Deck checks); desktop keeps the base profile and Android
+  // keeps its android profile.
+  static bool SetDeckQuality(const std::string& name,
+                             const char* source = "--backyard8-quality");
 
 private:
   bool LoadFluidConfig();
   bool InitPbf();
   bool ReinitializePbf();
+  // Queue a PBF re-seed for the start of the next OnUpdate. GUI/quick-action callers use
+  // this instead of reinitializing in place while the current frame is already recorded.
+  bool RequestPbfRestart();
+  // True when the pending WhitewaterSettings() differs from the live solver's buffer layout.
+  bool WhitewaterLayoutWouldResize() const;
   void BuildSettings(t850::PbfSettings& out) const;
   void BuildParticleDesc();
   void RegisterParticleSystem();
@@ -104,9 +121,21 @@ private:
   static double s_windSpeed, s_windHeading;
   static int s_renderMode;
   static const char* s_configPath;
+  static std::string s_quality;  // empty = not supplied; validated by SetDeckQuality
+
+  // [Backyard8][timing] cadence: accumulate sim/wall/steps and log every
+  // 5 s of wall time on every device, so slow motion is visible off-Deck too.
+  void AccumulateTiming(float deltaSeconds, int steps, bool capped, float stepSeconds);
 
   t850::Backyard8FluidConfig m_config;
   bool m_configLoaded = false;
+  std::string m_activeQuality = "base";  // "base", "android" or a Deck level name
+  bool m_deckProfileApplied = false;
+  float m_timingWall = 0.0f;
+  float m_timingSim = 0.0f;
+  int m_timingSteps = 0;
+  int m_timingCapped = 0;
+  int m_timingFrames = 0;
   t850::ParticleSystemDesc m_particleDesc;
   t850::PbfFluid m_pbf;
   t850::PbfFluid::Diagnostics m_lastDiag;
@@ -118,6 +147,9 @@ private:
   bool m_settlePending = false;   // a resting pool was seeded: settle it before the next frame
   // Seeding sliders re-seed on release, not every frame of a drag (-1 = no pending re-seed).
   float m_reseedDelay = -1.0f;
+  bool m_pendingRestart = false;
+  bool m_pendingWhitewaterApply = false;
+  bool m_pendingWhitewaterResize = false;
   bool m_anisotropyErrorLogged = false;
   bool m_whitewaterErrorLogged = false;
   // Names and settings of the solver's whitewater; call before PbfFluid::TryInitialize.

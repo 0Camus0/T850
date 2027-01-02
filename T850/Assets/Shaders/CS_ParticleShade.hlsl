@@ -1134,10 +1134,10 @@ void CS(uint3 id : SV_DispatchThreadID)
     const float foamCover = float(WhitewaterBits[wwBase + 1u]) / 4096.0f;
     const float bubbleCover = float(WhitewaterBits[wwBase + 2u]) / 4096.0f;
     const float sparkle = float(WhitewaterBits[wwBase + 3u]) / 65535.0f;
-    WhitewaterBits[wwBase + 0u] = 0u;
-    WhitewaterBits[wwBase + 1u] = 0u;
-    WhitewaterBits[wwBase + 2u] = 0u;
-    WhitewaterBits[wwBase + 3u] = 0u;
+    if (sprayCover > 0.0f) WhitewaterBits[wwBase + 0u] = 0u;
+    if (foamCover > 0.0f) WhitewaterBits[wwBase + 1u] = 0u;
+    if (bubbleCover > 0.0f) WhitewaterBits[wwBase + 2u] = 0u;
+    if (sparkle > 0.0f) WhitewaterBits[wwBase + 3u] = 0u;
 
     const float3 sunWorld = normalize(ToWorld(normalize(SunDirection.xyz)));
     float3 sunDown = refract(-sunWorld, float3(0.0f, 1.0f, 0.0f), 1.0f / 1.33f);

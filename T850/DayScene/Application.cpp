@@ -32,7 +32,7 @@
 #include <scene/MaterialAsset.h>
 #include <imgui/DevGuiContext.h>
 #include <imgui.h>
-#if defined(OS_LINUX) || defined(OS_WEB)
+#if defined(OS_LINUX) || defined(OS_MAC) || defined(OS_WEB)
 #include <unistd.h>
 #endif
 #ifdef __EMSCRIPTEN__
@@ -56,7 +56,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_MAC)
 #include <sys/time.h>
 #endif
 
@@ -418,7 +418,15 @@ void App::InitVars() {
   m_devLayer.SetActiveScene(m_actualScene);
 #endif
 
-  Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 2.0f, 12000.0f);
+#if defined(OS_IOS)
+  const float initialViewportAspect =
+      (g_config.width > 0 && g_config.height > 0)
+          ? static_cast<float>(g_config.width) / static_cast<float>(g_config.height)
+          : 1280.0f / 720.0f;
+#else
+  const float initialViewportAspect = 1280.0f / 720.0f;
+#endif
+  Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), initialViewportAspect, 2.0f, 12000.0f);
   Cam.Speed = 10.0f;
   Cam.Eye = XVECTOR3(0.0f, 9.75f, -31.0f);
   Cam.Pitch = 0.14f;
@@ -466,6 +474,7 @@ void App::LoadAssets()
 
 void App::CreateAssets() {
   m_creatingAssets = true;
+  t850::LoadingProgress::SetQuitAtProgress(g_config.loadingQuitAtProgress);
   if (g_config.flags.profile && !t850::g_profiler) {
     t850::g_profiler = new t850::Profiler();
     t850::g_profiler->Init(pFramework->pVideoDriver);
@@ -481,50 +490,59 @@ void App::CreateAssets() {
   if (g_config.flags.benchmarkMatrix) {
     m_actualScene->InitVars();
   }
-  if (!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) {
-    t850::LoadingProgress::Reset(160.0f, "Starting", "Preparing renderer");
-    EnsureRuntimeImGuiLayoutSeed();
-    m_imguiReady = m_imgui.Init(pFramework, kRuntimeImGuiLayoutFile, true);
-    if (!m_imguiReady) {
-      T8_LOG_ERROR("[App] Runtime ImGui init failed");
-      t850::LoadingProgress::Clear();
-    } else {
-      m_imgui.InstallLoadingProgressRenderer();
-      t850::LoadingProgress::RequestFrame(true);
+  bool loadingCancelled = false;
+  try {
+    if (!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) {
+      t850::LoadingProgress::Reset(160.0f, "Starting", "Preparing renderer");
+      EnsureRuntimeImGuiLayoutSeed();
+      m_imguiReady = m_imgui.Init(pFramework, kRuntimeImGuiLayoutFile, true);
+      if (!m_imguiReady) {
+        T8_LOG_ERROR("[App] Runtime ImGui init failed");
+        t850::LoadingProgress::Clear();
+      } else {
+        m_imgui.InstallLoadingProgressRenderer();
+        // This first loading frame pumps ProcessInput too; a quit here can throw LoadingCancelled.
+        t850::LoadingProgress::RequestFrame(true);
+      }
     }
-  }
 
-  t850::LoadingProgress::Advance(5.0f);
-  {
-    t850::LoadingProgress::ScopedStep sceneStep("Loading scene", "Creating scene assets", 35.0f);
-    m_actualScene->CreateAssets();
-  }
-  {
-    t850::LoadingProgress::ScopedStep fontStep("Loading font", "Fonts/Martius-LV9L4.ttf", 4.0f);
-    m_textRender.LoadFromFile(36,"Fonts/Martius-LV9L4.ttf",512.0f);
-  }
-  {
-    t850::LoadingProgress::ScopedStep primitiveStep("Preparing primitives", "Runtime draw helpers", 6.0f);
-    PrimitiveMgr.SetEngineContext(&t850::GetEngineContext());
-    PrimitiveMgr.Init();
-    PrimitiveMgr.SetVP(&VP);
-    PrimitiveMgr.SetSceneProps(&SceneProp);
-    Quads[0].CreateInstance(PrimitiveMgr.GetPrimitive(PrimitiveManager::QUAD), &VP);
-  }
+    t850::LoadingProgress::Advance(5.0f);
+    {
+      t850::LoadingProgress::ScopedStep sceneStep("Loading scene", "Creating scene assets", 35.0f);
+      m_actualScene->CreateAssets();
+    }
+    if (t850::T8Device) {
+      t850::LoadingProgress::ScopedStep fontStep("Loading font", "Fonts/Martius-LV9L4.ttf", 4.0f);
+      m_textRender.LoadFromFile(36,"Fonts/Martius-LV9L4.ttf",512.0f);
+    }
+    if (t850::T8Device) {
+      t850::LoadingProgress::ScopedStep primitiveStep("Preparing primitives", "Runtime draw helpers", 6.0f);
+      PrimitiveMgr.SetEngineContext(&t850::GetEngineContext());
+      PrimitiveMgr.Init();
+      PrimitiveMgr.SetVP(&VP);
+      PrimitiveMgr.SetSceneProps(&SceneProp);
+      Quads[0].CreateInstance(PrimitiveMgr.GetPrimitive(PrimitiveManager::QUAD), &VP);
+    }
 #ifdef OS_ANDROID
-  {
-    t850::LoadingProgress::ScopedStep androidGuiStep("Loading UI settings", "Android GUI profile", 2.0f);
-    LoadAndroidGuiSettings();
-  }
+    {
+      t850::LoadingProgress::ScopedStep androidGuiStep("Loading UI settings", "Android GUI profile", 2.0f);
+      LoadAndroidGuiSettings();
+    }
 #endif
 
-  if ((!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) && m_imguiReady) {
-    t850::LoadingProgress::Complete("Ready", "Starting renderer");
-    m_imgui.ClearLoadingProgressRenderer();
+    if ((!g_config.flags.benchmark || g_config.flags.benchmarkMatrix) && m_imguiReady) {
+      t850::LoadingProgress::Complete("Ready", "Starting renderer");
+      m_imgui.ClearLoadingProgressRenderer();
+      t850::LoadingProgress::Clear();
+    }
+  } catch (const t850::LoadingCancelled&) {
+    loadingCancelled = true;
+    T8_LOG_INFO("[App] Loading cancelled by quit request");
+    if (m_imguiReady) m_imgui.ClearLoadingProgressRenderer();
     t850::LoadingProgress::Clear();
   }
 
-  if (!g_config.flags.dumpShaderPermutations && !g_config.flags.benchmark) {
+  if (!loadingCancelled && !g_config.flags.dumpShaderPermutations && !g_config.flags.benchmark) {
     FadeFX(0.5, false);
   }
 
@@ -597,7 +615,27 @@ void App::DestroyAssets() {
    t850::GetEngineContext().physics = nullptr;
 }
 
+void App::UpdateViewportCameras() {
+#if defined(OS_IOS)
+  if (!pFramework || !pFramework->pVideoDriver) {
+    return;
+  }
+  const int width = pFramework->pVideoDriver->width;
+  const int height = pFramework->pVideoDriver->height;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  ApplyViewportToSceneCameras(SceneProp, width, height);
+  if (m_actualScene) {
+    ApplyViewportToSceneCameras(m_actualScene->SceneProp, width, height);
+  }
+  Cam.SetPortraitHorizontalFov(true);
+  Cam.SetViewportSize(width, height);
+#endif
+}
+
 void App::OnUpdate() {
+   UpdateViewportCameras();
 #if T850_ENABLE_GPU_PROFILING
    if (t850::g_gpuTimestampProfiler) {
      t850::g_gpuTimestampProfiler->Poll();
@@ -771,6 +809,7 @@ bool App::RunOffscreenBenchmarkFastPath(float initialDtSecs) {
   int batchFrames = 0;
 
   while (batchFrames < kMaxOffscreenFramesPerPresent) {
+    UpdateViewportCameras();
     const auto benchmarkFrameStart = std::chrono::steady_clock::now();
     dayScene = dynamic_cast<DayScene*>(m_actualScene);
     if (dayScene && dayScene->IsBenchmarkSimulationHeld()) {
@@ -963,7 +1002,7 @@ bool App::HandleRuntimeGuiToggle(const char* phase) {
       m_imguiVisible && (m_imgui.WantsKeyboard() || m_imgui.WantsTextInput());
   const bool keyboardToggle = !imguiConsumesKeyboard && IManager.PressedOnceKey(T800K_g);
   const bool gamepadStartToggle = IManager.ConsumeGamepadStartPress();
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_MAC)
   const bool gamepadDeckMenuToggle = IManager.Gamepad.backPressed || IManager.Gamepad.guidePressed;
   IManager.Gamepad.backPressed = false;
   IManager.Gamepad.guidePressed = false;

@@ -100,7 +100,13 @@ function Find-MSBuildForPlatform {
 
     $vswhere = Join-Path $progX86 "Microsoft Visual Studio\Installer\vswhere.exe"
     if (Test-Path $vswhere) {
-        $vsPaths = & $vswhere -all -products * -requires Microsoft.Component.MSBuild -property installationPath 2>$null
+        $savedErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $vsPaths = & $vswhere -all -products * -requires Microsoft.Component.MSBuild -property installationPath 2>$null
+        } finally {
+            $ErrorActionPreference = $savedErrorActionPreference
+        }
         foreach ($vsPath in $vsPaths) {
             $candidate = Join-Path $vsPath "MSBuild\Current\Bin\MSBuild.exe"
             if (Test-MSBuildSupportsPlatform -MSBuildPath $candidate -TargetPlatform $TargetPlatform) {
@@ -130,20 +136,26 @@ Write-Host ""
 
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
-# Run MSBuild
-& $msbuild $slnPath /p:Configuration=$Config /p:Platform=$msbuildPlatform /t:$Action /nologo /v:minimal /m:$buildWorkers 2>&1 | ForEach-Object {
-    $line = $_.ToString()
-    # Color errors red, warnings yellow
-    if ($line -match ": error ") {
-        Write-Host $line -ForegroundColor Red
-    } elseif ($line -match ": warning ") {
-        Write-Host $line -ForegroundColor Yellow
-    } else {
-        Write-Host $line
+# Run MSBuild. Native stderr merged with 2>&1 must not become a terminating
+# NativeCommandError in Windows PowerShell 5.1; exit code is checked below.
+$savedErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    & $msbuild $slnPath /p:Configuration=$Config /p:Platform=$msbuildPlatform /t:$Action /nologo /v:minimal /m:$buildWorkers 2>&1 | ForEach-Object {
+        $line = $_.ToString()
+        # Color errors red, warnings yellow
+        if ($line -match ": error ") {
+            Write-Host $line -ForegroundColor Red
+        } elseif ($line -match ": warning ") {
+            Write-Host $line -ForegroundColor Yellow
+        } else {
+            Write-Host $line
+        }
     }
+    $exitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $savedErrorActionPreference
 }
-
-$exitCode = $LASTEXITCODE
 $stopwatch.Stop()
 $elapsed = $stopwatch.Elapsed.ToString("mm\:ss\.fff")
 

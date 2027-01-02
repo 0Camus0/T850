@@ -120,6 +120,7 @@ set(T850_ANDROID_FRAMEWORK_SOURCES
   ${T850_SOURCE_DIR}/Framework/src/utils/ConfigRuntime.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/DeviceInfo.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/RuntimeProfile.cpp
+  ${T850_SOURCE_DIR}/Framework/src/utils/SelfTestEvents.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ComputeKernelRegistry.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ShaderDiskCache.cpp
   ${T850_SOURCE_DIR}/Framework/src/utils/ShaderPreprocessor.cpp
@@ -145,6 +146,7 @@ set(T850_ANDROID_FRAMEWORK_SOURCES
   ${T850_SOURCE_DIR}/Framework/src/utils/gltf/GLTFAnimation.cpp
   ${T850_SOURCE_DIR}/Framework/src/video/BaseDriver.cpp
   ${T850_SOURCE_DIR}/Framework/src/video/ShaderProgramCache.cpp
+  ${T850_SOURCE_DIR}/Framework/src/video/SpirvTypeRename.cpp
   ${T850_SOURCE_DIR}/Framework/src/video/vulkan/VulkanDriver.cpp
   ${T850_SOURCE_DIR}/Framework/src/video/vulkan/VulkanCompute.cpp
   ${T850_SOURCE_DIR}/Framework/src/video/vulkan/VulkanVertexBuffer.cpp
@@ -211,6 +213,7 @@ ${T850_SOURCE_DIR}/Framework/src/simulation/FluidDebugRenderer.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/Profiler.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/ProfilerGpuBackend.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/RuntimeTelemetry.cpp
+  ${T850_SOURCE_DIR}/Framework/src/debug/LoadingProgress.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/FrameDumper.cpp
   ${T850_SOURCE_DIR}/Framework/src/debug/FrameDumperIO.cpp
   ${T850_SOURCE_DIR}/FrameworkImGui/src/ImGuiSystem.cpp

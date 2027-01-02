@@ -71,6 +71,7 @@ try {
             if ($PlacementGrid) { $step = "placement-depth-$mode" }
             $log = "logs/wire-depth-$api-$mode-$([Guid]::NewGuid().ToString('N')).log"
             $process = Start-Process $Executable -WorkingDirectory $WorkingDirectory -ArgumentList "--api $api --sceneFile `"$fixture`" --tutorial-step $step --width 800 --height 600 --dump-frame 30 --logLevel info --logFile $log" -PassThru
+            $null = $process.Handle
             if (!$process.WaitForExit(60000)) { Stop-Process -Id $process.Id; throw 'Wireframe capture timed out' }
             $text = Get-Content (Join-Path $WorkingDirectory $log) -Raw
             if ($process.ExitCode -ne 0 -or $text -match '\[ERROR\]|device lost' -or $text -notmatch '\[WireframeDepthTest\]') { throw "Wireframe capture failed: $log" }

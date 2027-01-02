@@ -1,0 +1,16 @@
+{
+  "api": "metal",
+  "metalShaderFlow": "auto",
+  "postProcessMode": "compute",
+  "display": {
+    "width": 1280,
+    "height": 720,
+    "fullscreen": true,
+    "scene": 7
+  },
+  "devTools": {
+    "logLevel": "info",
+    "logToFile": true,
+    "logFile": "logs/T850.log"
+  }
+}

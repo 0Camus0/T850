@@ -1,7 +1,7 @@
 # GPU Timestamp Profiling
 
-Status: whole-frame profiling is implemented for D3D12, Vulkan, and native
-Dawn/WebGPU as an opt-in build. Local x64 Release validation passed on all three
+Status: whole-frame profiling is implemented for D3D12, Vulkan, native
+Dawn/WebGPU and Metal as an opt-in build. Local x64 Release validation passed on all three
 backends. Flat logical render-graph pass timing is also implemented on all three.
 The final 1920x1080 held-frame pass matrix used five 600-frame repetitions for
 all six cells on each x64 and ARM64 host. Each host retained 18,000 frame
@@ -51,12 +51,17 @@ out of normal builds.
 | Backend | Whole-frame implementation | Remaining work |
 |---|---|---|
 | D3D12 | Per-batch timestamp ranges resolve to readback and map only after the exact submission fence completes. Each logical pass has an `EndQuery` pair. | External correlation and perturbation measurement. |
-| Vulkan | Per-batch queries use submission serial/fence completion, nonblocking reads, timestamp-period conversion, valid-bit masking, and pass timestamp pairs. | Broader device coverage and external correlation. |
+| Vulkan | Per-batch queries use submission serial/fence completion, nonblocking reads, timestamp-period conversion, valid-bit masking, and pass timestamp pairs. `CompleteFrame` records the frame-end timestamp immediately before `vkEndCommandBuffer` in both branches, after the pre-present overlay callback; `ClearWithColor` no longer ends the frame. | Broader device coverage and external correlation. |
 | WebGPU | `TimestampQuery`, resolve/copy buffers, `OnSubmittedWorkDone`, asynchronous `MapAsync`, `ProcessEvents` polling, and logical pass pairs. Native Dawn enables `allow_unsafe_apis` only for an active profiling run because encoder `WriteTimestamp` requires it in the pinned package. | Feature-negative hardware coverage, device-loss stress, and browser decision. |
+| Metal | `MTLCommonCounterSetTimestamp` stage-boundary counter samples attached to render/compute pass descriptors (`sampleBufferAttachments`), one encoder start/end pair per render-pass or compute-kernel region; whole-frame time is first-encoder start to last-encoder end. Falls back to `MTLCommandBuffer.GPUStartTime`/`GPUEndTime` for whole-frame time when counter sampling or sample-buffer creation is unavailable (region rows `valid:false`). Adds `"timestampSource":"counter-sample-buffer"\|"command-buffer"` to the JSON and one `kernel:<name>` row per compute dispatch in addition to pass rows and `gpu.frame`. With `--profileGpu` compute encoders are split per kernel so counters can sample between dispatches, which changes compute timing compared with normal rendering. | iOS Simulator/device profiling runs and counter-sampling coverage on older Apple families. |
 | Shared profiler | Bounded completion-driven batch ring, explicit drops/failures, dedicated JSON, deterministic transition/reset/stale-callback tests, and stable named pass regions. | Pending-callback teardown stress. |
 
 Timestamp capture arms at the deterministic benchmark hold rather than asset
-load. The log records `[GpuTimestamp] armed workloadFrame=<N>` so evidence must
+load. The log records `[GpuTimestamp] armed workloadFrame=<N>` (the DayScene profiler also logs
+`[GpuTimestamp] armed api=<api> backend=<name> [timestampSource=<source>] frames=<N>
+granularity=<whole-frame|render-graph>` and `[GpuTimestamp] finished api=<api> backend=<name>
+timestampSource=<source> framesValid=<n> framesFailed=<n> dropped=<n> samples=<n>` when the report
+is written; `timestampSource` is `query` when the backend has no source name) so evidence must
 prove that the first sample belongs to the requested held scene state.
 
 The pinned Dawn headers expose the required native APIs:
@@ -208,8 +213,20 @@ compute-selected passes, graphics fallbacks, empty nodes, and generated shadow
 nodes. Region names are graph-node names and remain in execution order.
 
 Register immutable IDs when `RenderGraph::BuildGraph()` creates nodes. Bracket
-`RenderGraph::ExecutePass()` through driver-neutral hooks. Regions are flat and
-non-overlapping in execution order. CPU-only scopes remain separate.
+`RenderGraph::ExecutePass()` through driver-neutral hooks. Pass regions are flat and
+non-overlapping in execution order; compute kernel regions can nest inside a pass region
+(`GpuTimestampProfiler::BeginKernelRegion`). CPU-only scopes remain separate.
+
+The query layout is shared by every backend (`GpuTimestampRegionRange` and
+`GpuTimestampQueryLayout` in `debug/GpuTimestampProfiler.h`; the Metal backend factory is
+`CreateMetalGpuTimestampBackend`, declared when `T850_ENABLE_GPU_PROFILING` is enabled on Apple):
+query 0 is the frame start, query 1 is the frame end, and each region takes a begin/end pair
+allocated in the order regions open (nested regions close in LIFO order). This numbering applies to
+D3D12, Vulkan and WebGPU as well as Metal; the JSON fields are unchanged and Metal adds
+`"timestampSource"` (`counter-sample-buffer` or `command-buffer`; the log lines use `query` when a
+backend reports no source). On Metal `BeginKernelRegion` names a compute dispatch `kernel:<name>`
+and is captured even in whole-frame granularity; a compute kernel region inside a render-graph pass
+is nested.
 
 WebGPU may close an active physical render pass before an end timestamp can be
 written. This is allowed only in the profiling build. Record whether one logical
@@ -280,6 +297,13 @@ Required implementation:
 
 The accepted implementation removes the current frame-thread blocking read.
 
+The frame-end timestamp belongs to the submitted frame, not to a clear call: `VulkanDriver::CompleteFrame`
+calls `g_gpuTimestampProfiler->EndFrame()` immediately before `vkEndCommandBuffer` in both the
+present and `SubmitNoPresent` branches (2026-12-30). It is after the pre-present overlay callback,
+so menu and debug overlay GPU work stays inside `gpu.frame`. `ClearWithColor` no longer ends the
+frame; scenes that never call it now finish `--profileGpu`. MoltenVK scenes 0, 1 and 7 completed
+5 of 5 whole-frame samples with this placement.
+
 ### WebGPU / Dawn
 
 Key files:
@@ -326,6 +350,7 @@ Write a separate JSON artifact; do not overload CPU telemetry version 2.
   "backend": "D3D12",
   "adapterId": "...",
   "granularity": "whole-frame",
+  "timestampSource": "counter-sample-buffer",
   "timestampUnit": "nanoseconds",
   "framesRequested": 600,
   "framesValid": 598,
@@ -342,6 +367,9 @@ Write a separate JSON artifact; do not overload CPU telemetry version 2.
   ]
 }
 ```
+
+`timestampSource` is present only on backends that define `GpuTimestampBackend::TimestampSource()`
+(Metal); the other fields stay as shown.
 
 Also record:
 

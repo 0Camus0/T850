@@ -1497,6 +1497,7 @@ namespace t850 {
 
         bool bNoLight = false;
         bool bUseFresnel = false;
+        uint32_t alphaMode = 0;
 
         for (unsigned int k = 0; k < material->EffectInstance.pDefaults.size(); k++) {
           xEffectDefault *mDef = &material->EffectInstance.pDefaults[k];
@@ -1554,8 +1555,19 @@ namespace t850 {
 					matKey.bits |= ShaderKey::GLTF_TANGENT_SPACE;
 				}
 			}
+			if (mDef->NameParam == "alphaMode") {
+				alphaMode = mDef->CaseDWORD;
+			}
           }
         }
+
+        // Alpha mode is decided here, once, so GatherInfo prewarms and Create/Draw
+        // select the same variant: MASK (1) keeps ApplyAlphaMask's discard; OPAQUE
+        // (0) and BLEND (2) compile it out (NO_ALPHA_TEST).
+        if (alphaMode != 1)
+          matKey.bits |= ShaderKey::NO_ALPHA_TEST;
+        else
+          matKey.bits &= ~ShaderKey::NO_ALPHA_TEST;
 
 		if (bNoLight) {
 			stmp.MatID = 0;
@@ -1578,7 +1590,7 @@ namespace t850 {
         T8_LOG_VERBOSE("  Material %d: key=0x%016llX noLight=%d fresnel=%d matID=%d",
                  j, static_cast<unsigned long long>(matKey.bits), (int)bNoLight, (int)bUseFresnel, stmp.MatID);
 
-        // Pre-compile pass variants
+        // Pre-compile pass variants (matKey already carries this material's alphaMode variant)
         bool hasHeight = matKey.has(ShaderKey::HEIGHT_MAP);
         driver->CreateShader(vstr, fstr, matKey, vsName, fsName);
 
@@ -1727,13 +1739,14 @@ namespace t850 {
     return subInfo.AlphaMode == 2 || subInfo.TransmissionFactor > 0.0f;
   }
 
-  static bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass) {
+  static bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass,
+                                     bool forwardDrawsAll = false) {
     const bool forwardOnly = IsForwardOnlySubset(subInfo);
     if (pass == PassType::GBUFFER || pass == PassType::SHADOW_MAP || pass == PassType::RADIAL_DEPTH) {
       return !forwardOnly;
     }
     if (pass == PassType::FORWARD) {
-      return forwardOnly;
+      return forwardDrawsAll || forwardOnly;
     }
     return true;
   }
@@ -1743,7 +1756,7 @@ namespace t850 {
         pass != PassType::SHADOW_MAP && pass != PassType::RADIAL_DEPTH) return true;
     for (const auto& geometry : Info) {
       for (const auto& subset : geometry.SubSets) {
-        if (ShouldDrawSubsetInPass(subset, pass)) return true;
+        if (ShouldDrawSubsetInPass(subset, pass, m_forwardPassDrawsAll)) return true;
       }
     }
     return false;
@@ -1762,11 +1775,17 @@ namespace t850 {
     return dx*look.x + dy*look.y + dz*look.z;
   }
 
-  static int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
-    if (const MaterialAsset* mat = subInfo.matAsset) {
-      return mat->params.transmissionFactor > 0.0f ? 0 : 1;
-    }
-    return subInfo.TransmissionFactor > 0.0f ? 0 : 1;
+  static int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo, bool forwardDrawsAll = false) {
+    const bool transmission = [&]() {
+      if (const MaterialAsset* mat = subInfo.matAsset) {
+        return mat->params.transmissionFactor > 0.0f;
+      }
+      return subInfo.TransmissionFactor > 0.0f;
+    }();
+    if (!forwardDrawsAll) return transmission ? 0 : 1;
+    // One-pass forward fallback: opaque/masked first, then transmission, then blend.
+    if (!IsForwardOnlySubset(subInfo)) return 0;
+    return transmission ? 1 : 2;
   }
 
   static int NonForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
@@ -1791,11 +1810,12 @@ namespace t850 {
     return hasMaskedSubset ? 1 : 0;
   }
 
-  static int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo) {
-    int group = 2;
+  static int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo, bool forwardDrawsAll = false) {
+    int group = forwardDrawsAll ? 3 : 2;
     for (const auto& subInfo : meshInfo.SubSets) {
-      if (IsForwardOnlySubset(subInfo)) {
-        int subsetGroup = ForwardSubsetGroup(subInfo);
+      if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                          : IsForwardOnlySubset(subInfo)) {
+        int subsetGroup = ForwardSubsetGroup(subInfo, forwardDrawsAll);
         if (subsetGroup < group)
           group = subsetGroup;
       }
@@ -1803,10 +1823,11 @@ namespace t850 {
     return group;
   }
 
-  static float GeometryForwardDepth(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye, const XVECTOR3& look) {
+  static float GeometryForwardDepth(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye, const XVECTOR3& look, bool forwardDrawsAll = false) {
     float depth = -FLT_MAX;
     for (const auto& subInfo : meshInfo.SubSets) {
-      if (IsForwardOnlySubset(subInfo)) {
+      if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                          : IsForwardOnlySubset(subInfo)) {
         float subsetDepth = SubsetViewDepth(subInfo, world, eye, look);
         if (subsetDepth > depth)
           depth = subsetDepth;
@@ -1942,6 +1963,7 @@ namespace t850 {
       return;
 
     uint8_t currentPass = gKey.getPass();
+    const bool forwardDrawsAll = m_forwardPassDrawsAll && currentPass == PassType::FORWARD;
     Camera* pRenderCamera = pScProp ? pScProp->GetPrimaryCamera() : nullptr;
     if (!pRenderCamera)
       return;
@@ -2044,6 +2066,17 @@ namespace t850 {
       t->SetSampler(*deviceContext, samplerSlot);
     };
 
+    const bool usesGLSL = driver->UsesGLSL();
+    const float parallaxSettings[8] = {
+        m_fParallaxLowSamples, m_fParallaxHighSamples, m_fParallaxHeight, m_fParallaxEnabled,
+        m_fParallaxShadowMinLayers, m_fParallaxShadowMaxLayers, m_fParallaxShadowSoftness,
+        m_fParallaxShadowStrength};
+    static const t850::WaterTunables kDefaultWater{};
+    t850::WaterGpuParams waterGpu;
+    waterGpu = t850::BuildWaterGpu(pScProp ? pScProp->Water : kDefaultWater);
+    RenderMesh::SharedFrameConstants* sharedFrame = nullptr;
+    bool sharedFrameResolved = false;
+
     std::vector<std::size_t>& geometryOrder = m_geometryOrderScratch;
     geometryOrder.resize(numGeometries);
     for (std::size_t i = 0; i < numGeometries; i++) geometryOrder[i] = i;
@@ -2051,12 +2084,12 @@ namespace t850 {
       T8_TELEMETRY_ADD("render.mesh.geometry_sort.calls", 1);
       std::stable_sort(geometryOrder.begin(), geometryOrder.end(),
         [&](std::size_t a, std::size_t b) {
-          int groupA = GeometryForwardGroup(Info[a]);
-          int groupB = GeometryForwardGroup(Info[b]);
+          int groupA = GeometryForwardGroup(Info[a], forwardDrawsAll);
+          int groupB = GeometryForwardGroup(Info[b], forwardDrawsAll);
           if (groupA != groupB)
             return groupA < groupB;
-          float da = GeometryForwardDepth(Info[a], transform, pRenderCamera->Eye, pRenderCamera->Look);
-          float db = GeometryForwardDepth(Info[b], transform, pRenderCamera->Eye, pRenderCamera->Look);
+          float da = GeometryForwardDepth(Info[a], transform, pRenderCamera->Eye, pRenderCamera->Look, forwardDrawsAll);
+          float db = GeometryForwardDepth(Info[b], transform, pRenderCamera->Eye, pRenderCamera->Look, forwardDrawsAll);
           return da > db;
         });
       } else if (currentPass == PassType::GBUFFER || currentPass == PassType::SHADOW_MAP || currentPass == PassType::RADIAL_DEPTH) {
@@ -2075,7 +2108,7 @@ namespace t850 {
       int drawableClusterCount = 0;
       unsigned long long drawableIndexCount = 0;
       for (const SubSetInfo& subInfo : it_MeshInfo->SubSets) {
-        if (!ShouldDrawSubsetInPass(subInfo, currentPass))
+        if (!ShouldDrawSubsetInPass(subInfo, currentPass, forwardDrawsAll))
           continue;
         drawableSubsetCount++;
         if (trackCullStats) {
@@ -2104,7 +2137,6 @@ namespace t850 {
       XMATRIX44 VP = pRenderCamera->VP;
       XMATRIX44 WVP = transform*VP;
       XMATRIX44 WorldView = transform*pRenderCamera->View;
-      XVECTOR3 infoCam = XVECTOR3(pRenderCamera->NPlane, pRenderCamera->FPlane, pRenderCamera->Fov, 1.0f);
 
       RenderMesh::MeshInstanceCBuffer& instanceCB = it_MeshInfo->InstanceCB;
       instanceCB.WVP = WVP;
@@ -2116,70 +2148,27 @@ namespace t850 {
                                        (pScProp && pScProp->Water.fakeRipplesEnabled) ? 1.0f : 0.0f);
 
       RenderMesh::MeshFrameCBuffer& frameCB = it_MeshInfo->FrameCB;
-      frameCB.Light0Pos = pScProp->Lights[0].Position;
-      frameCB.Light0Col = pScProp->Lights[0].Color;
-      frameCB.CameraPos = pRenderCamera->Eye;
-      unsigned int numLights = pScProp ? static_cast<unsigned int>(pScProp->ActiveLights) : 1u;
-      if (pScProp && numLights > pScProp->Lights.size())
-        numLights = static_cast<unsigned int>(pScProp->Lights.size());
-      if (numLights > 128u) numLights = 128u;
-
-      for (int li = 0; li < 128; li++) {
-        frameCB.LightPositions[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
-        frameCB.LightColors[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
-      }
-      for (int ri = 0; ri < 32; ri++) {
-        frameCB.LightRadius[ri] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
-      }
-
-      XVECTOR3 lightFrustumPlanes[6];
-      RenderMesh::ExtractFrustumPlanes(pRenderCamera->VP, lightFrustumPlanes);
-      unsigned int packedLights = 0;
-      {
-        T8_TELEMETRY_ADD("render.mesh.light_pack.calls", 1);
-        for (unsigned int li = 0; li < numLights; li++) {
-          Light& light = pScProp->Lights[li];
-          if (!light.Enabled)
-            continue;
-          if (light.Type == LIGHT_POINT && !pScProp->PointLightsEnabled)
-            continue;
-
-          const float effectiveRadius = light.Type == LIGHT_POINT ? light.radius * (std::max)(0.0f, pScProp->LightRadiusScale) : light.radius;
-          const float effectiveIntensity = light.Intensity * (std::max)(0.0f, pScProp->LightIntensityScale);
-          if (effectiveIntensity <= 0.0f)
-            continue;
-
-          const unsigned int packedIndex = packedLights++;
-          if (light.Type == LIGHT_DIRECTIONAL) {
-            frameCB.LightPositions[packedIndex] = XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f);
-          } else {
-            const float shaderRange = effectiveRadius * 2.0f;
-            if (shaderRange <= 0.0f || !SphereIntersectsFrustum(lightFrustumPlanes, light.Position, shaderRange)) {
-              --packedLights;
-              continue;
-            }
-            frameCB.LightPositions[packedIndex] = XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
-          }
-          frameCB.LightColors[packedIndex] = XVECTOR3(light.Color.x, light.Color.y, light.Color.z, effectiveIntensity);
-          XVECTOR3& radiusPack = frameCB.LightRadius[packedIndex >> 2];
-          if ((packedIndex & 3u) == 0u) radiusPack.x = effectiveRadius;
-          else if ((packedIndex & 3u) == 1u) radiusPack.y = effectiveRadius;
-          else if ((packedIndex & 3u) == 2u) radiusPack.z = effectiveRadius;
-          else radiusPack.w = effectiveRadius;
+      if (!usesGLSL && !sharedFrameResolved) {
+        bool fill = false;
+        sharedFrame = RenderMesh::SharedFrameConstants::Acquire(
+            context.device, RenderMesh::SharedFrameConstants::Kind::Static,
+            *pRenderCamera, *pScProp, parallaxSettings, fill);
+        if (sharedFrame && fill) {
+          RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Static,
+                                               *pRenderCamera, *pScProp, parallaxSettings, sharedFrame->data);
+          sharedFrame->Commit(*deviceContext);
         }
+        sharedFrameResolved = true;
       }
-      T8_TELEMETRY_ADD("render.mesh.packedLights", static_cast<double>(packedLights));
-      infoCam.w = static_cast<float>(packedLights);
-      frameCB.CameraInfo = infoCam;
-      frameCB.CameraVP = pRenderCamera->VP;
-      frameCB.ParallaxSettings = XVECTOR3(m_fParallaxLowSamples, m_fParallaxHighSamples, m_fParallaxHeight);
-      frameCB.ParallaxSettings.w = m_fParallaxEnabled;
-      frameCB.ParallaxShadowSettings = XVECTOR3(m_fParallaxShadowMinLayers, m_fParallaxShadowMaxLayers, m_fParallaxShadowSoftness);
-      frameCB.ParallaxShadowSettings.w = m_fParallaxShadowStrength;
-      frameCB.Light0Dir = pScProp->Lights[0].Direction;
+      if (usesGLSL || !sharedFrame) {
+        RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Static,
+                                             *pRenderCamera, *pScProp, parallaxSettings, frameCB);
+      }
 
-      ApplyMeshInstanceCB(it_MeshInfo->CnstBuffer, instanceCB);
-      ApplyMeshFrameCB(it_MeshInfo->CnstBuffer, frameCB);
+      if (usesGLSL) {
+        ApplyMeshInstanceCB(it_MeshInfo->CnstBuffer, instanceCB);
+        ApplyMeshFrameCB(it_MeshInfo->CnstBuffer, frameCB);
+      }
 
       unsigned int stride = it_MeshInfo->VertexSize;
       unsigned int offset = 0;
@@ -2211,8 +2200,8 @@ namespace t850 {
         std::stable_sort(drawOrder.begin(), drawOrder.end(),
           [&](std::size_t a, std::size_t b) {
             if (currentPass == PassType::FORWARD) {
-              int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a]);
-              int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b]);
+              int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a], forwardDrawsAll);
+              int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b], forwardDrawsAll);
               if (groupA != groupB)
                 return groupA < groupB;
               float da = SubsetViewDepth(it_MeshInfo->SubSets[a], transform, pRenderCamera->Eye, pRenderCamera->Look);
@@ -2237,7 +2226,7 @@ namespace t850 {
         bool update = false;
         SubSetInfo *sub_info = &it_MeshInfo->SubSets[k];
 
-        if (!ShouldDrawSubsetInPass(*sub_info, currentPass))
+        if (!ShouldDrawSubsetInPass(*sub_info, currentPass, forwardDrawsAll))
           continue;
 
         // Per-subset frustum cull
@@ -2317,8 +2306,10 @@ namespace t850 {
         materialCB.MaterialParams2 = XVECTOR3(transmissionMul, refractionStrength, Textures[9] ? 1.0f : 0.0f, iblFactor);
         materialCB.MaterialParams3 = XVECTOR3(iblMipCount, iblBrdfLutEnabled, iblDiffuseMipLevel,
                                               pScProp ? pScProp->TimeSeconds : 0.0f);
-        materialCB.WaterParams = t850::BuildWaterGpu(pScProp ? pScProp->Water : t850::WaterTunables{});
-        ApplyMeshMaterialCB(it_MeshInfo->CnstBuffer, materialCB);
+        // Assignment, not a conditional expression: XVECTOR3's copy constructor drops w.
+        materialCB.WaterParams = waterGpu;
+        if (usesGLSL)
+          ApplyMeshMaterialCB(it_MeshInfo->CnstBuffer, materialCB);
 
         // Phase A.5 step 2: bind shared IB pool if available, otherwise
         // fall back to the per-subset IB.
@@ -2363,6 +2354,14 @@ namespace t850 {
         s = driver->GetShader(finalKey, m_shaderFamily);
         if (!s) continue;
 
+        // One-pass forward fallback: opaque/masked replace the target, while
+        // alpha-blended and transmissive subsets composite over it. Setting the
+        // state before ShaderBase::Set keeps the D3D12 PSO key in sync.
+        if (forwardDrawsAll) {
+          driver->SetBlendState(IsForwardOnlySubset(*sub_info)
+              ? BaseDriver::ALPHA_BLEND : BaseDriver::BLEND_OPAQUE);
+        }
+
      //   if (s != last)
           update = true;
 
@@ -2384,16 +2383,20 @@ namespace t850 {
           s->Set(*deviceContext);
           tracker.OnShaderChanged(s);
 
-          if (driver->UsesGLSL()) {
+          if (usesGLSL) {
             if (tracker.UpdateAndBindConstantBuffer(*deviceContext, it_MeshInfo->CB, 0,
                                                     &it_MeshInfo->CnstBuffer,
                                                     sizeof(RenderMesh::CBuffer)) && trackCullStats)
               m_renderStateChanges++;
           } else {
-            if (tracker.UpdateAndBindConstantBuffer(*deviceContext, it_MeshInfo->FrameCBGPU, 0,
+            if (sharedFrame) {
+              if (tracker.BindConstantBuffer(*deviceContext, sharedFrame->gpu, 0) && trackCullStats)
+                m_renderStateChanges++;
+            } else if (tracker.UpdateAndBindConstantBuffer(*deviceContext, it_MeshInfo->FrameCBGPU, 0,
                                                     &it_MeshInfo->FrameCB,
-                                                    sizeof(RenderMesh::MeshFrameCBuffer)) && trackCullStats)
+                                                    sizeof(RenderMesh::MeshFrameCBuffer)) && trackCullStats) {
               m_renderStateChanges++;
+            }
             if (tracker.UpdateAndBindConstantBuffer(*deviceContext, it_MeshInfo->InstanceCBGPU, 1,
                                                     &it_MeshInfo->InstanceCB,
                                                     sizeof(RenderMesh::MeshInstanceCBuffer)) && trackCullStats)
@@ -2591,6 +2594,336 @@ namespace t850 {
       T8_TELEMETRY_ADD("render.mesh.drawnIndices", static_cast<double>(m_drawnIndices));
       T8_TELEMETRY_ADD("render.mesh.cullingCpuMs", m_cullingCpuMs);
     }
+  }
+
+  namespace {
+    struct FrameLightInput {
+      float position[3];
+      float direction[3];
+      float color[3];
+      float radius;
+      float intensity;
+      int enabled;
+      int type;
+    };
+
+    struct FrameConstantKey {
+      int kind;
+      const void* camera;
+      const void* scene;
+      float cameraEye[4];
+      float cameraNear;
+      float cameraFar;
+      float cameraFov;
+      float cameraVP[16];
+      int activeLights;
+      int lightsSize;
+      int consideredLights;
+      int pointLightsEnabled;
+      float lightRadiusScale;
+      float lightIntensityScale;
+      int hasLight0;
+      FrameLightInput light0;
+      FrameLightInput lights[128];
+      float parallax[8];
+    };
+
+    struct SharedFrameCacheEntry {
+      RenderMesh::SharedFrameConstants value;
+      const Device* device = nullptr;
+      const void* apiObject = nullptr;
+      FrameConstantKey key{};
+      bool valid = false;
+    };
+
+    SharedFrameCacheEntry g_sharedFrameCache[2];
+
+    bool SameFloat(float a, float b) {
+      return std::memcmp(&a, &b, sizeof(float)) == 0;
+    }
+
+    void StoreFrameLight(FrameLightInput& out, const Light& light) {
+      out.position[0] = light.Position.x;
+      out.position[1] = light.Position.y;
+      out.position[2] = light.Position.z;
+      out.direction[0] = light.Direction.x;
+      out.direction[1] = light.Direction.y;
+      out.direction[2] = light.Direction.z;
+      out.color[0] = light.Color.x;
+      out.color[1] = light.Color.y;
+      out.color[2] = light.Color.z;
+      out.radius = light.radius;
+      out.intensity = light.Intensity;
+      out.enabled = light.Enabled;
+      out.type = static_cast<int>(light.Type);
+    }
+
+    bool SameFrameLight(const FrameLightInput& a, const FrameLightInput& b) {
+      for (int i = 0; i < 3; ++i) {
+        if (!SameFloat(a.position[i], b.position[i]) ||
+            !SameFloat(a.direction[i], b.direction[i]) ||
+            !SameFloat(a.color[i], b.color[i])) {
+          return false;
+        }
+      }
+      return SameFloat(a.radius, b.radius) && SameFloat(a.intensity, b.intensity) &&
+          a.enabled == b.enabled && a.type == b.type;
+    }
+
+    unsigned int FrameLightCount(RenderMesh::SharedFrameConstants::Kind kind, const SceneProps& props) {
+      if (kind == RenderMesh::SharedFrameConstants::Kind::Mutable) {
+        const unsigned int active = static_cast<unsigned int>((std::max)(0, props.ActiveLights));
+        const unsigned int available = static_cast<unsigned int>((std::min<std::size_t>)(128, props.Lights.size()));
+        return (std::min)(active, available);
+      }
+      unsigned int count = static_cast<unsigned int>(props.ActiveLights);
+      if (count > props.Lights.size())
+        count = static_cast<unsigned int>(props.Lights.size());
+      if (count > 128u)
+        count = 128u;
+      return count;
+    }
+
+    void BuildFrameConstantKey(RenderMesh::SharedFrameConstants::Kind kind, const Camera& camera,
+                               const SceneProps& props, const float (&parallax)[8],
+                               FrameConstantKey& key) {
+      key.kind = static_cast<int>(kind);
+      key.camera = &camera;
+      key.scene = &props;
+      key.cameraEye[0] = camera.Eye.x;
+      key.cameraEye[1] = camera.Eye.y;
+      key.cameraEye[2] = camera.Eye.z;
+      key.cameraEye[3] = camera.Eye.w;
+      key.cameraNear = camera.NPlane;
+      key.cameraFar = camera.FPlane;
+      key.cameraFov = camera.ProjectionFov();
+      std::memcpy(key.cameraVP, camera.VP.m, sizeof(camera.VP.m));
+      key.activeLights = props.ActiveLights;
+      key.lightsSize = static_cast<int>(props.Lights.size());
+      key.pointLightsEnabled = props.PointLightsEnabled ? 1 : 0;
+      key.lightRadiusScale = props.LightRadiusScale;
+      key.lightIntensityScale = props.LightIntensityScale;
+      key.hasLight0 = props.Lights.empty() ? 0 : 1;
+      if (!props.Lights.empty())
+        StoreFrameLight(key.light0, props.Lights[0]);
+      const unsigned int count = FrameLightCount(kind, props);
+      key.consideredLights = static_cast<int>(count);
+      for (unsigned int i = 0; i < count; ++i)
+        StoreFrameLight(key.lights[i], props.Lights[i]);
+      for (int i = 0; i < 8; ++i)
+        key.parallax[i] = parallax[i];
+    }
+
+    bool SameFrameConstantKey(const FrameConstantKey& a, const FrameConstantKey& b) {
+      if (a.kind != b.kind || a.camera != b.camera || a.scene != b.scene ||
+          a.activeLights != b.activeLights || a.lightsSize != b.lightsSize ||
+          a.consideredLights != b.consideredLights ||
+          a.pointLightsEnabled != b.pointLightsEnabled ||
+          a.hasLight0 != b.hasLight0 ||
+          !SameFloat(a.lightRadiusScale, b.lightRadiusScale) ||
+          !SameFloat(a.lightIntensityScale, b.lightIntensityScale)) {
+        return false;
+      }
+      for (int i = 0; i < 4; ++i)
+        if (!SameFloat(a.cameraEye[i], b.cameraEye[i])) return false;
+      if (!SameFloat(a.cameraNear, b.cameraNear) ||
+          !SameFloat(a.cameraFar, b.cameraFar) ||
+          !SameFloat(a.cameraFov, b.cameraFov) ||
+          std::memcmp(a.cameraVP, b.cameraVP, sizeof(a.cameraVP)) != 0) {
+        return false;
+      }
+      if (a.hasLight0 && !SameFrameLight(a.light0, b.light0))
+        return false;
+      for (int i = 0; i < a.consideredLights; ++i)
+        if (!SameFrameLight(a.lights[i], b.lights[i])) return false;
+      for (int i = 0; i < 8; ++i)
+        if (!SameFloat(a.parallax[i], b.parallax[i])) return false;
+      return true;
+    }
+
+    void CopyFrameConstantKey(FrameConstantKey& dst, const FrameConstantKey& src) {
+      dst.kind = src.kind;
+      dst.camera = src.camera;
+      dst.scene = src.scene;
+      for (int i = 0; i < 4; ++i) dst.cameraEye[i] = src.cameraEye[i];
+      dst.cameraNear = src.cameraNear;
+      dst.cameraFar = src.cameraFar;
+      dst.cameraFov = src.cameraFov;
+      std::memcpy(dst.cameraVP, src.cameraVP, sizeof(dst.cameraVP));
+      dst.activeLights = src.activeLights;
+      dst.lightsSize = src.lightsSize;
+      dst.consideredLights = src.consideredLights;
+      dst.pointLightsEnabled = src.pointLightsEnabled;
+      dst.lightRadiusScale = src.lightRadiusScale;
+      dst.lightIntensityScale = src.lightIntensityScale;
+      dst.hasLight0 = src.hasLight0;
+      if (src.hasLight0) dst.light0 = src.light0;
+      for (int i = 0; i < src.consideredLights; ++i)
+        dst.lights[i] = src.lights[i];
+      for (int i = 0; i < 8; ++i) dst.parallax[i] = src.parallax[i];
+    }
+  } // namespace
+
+  void RenderMesh::FillSharedFrameConstants(SharedFrameConstants::Kind kind, const Camera& camera,
+                                            const SceneProps& props, const float (&parallax)[8],
+                                            MeshFrameCBuffer& frame) {
+    if (kind == SharedFrameConstants::Kind::Mutable) {
+      // MutableMesh's original packing: no point-light gate, zero-intensity filter or frustum cull.
+      frame = MeshFrameCBuffer{};
+      frame.CameraPos = camera.Eye;
+      frame.CameraInfo = XVECTOR3(camera.NPlane, camera.FPlane, camera.ProjectionFov(), 0.0f);
+      if (props.Lights.empty())
+        return;
+      frame.Light0Pos = props.Lights[0].Position;
+      frame.Light0Col = props.Lights[0].Color;
+      frame.Light0Dir = props.Lights[0].Direction;
+      const unsigned int activeLights = static_cast<unsigned int>((std::max)(0, props.ActiveLights));
+      const unsigned int availableLights = static_cast<unsigned int>((std::min<std::size_t>)(128, props.Lights.size()));
+      const unsigned int lightCount = (std::min)(activeLights, availableLights);
+      unsigned int packed = 0;
+      for (unsigned int index = 0; index < lightCount; ++index) {
+        const Light& light = props.Lights[index];
+        if (!light.Enabled)
+          continue;
+        frame.LightPositions[packed] = light.Type == LIGHT_DIRECTIONAL
+            ? XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f)
+            : XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
+        frame.LightColors[packed] = XVECTOR3(
+            light.Color.x, light.Color.y, light.Color.z,
+            light.Intensity * (std::max)(0.0f, props.LightIntensityScale));
+        XVECTOR3& radii = frame.LightRadius[packed >> 2];
+        const float radius = light.radius * (std::max)(0.0f, props.LightRadiusScale);
+        if ((packed & 3u) == 0u) radii.x = radius;
+        else if ((packed & 3u) == 1u) radii.y = radius;
+        else if ((packed & 3u) == 2u) radii.z = radius;
+        else radii.w = radius;
+        ++packed;
+      }
+      frame.CameraInfo.w = static_cast<float>(packed);
+      return;
+    }
+
+    // Static and skinned meshes use the same packing rules.
+    if (!props.Lights.empty()) {
+      frame.Light0Pos = props.Lights[0].Position;
+      frame.Light0Col = props.Lights[0].Color;
+      frame.Light0Dir = props.Lights[0].Direction;
+    } else {
+      frame.Light0Pos = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+      frame.Light0Col = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+      frame.Light0Dir = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    frame.CameraPos = camera.Eye;
+    const unsigned int numLights = FrameLightCount(SharedFrameConstants::Kind::Static, props);
+    for (int li = 0; li < 128; li++) {
+      frame.LightPositions[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+      frame.LightColors[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    for (int ri = 0; ri < 32; ri++) {
+      frame.LightRadius[ri] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    XVECTOR3 lightFrustumPlanes[6];
+    RenderMesh::ExtractFrustumPlanes(camera.VP, lightFrustumPlanes);
+    unsigned int packedLights = 0;
+    {
+      T8_TELEMETRY_ADD("render.mesh.light_pack.calls", 1);
+      for (unsigned int li = 0; li < numLights; li++) {
+        const Light& light = props.Lights[li];
+        if (!light.Enabled)
+          continue;
+        if (light.Type == LIGHT_POINT && !props.PointLightsEnabled)
+          continue;
+
+        const float effectiveRadius = light.Type == LIGHT_POINT ? light.radius * (std::max)(0.0f, props.LightRadiusScale) : light.radius;
+        const float effectiveIntensity = light.Intensity * (std::max)(0.0f, props.LightIntensityScale);
+        if (effectiveIntensity <= 0.0f)
+          continue;
+
+        const unsigned int packedIndex = packedLights++;
+        if (light.Type == LIGHT_DIRECTIONAL) {
+          frame.LightPositions[packedIndex] = XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f);
+        } else {
+          const float shaderRange = effectiveRadius * 2.0f;
+          if (shaderRange <= 0.0f || !SphereIntersectsFrustum(lightFrustumPlanes, light.Position, shaderRange)) {
+            --packedLights;
+            continue;
+          }
+          frame.LightPositions[packedIndex] = XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
+        }
+        frame.LightColors[packedIndex] = XVECTOR3(light.Color.x, light.Color.y, light.Color.z, effectiveIntensity);
+        XVECTOR3& radiusPack = frame.LightRadius[packedIndex >> 2];
+        if ((packedIndex & 3u) == 0u) radiusPack.x = effectiveRadius;
+        else if ((packedIndex & 3u) == 1u) radiusPack.y = effectiveRadius;
+        else if ((packedIndex & 3u) == 2u) radiusPack.z = effectiveRadius;
+        else radiusPack.w = effectiveRadius;
+      }
+    }
+    T8_TELEMETRY_ADD("render.mesh.packedLights", static_cast<double>(packedLights));
+    XVECTOR3 infoCam = XVECTOR3(camera.NPlane, camera.FPlane, camera.ProjectionFov(), 1.0f);
+    infoCam.w = static_cast<float>(packedLights);
+    frame.CameraInfo = infoCam;
+    frame.CameraVP = camera.VP;
+    frame.ParallaxSettings = XVECTOR3(parallax[0], parallax[1], parallax[2]);
+    frame.ParallaxSettings.w = parallax[3];
+    frame.ParallaxShadowSettings = XVECTOR3(parallax[4], parallax[5], parallax[6]);
+    frame.ParallaxShadowSettings.w = parallax[7];
+  }
+
+  RenderMesh::SharedFrameConstants* RenderMesh::SharedFrameConstants::Acquire(
+      Device* device, Kind kind, const Camera& camera, const SceneProps& props,
+      const float (&parallax)[8], bool& fill) {
+    fill = true;
+    if (!device)
+      return nullptr;
+    SharedFrameCacheEntry& entry = g_sharedFrameCache[static_cast<std::size_t>(kind)];
+    const void* apiObject = device->GetAPIObject();
+    // Second guard only: device/API-object addresses can be reused after driver
+    // recreation (WebGPU recovery, ChangeAPI). Shutdown releases the entries through
+    // ReleaseAll(); do not rely on this check to retire a live GPU buffer.
+    if (entry.device != device || entry.apiObject != apiObject || !entry.value.gpu) {
+      BufferDesc desc;
+      desc.byteWidth = sizeof(MeshFrameCBuffer);
+      desc.usage = BufferUsage::DEFAULT;
+      ConstantBuffer* gpu = static_cast<ConstantBuffer*>(device->CreateBuffer(BufferType::CONSTANT, desc));
+      if (!gpu)
+        return nullptr;
+      entry.value.gpu = gpu;
+      entry.device = device;
+      entry.apiObject = apiObject;
+      entry.valid = false;
+    }
+    FrameConstantKey key;
+    BuildFrameConstantKey(kind, camera, props, parallax, key);
+    if (entry.valid && SameFrameConstantKey(entry.key, key)) {
+      fill = false;
+      return &entry.value;
+    }
+    CopyFrameConstantKey(entry.key, key);
+    entry.valid = true;
+    fill = true;
+    return &entry.value;
+  }
+
+  void RenderMesh::SharedFrameConstants::ReleaseAll() {
+    for (SharedFrameCacheEntry& entry : g_sharedFrameCache) {
+      if (entry.value.gpu) {
+        entry.value.gpu->release();
+        entry.value.gpu = nullptr;
+      }
+      entry.value.data = MeshFrameCBuffer{};
+      entry.device = nullptr;
+      entry.apiObject = nullptr;
+      entry.key = FrameConstantKey{};
+      entry.valid = false;
+    }
+  }
+
+  void RenderMesh::SharedFrameConstants::Commit(const DeviceContext& deviceContext) {
+    if (!gpu)
+      return;
+    gpu->UpdateFromBuffer(deviceContext, &data);
+    MeshDrawStateTracker::Get().ForgetConstantBuffer(0);
   }
 
   bool RenderMesh::LoadGenerated(std::unique_ptr<XDataBase> database) {

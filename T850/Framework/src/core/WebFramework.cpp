@@ -54,7 +54,9 @@ void WebFramework::OnCreateApplication(ApplicationDesc desc) {
     throw std::invalid_argument("The browser target requires WebGPU");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD))
     throw std::runtime_error(SDL_GetError());
-  m_window = SDL_CreateWindow(desc.title.c_str(), desc.width, desc.height, SDL_WINDOW_RESIZABLE);
+  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+  if (desc.hiddenWindow) flags |= SDL_WINDOW_HIDDEN;
+  m_window = SDL_CreateWindow(desc.title.c_str(), desc.width, desc.height, flags);
   if (!m_window) throw std::runtime_error(SDL_GetError());
   int pixelWidth = 0;
   int pixelHeight = 0;
@@ -90,7 +92,9 @@ void WebFramework::ChangeAPI(GraphicsApi::E api) {
   m_inited = true;
   pBaseApp->CreateAssets();
   pVideoDriver->BuildPipelineObjects();
-  T8_LOG_INFO("[WebFramework] Runtime ready");
+  const SDL_WindowFlags windowFlags = SDL_GetWindowFlags(m_window);
+  T8_LOG_INFO("[WebFramework] Runtime ready (hidden=%d)",
+              (windowFlags & SDL_WINDOW_HIDDEN) ? 1 : 0);
   MAIN_THREAD_ASYNC_EM_ASM({ globalThis.dispatchEvent(new Event('t850-runtime-ready')); });
 }
 

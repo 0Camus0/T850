@@ -3,6 +3,7 @@
 
 #include <utils/Log.h>
 #include <utils/ResourceLocator.h>
+#include <utils/SelfTestEvents.h>
 #include <utils/ComputeKernelRegistry.h>
 #include <utils/Camera.h>
 #include <scene/SceneProp.h>
@@ -167,7 +168,8 @@ namespace {
     return true;
   }
 
-  bool ValidateParticleDepth(BaseDriver* driver, ComputePipeline& reader) {
+  bool ValidateParticleDepth(BaseDriver* driver, ComputePipeline& reader,
+                             SelfTestEvents* events) {
     const auto* kernel = FindComputeKernel("CS_TorchParticles.hlsl");
     if (!kernel) return false;
     auto particles = CreateTestPipeline(driver, "Shaders/CS_TorchParticles.hlsl",
@@ -204,6 +206,12 @@ namespace {
     const std::array<uint32_t, 4> readConstants = {width, height, 0, 0};
     bool passed = texture && output;
     for (unsigned scenario = 0; scenario < 10 && passed; ++scenario) {
+      if (events && events->Tick("particle depth", scenario + 1, 10)) {
+        driver->FlushGPUResources();
+        output.reset();
+        driver->DestroyRT(target);
+        return passed;
+      }
       std::vector<unsigned char> depthPixels(width * height * 4, 0);
       for (uint32_t pixel = 0; pixel < width * height; ++pixel)
         depthPixels[pixel * 4] = scenario == 1 || (scenario == 2 && pixel % width < width / 2) ? 255 : 0;
@@ -268,18 +276,20 @@ namespace {
     driver->FlushGPUResources();
     output.reset();
     driver->DestroyRT(target);
+    if (events && events->QuitRequested()) return passed;
     if (passed) T8_LOG_INFO("[ComputeParticleDepth] PASS: API=%s depth, clip, tile edges, partial groups, 3 emitters, 99 particles and empty output", driver->ApiTag());
     else T8_LOG_ERROR("[ComputeParticleDepth] FAIL: API=%s", driver->ApiTag());
     return passed;
   }
 
-  bool ValidateBufferChain(BaseDriver* driver) {
+  bool ValidateBufferChain(BaseDriver* driver, SelfTestEvents* events) {
     ComputePipelineDesc desc;
     desc.debugName = "Shaders/CS_Arithmetic.hlsl";
     if (!ResourceLocator::Instance().ReadText(desc.debugName, desc.source)) return false;
     desc.bindings = {{ComputeBindingType::Constants32, 0, 0, 4},
                     {ComputeBindingType::ReadWriteBuffer, 0, 1, 0}};
     for (unsigned scenario = 0; scenario < 4; ++scenario) {
+      if (events && events->Tick("buffer chain", scenario + 1, 4)) return true;
       auto invalid = desc;
       if (scenario == 0) invalid.bindings[0].constantCount = 3;
       if (scenario == 1) invalid.bindings.pop_back();
@@ -514,12 +524,14 @@ namespace {
     m_logNextDispatch = true;
   }
 
-  int RunComputeArithmeticSelfTest(BaseDriver* driver) {
+  int RunComputeArithmeticSelfTest(BaseDriver* driver, SelfTestEvents* events) {
+    if (events && events->Tick("arithmetic", 1, 1)) return SelfTestEvents::kInterruptedExitCode;
     ComputeArithmeticWorkload workload;
     if (!workload.Initialize(driver)) {
       T8_LOG_ERROR("[ComputeSelfTest] FAIL: workload initialization failed");
       return 1;
     }
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
     if (!workload.Dispatch(0)) {
       T8_LOG_ERROR("[ComputeSelfTest] FAIL: dispatch failed");
       return 1;
@@ -528,11 +540,12 @@ namespace {
       T8_LOG_ERROR("[ComputeSelfTest] FAIL: validation failed");
       return 1;
     }
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
     T8_LOG_INFO("[ComputeArithmetic] PASS");
     return 0;
   }
 
-  int RunComputeImageSelfTest(BaseDriver* driver) {
+  int RunComputeImageSelfTest(BaseDriver* driver, SelfTestEvents* events) {
     if (!driver || !driver->SupportsComputeTextures()) {
       T8_LOG_ERROR("[ComputeImage] API '%s' does not support compute textures",
                    driver ? driver->ApiTag() : "none");
@@ -571,12 +584,18 @@ namespace {
       {1, 1}, {7, 5}, {257, 129}
     }};
     for (size_t index = 0; index < extents.size(); ++index) {
+      if (events && events->Tick("image extents", index + 1, extents.size()))
+        return SelfTestEvents::kInterruptedExitCode;
       if (!ValidateImageExtent(driver, *writer, *reader,
                                extents[index][0], extents[index][1],
                                37u + static_cast<uint32_t>(index)))
         return 1;
     }
-    return ValidateParticleDepth(driver, *reader) ? 0 : 1;
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    const bool particles = ValidateParticleDepth(driver, *reader, events);
+    if (events && events->QuitRequested())
+      return particles ? SelfTestEvents::kInterruptedExitCode : 1;
+    return particles ? 0 : 1;
   }
 
   // Deterministic 3D storage-texture dispatch/readback. Skipped when the
@@ -588,12 +607,14 @@ namespace {
   // fractional part fp16 cannot hold, so a backend that silently stores 16-bit fails.
   int RunVolumeFormatWorkload(BaseDriver* driver, ComputePipeline& writer, ComputePipeline& reader,
                               ComputeStorageFormat format, const char* label,
-                              uint32_t* outMismatches) {
+                              uint32_t* outMismatches, SelfTestEvents* events) {
     constexpr std::array<std::array<uint32_t, 3>, 3> extents = {{
       {1, 1, 1}, {9, 5, 3}, {33, 17, 7}
     }};
     uint32_t totalMismatches = 0;
     for (size_t index = 0; index < extents.size(); ++index) {
+      if (events && events->Tick(label, index + 1, extents.size()))
+        return SelfTestEvents::kInterruptedExitCode;
       const uint32_t width = extents[index][0];
       const uint32_t height = extents[index][1];
       const uint32_t depth = extents[index][2];
@@ -667,8 +688,9 @@ namespace {
     return 0;
   }
 
-  int RunComputeVolumeSelfTest(BaseDriver* driver) {
+  int RunComputeVolumeSelfTest(BaseDriver* driver, SelfTestEvents* events) {
     if (!driver || !driver->SupportsComputeTextures3D()) return 0;
+    if (events && events->Tick("volume", 1, 3)) return SelfTestEvents::kInterruptedExitCode;
     if (!driver->SupportsComputeTextures()) return 1;
 
     std::unique_ptr<ComputePipeline> writer = CreateTestPipeline(
@@ -691,9 +713,12 @@ namespace {
       return 1;
     }
 
-    if (RunVolumeFormatWorkload(driver, *writer, *reader, ComputeStorageFormat::Rgba16Float,
-                                "rgba16float", nullptr) != 0)
-      return 1;
+    if (const int result = RunVolumeFormatWorkload(driver, *writer, *reader,
+                                                   ComputeStorageFormat::Rgba16Float,
+                                                   "rgba16float", nullptr, events);
+        result != 0)
+      return result;
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
 
     std::unique_ptr<ComputePipeline> floatWriter = CreateTestPipeline(
       driver, "Shaders/CS_VolumeFloatPatternWrite.hlsl",
@@ -715,22 +740,97 @@ namespace {
       return 1;
     }
     uint32_t floatMismatches = 0;
-    if (RunVolumeFormatWorkload(driver, *floatWriter, *floatReader, ComputeStorageFormat::R32Float,
-                                "r32float", &floatMismatches) != 0)
-      return 1;
+    if (const int result = RunVolumeFormatWorkload(driver, *floatWriter, *floatReader,
+                                                   ComputeStorageFormat::R32Float,
+                                                   "r32float", &floatMismatches, events);
+        result != 0)
+      return result;
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
     if (floatMismatches != 0) {
       T8_LOG_ERROR("[ComputeVolume] r32float lost precision: %u mismatching voxels", floatMismatches);
       return 1;
     }
 
+    if (events && events->Tick("volume", 3, 3)) return SelfTestEvents::kInterruptedExitCode;
     T8_LOG_INFO("[ComputeVolume] PASS: API=%s odd-sized 3D storage textures, rgba16float and r32float",
                 driver->ApiTag());
     return 0;
   }
 
-  int RunComputeSelfTests(BaseDriver* driver) {
+  bool ValidateBindingRules() {
+    const std::array<uint32_t, 4> constants = {1u, 2u, 3u, 4u};
+    ComputeBuffer readWriteBuffer;
+    readWriteBuffer.descriptor.access = ComputeBufferAccess::ReadWrite;
+    ComputeBuffer readOnlyBuffer;
+    readOnlyBuffer.descriptor.access = ComputeBufferAccess::ReadOnly;
+    const ComputeBindingDesc constantsBinding{ComputeBindingType::Constants32, 0, nullptr, constants.data(), 4};
+    const auto valid = [&](const std::vector<ComputeBindingLayoutDesc>& layout,
+                           const std::vector<ComputeBindingDesc>& bindings,
+                           bool expected, const char* label) {
+      ComputePipeline pipeline;
+      pipeline.bindingLayout = layout;
+      const bool actual = pipeline.ValidateBindings(bindings);
+      if (actual != expected) {
+        T8_LOG_ERROR("[ComputeSelfTest] binding rule '%s': expected %d got %d", label, expected ? 1 : 0, actual ? 1 : 0);
+        return false;
+      }
+      return true;
+    };
+    const std::vector<ComputeBindingLayoutDesc> chainLayout = {
+      {ComputeBindingType::Constants32, 0, 0, 4},
+      {ComputeBindingType::ReadWriteBuffer, 0, 1, 0},
+      {ComputeBindingType::ReadOnlyBuffer, 1, 2, 0}};
+    const std::vector<ComputeBindingDesc> chain = {
+      constantsBinding,
+      {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer},
+      {ComputeBindingType::ReadOnlyBuffer, 1, &readOnlyBuffer}};
+    bool ok = valid(chainLayout, chain, true, "valid");
+    auto missing = chain;
+    missing.pop_back();
+    ok = valid(chainLayout, missing, false, "missing binding") && ok;
+    auto surplus = chain;
+    surplus.push_back({ComputeBindingType::ReadOnlyBuffer, 2, &readOnlyBuffer});
+    ok = valid(chainLayout, surplus, false, "surplus binding") && ok;
+    auto duplicate = chain;
+    duplicate[2] = {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer};
+    ok = valid({chainLayout[0], chainLayout[1], chainLayout[1]}, duplicate, false, "duplicate layout entry") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadWriteBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadWriteBuffer, 1, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer},
+                {ComputeBindingType::ReadWriteBuffer, 1, &readWriteBuffer}},
+               false, "duplicate write buffer alias") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadOnlyBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadWriteBuffer, 0, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadOnlyBuffer, 0, &readWriteBuffer},
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer}},
+               false, "read/write buffer alias") && ok;
+    ok = valid({chainLayout[0], {ComputeBindingType::ReadOnlyBuffer, 0, 1, 0},
+                {ComputeBindingType::ReadOnlyBuffer, 1, 2, 0}},
+               {constantsBinding,
+                {ComputeBindingType::ReadOnlyBuffer, 0, &readOnlyBuffer},
+                {ComputeBindingType::ReadOnlyBuffer, 1, &readOnlyBuffer}},
+               true, "duplicate read buffer") && ok;
+    ok = valid({chainLayout[0], chainLayout[1]},
+               {constantsBinding, {ComputeBindingType::ReadWriteBuffer, 0, &readOnlyBuffer}},
+               false, "write buffer without write access") && ok;
+    ok = valid({chainLayout[0], chainLayout[1]},
+               {{ComputeBindingType::Constants32, 0, nullptr, constants.data(), 3},
+                {ComputeBindingType::ReadWriteBuffer, 0, &readWriteBuffer}},
+               false, "constant count mismatch") && ok;
+    if (ok) T8_LOG_INFO("[ComputeSelfTest] PASS: binding validation rules (duplicate, missing, surplus, alias)");
+    return ok;
+  }
+
+  int RunComputeSelfTests(BaseDriver* driver, SelfTestEvents* events) {
+    if (!ValidateBindingRules()) {
+      T8_LOG_ERROR("[ComputeSelfTest] FAIL: binding validation rules");
+      return 1;
+    }
     const std::array<float, 16> texels{};
     for (unsigned cycle = 0; cycle < 4; ++cycle) {
+      if (events && events->Tick("sampler lifetime", cycle * 3 + 1, 12)) break;
       Texture* texture = T8Device->CreateFloatTexture(2, 2, texels.data());
       if (!texture) {
         T8_LOG_ERROR("[SamplerLifetime] Float texture creation failed");
@@ -743,12 +843,36 @@ namespace {
       driver->FlushGPUResources();
       texture->release();
     }
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    if (events && events->Tick("sampler lifetime", 12, 12)) return SelfTestEvents::kInterruptedExitCode;
     T8_LOG_INFO("[SamplerLifetime] PASS: API=%s repeated float texture sampler variants", driver->ApiTag());
-    if (!ValidateBufferChain(driver) || RunComputeArithmeticSelfTest(driver) != 0 ||
-        RunComputeImageSelfTest(driver) != 0 || RunComputeVolumeSelfTest(driver) != 0) {
+    if (events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    bool passed = ValidateBufferChain(driver, events);
+    if (passed && events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    if (passed) {
+      const int result = RunComputeArithmeticSelfTest(driver, events);
+      if (result == SelfTestEvents::kInterruptedExitCode) return result;
+      if (result != 0) passed = false;
+    }
+    if (passed && events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    if (passed) {
+      const int result = RunComputeImageSelfTest(driver, events);
+      if (result == SelfTestEvents::kInterruptedExitCode) return result;
+      if (result != 0) passed = false;
+    }
+    if (passed && events && events->QuitRequested()) return SelfTestEvents::kInterruptedExitCode;
+    if (passed) {
+      const int result = RunComputeVolumeSelfTest(driver, events);
+      if (result == SelfTestEvents::kInterruptedExitCode) return result;
+      if (result != 0) passed = false;
+    }
+    if (events && events->QuitRequested())
+      return passed ? SelfTestEvents::kInterruptedExitCode : 1;
+    if (!passed) {
       T8_LOG_ERROR("[ComputeSelfTest] FAIL");
       return 1;
     }
+    if (events && events->Tick("self-test complete", 1, 1)) return SelfTestEvents::kInterruptedExitCode;
     T8_LOG_INFO("[ComputeSelfTest] PASS: arithmetic, odd-sized image kernels%s",
                 driver->SupportsComputeTextures3D() ? " and volumetric storage textures" : "");
     return 0;

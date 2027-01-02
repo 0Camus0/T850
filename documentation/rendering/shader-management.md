@@ -93,6 +93,8 @@ flowchart LR
 | `Framework/src/video/d3d12/D3D12Compute.cpp` | D3D12 compute define, shared DXC/legacy compiler flow, cache, reflection, root-signature, PSO, dispatch, and readback path. |
 | `Framework/src/video/gl/GLShader.cpp` | OpenGL GLSL compile/link or GL program-binary cache path. |
 | `Framework/src/video/vulkan/VulkanShader.cpp` | Vulkan HLSL-to-SPIR-V compile/cache/reflection/descriptor-layout path. |
+| `Framework/src/video/metal/MetalShaderTranslator.mm` | Metal native `.metal` preprocessing/metadata parser (`PreprocessNativeMetal`, `ParseNative*`, `ArgMember`) and the HLSL → SPIR-V → MSL fallback translator. |
+| `Framework/src/video/metal/MetalDriver.mm`, `MetalCompute.mm` | Metal native-first shader flow (`--shaderFlow auto|metal|spirv`), argument-buffer encoders, PSO cache, compute pipelines. |
 | `Framework/src/utils/ShaderDiskCache.cpp` | Cross-API on-disk shader artifact cache under `Shaders/.t8shadercache`. |
 | `Framework/src/utils/SPIRVReflection.cpp` | Lightweight SPIR-V reflection for Vulkan descriptor bindings and vertex inputs. |
 | `Framework/src/utils/ShaderPermutationDump.cpp` | Records requested `ShaderKey` permutations to JSON for offline/prewarm workflows. |
@@ -204,7 +206,8 @@ These are provisional compiler policies, not the final renderer's bind-group
 layout. Reflection verifies the requested entry point/stage and returns active
 resource kinds, uniform sizes/top-level member offsets, texture dimensions/scalar
 types, comparison-sampler status, storage-format status, typed input/output
-locations, depth-output status and compute workgroup size. Unsupported resource
+locations, depth-output status (`writesDepth`, from Tint `frag_depth_used`) and compute
+workgroup size. Unsupported resource
 kinds fail explicitly. Full nested-layout/access metadata and final pipeline/bind
 group layout integration remain work for the renderer.
 
@@ -237,7 +240,7 @@ several independent checks instead of requiring visual inspection of each varian
 | Source/cache | All 17 WGSL stages, native HLSL compilation, corruption recovery, invalidation and fresh-process warm hits |
 | Flow selection | WGSL-first default, strict overrides, missing/invalid sources, entry-stage mismatch, fallback diagnostics, recovery to WGSL, invalid requests and cache separation |
 | Vertex feature combinations | 1,024 mesh variants: seven attribute flags, four skinning modes, shadow/non-shadow; plus three wireframe skinning variants. Compare translated-HLSL bindings and typed locations, and native uniform layouts |
-| Recorded corpus | All 254 recorded entries plus cascade-debug, quad depth-prepass, simple-color and 12 no-environment fixtures: 538 stages through both strict HLSL/SPIR-V/Tint and direct WGSL. Check native active bindings/dimensions/types, uniform sizes/offsets, fragment targets/depth, and vertex/fragment location compatibility in each path; no-environment variants must omit slots 6 and 10-15 |
+| Recorded corpus | All 512 recorded graphics entries plus cascade-debug, quad depth-prepass, simple-color and 12 no-environment fixtures (527 entries, 1,054 stages) through both strict HLSL/SPIR-V/Tint and direct WGSL, split into four parallel CTest parts with separate caches, a random `run=<id>` marker written by the fixture setup tests, and a sum check. Each part reads the marker at its start, removes only its own `permutations-result.txt`/`corpus-result.txt` before doing any work, and writes the id it read into its result; Sum rejects missing results, missing `run=` lines and results whose `run=` id differs from the marker, so a failed or never-started part cannot leave a result from another run for Sum; `WgslPartitionStaleResult` proves those paths. Each distinct preprocessed stage source is translated once per part; every entry still preprocesses its own defines and validates its native contract, bindings, targets/depth, and vertex/fragment locations. No-environment variants must omit slots 6 and 10-15 |
 | Matrix execution | 448 exact native-HLSL/D3D11 versus translated-WGSL/Dawn cases: non-symmetric matrices, multiplication directions, arrays and dynamic indexed matrix/vector/scalar loads |
 | Blur execution | 60 fixtures across sizes, patterns and directions; native HLSL/D3D11, direct WGSL/Dawn/D3D12 and CPU reference. Includes borders, one-pixel sizes, non-workgroup-multiple dimensions and padded sentinel pixels |
 | Function execution | 6,144 input/mode cases per mesh/fullscreen family call the production functions through test-only compute entry points: GGX distribution/visibility, Fresnel/IBL, attenuation, sheen, octahedral normals and color conversion |
@@ -624,6 +627,45 @@ The capture script now supports `-ShaderFlow spirv` and
 PPM beside each case manifest, so reports do not depend on raw dump discovery.
 See [commands](../development/windows-build-and-run.md#strict-spir-v-visual-comparison).
 
+## Metal Native Shaders (macOS)
+
+Every HLSL shader in `Assets/Shaders/` has a hand-written native Metal twin
+(`<Stem>.metal`) using a shared `struct T850Args` argument buffer whose member
+names encode the engine binding (`ubo<N>`, `tex<N>`, `smp<N>`, `ro<N>`, `rw<N>`).
+Target shader stems (`FS_Mesh`, `FS_Quad`) resolve to
+`Shaders/targets/<target>/<Stem>.metal` for `macos`/`ios` and include shared
+bodies from `Shaders/include/*.inc`; every other stem uses
+`Shaders/<Stem>.metal`. At runtime the Metal backend reads the resolved native
+file, preprocesses it with the same permutation `#define` header the HLSL gets
+(`PreprocessNativeMetal`, including quoted `"include/..."` expansion and
+simplecpp), parses the metadata (`ParseNativeGraphicsStages` /
+`ParseNativeComputeStage`), and compiles it directly with the Metal compiler —
+no glslang or SPIRV-Cross. The HLSL → SPIR-V → MSL translator remains the
+fallback.
+
+Flow selection (also used by `--shaderFlow`; JSON key `metalShaderFlow`):
+
+| mode | behaviour |
+|---|---|
+| `auto` (default) | native `.metal` first; on any load/preprocess/parse/compile failure log a warning and fall back to the translator for that shader |
+| `metal` | strict native; a missing/failing `.metal` is an error. Inline/unnamed test shaders still use the translator |
+| `spirv` | strict translator (reference/regression path) |
+
+The conventions, coverage (90 shared top-level `.metal` files plus four
+target-specific `FS_Mesh`/`FS_Quad` files under `targets/{macos,ios}/`: 16
+graphics families + 76 compute), in-repo validation
+(`scripts/validation/check_shader_limits.py`, `check_sampler_registers.py`,
+target-file resolution and the permutation dump manifest) and gates are
+documented in [native Metal shaders](metal-shaders.md). A local developer
+audit tool may also compare native bindings against the translated references.
+Cross-API parity is verified by running the same scenes under
+`--shaderFlow metal` and `--shaderFlow spirv` and comparing dumps.
+
+`FS_MeshCommon.inc` and the HLSL/GLSL/WGSL mesh shaders gate `ApplyAlphaMask` on
+`#ifndef NO_ALPHA_TEST`; the preprocessor define alone decides. An opaque
+`SHADOW_MAP` pipeline with `colorCount == 0` uses a nil fragment function (depth-only)
+because the alpha-mask discard is already compiled out.
+
 ## `ShaderKey`
 
 `ShaderKey` is a 64-bit permutation bitfield in `T850/Framework/Descriptors.h`. It combines vertex layout, material features, global toggles, and pass type, but it is not a complete shader-program or pipeline identity.
@@ -632,7 +674,7 @@ Important details:
 
 - `ShaderKey(0)` means an empty valid key.
 - `ShaderKey()` means `0xFFFFFFFFFFFFFFFF` and is an invalid sentinel.
-- `ShaderProgramCache` stores compiled `ShaderBase*` by shader family, permutation, and compiler/translation flow.
+- `ShaderProgramCache` stores compiled `ShaderBase*` by shader family, permutation, compiler/translation flow, and pipeline target. `ShaderProgramKey` has a `target` field (after `flow`, default 0 for every non-Metal backend, so existing keys are unchanged); `BaseDriver::GetShaderProgramTargetId()` supplies it (Metal overrides with a stable id for the active `macos`/`ios` target), and `MetalPSOKey` inherits it through the program key. The `RenderTargetLayout` in the PSO key independently distinguishes the 36- vs 32-byte GBuffer layouts.
 - `ShaderProgramCache` is non-owning and render-thread-affine; `BaseDriver` owns shader destruction and Debug builds assert cache access from the creating thread.
 - `ShaderFamilyId` hashes vertex/fragment source names and source contents.
 - `ShaderProgramFlow` distinguishes D3D12 DXC from `legacyHLSL` and WebGPU auto/WGSL/SPIR-V flows.
@@ -647,6 +689,8 @@ Important details:
 | Bits 15-19 | Effect toggles: parallax, shadows, SSAO, autofocus, god rays. |
 | Bits 20-25 | Mutually exclusive `PassType`. |
 | Bits 26-30 | Extended toggles: parallax shadow, glTF tangent convention, skinning modes. |
+| Bit 43 | `FLUID_SURFACE`: water surface solver permutation from the instance key. |
+| Bit 44 | `NO_ALPHA_TEST`: mesh material has no alpha-mask discard (alphaMode OPAQUE 0 or BLEND 2; MASK 1 omits it). |
 
 `ShaderKey::VERTEX_ATTRIB_MASK` includes the bits that affect vertex input layout. `MaterialAsset.featureKey` deliberately strips `VERTEX_ATTRIB_MASK` and `PASS_MASK`, so material cache entries do not multiply by vertex layout or render pass.
 
@@ -672,9 +716,12 @@ Important details:
 
 1. Start with `ShaderKey(0)`.
 2. Add vertex layout bits from `xMeshGeometry::VertexAttributes`.
-3. Add material/texture bits from `xMaterial::EffectInstance.pDefaults`.
+3. Add material/texture bits from `xMaterial::EffectInstance.pDefaults`, including
+   `alphaMode` (glTF: 0 OPAQUE, 1 MASK, 2 BLEND; default 0 if absent): set
+   `NO_ALPHA_TEST` for non-MASK, clear it for MASK.
 4. Add material conventions such as `GLTF_TANGENT_SPACE`.
-5. Precompile a base material key and common pass variants.
+5. Precompile the base material key and common pass/parallax variants for that one
+   `alphaMode` variant (`GatherInfo` writes `NO_ALPHA_TEST` into the key).
 
 ```mermaid
 flowchart TD
@@ -682,20 +729,25 @@ flowchart TD
   Material["xEffectDefault material entries"] --> FeatureBits["DIFFUSE_MAP, NORMAL_MAP, HEIGHT_MAP, etc."]
   VertexBits --> SubsetKey["SubSetInfo::key"]
   FeatureBits --> SubsetKey
-  SubsetKey --> Compile["BaseDriver::CreateShader"]
+  SubsetKey --> Compile["BaseDriver::CreateShader (one alphaMode variant)"]
   Compile --> Variants["FORWARD, GBUFFER, SHADOW_MAP, RADIAL_DEPTH"]
   Variants --> Cache["ShaderProgramCache"]
 ```
 
+`RenderMesh::Create()` keeps parsing `alphaMode` into the legacy `SubSetInfo::AlphaMode`
+field and the deduplicated `MaterialAsset`, but the key already carries
+`ShaderKey::NO_ALPHA_TEST` from `GatherInfo` (and its `featureKey` does too). The bit
+travels with the material/subset, never through a global.
+
 During draw, the final key is recomposed:
 
-1. Copy `SubSetInfo::key`.
+1. Copy `SubSetInfo::key` (already includes `NO_ALPHA_TEST`).
 2. Set the current global pass from `gKey.getPass()`.
 3. OR in low feature bits from `gKey` using `(1 << PASS_SHIFT) - 1`.
 4. If the subset has `HEIGHT_MAP` and runtime parallax is enabled, add `PARALLAX` for `FORWARD` or `GBUFFER`.
 5. Resolve the program from the renderer's retained `ShaderFamilyId`, final permutation, and active backend flow.
 
-`RenderSkinnedMesh` adds `HAS_SKINNING_TEX` to each subset key, creates a bone texture, and recompiles the same mesh shader sources with skinning defines enabled. It also creates pass variants for `FORWARD`, `GBUFFER`, `SHADOW_MAP`, and `RADIAL_DEPTH`. Its wireframe family uses its natural permutation; no reserved pass value is needed to avoid collisions.
+`RenderSkinnedMesh` adds `HAS_SKINNING_TEX` to each subset key, creates a bone texture, and recompiles the same mesh shader sources with skinning defines enabled using `subset.key` (so it carries the `GatherInfo` alpha variant) for `FORWARD`, `GBUFFER`, `SHADOW_MAP`, and `RADIAL_DEPTH`; its `Draw()` does not re-derive the bit. `MutableMesh::CompileShaders()` keeps both variants for `GBUFFER`, `SHADOW_MAP` and `RADIAL_DEPTH` (materials can change at run time) and only `NO_ALPHA_TEST` for `FORWARD`/`NONE` (where `DrawsInPass()` admits only BLEND); its draw key sets `NO_ALPHA_TEST` for OPAQUE and BLEND sections. `BackyardScene::EnsureWaterShaderPermutations()` creates the variant selected by the loaded water mesh's `alphaMode` (prewarming both only if the material is unresolved). Its wireframe family uses its natural permutation; no reserved pass value is needed to avoid collisions.
 
 Compute kernel metadata is separate from graphics permutation identity. The
 strict packaged `Shaders/compute_kernels.json` manifest owns compute source
@@ -720,6 +772,7 @@ Common define mappings:
 | `PassType::GBUFFER` | `G_BUFFER_PASS` |
 | `PassType::SHADOW_MAP` | `SHADOW_MAP_PASS` |
 | `PassType::RADIAL_DEPTH` | `RADIAL_DEPTH_PASS` |
+| `NO_ALPHA_TEST` | `NO_ALPHA_TEST` (removes the `ApplyAlphaMask` test/discard in `FS_Mesh.*`; MASK materials omit it) |
 
 For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#version 300 es` plus `ES_30`, depending on build/platform macros. D3D and Vulkan HLSL do not get GLSL version headers.
 
@@ -732,11 +785,25 @@ For OpenGL, `ShaderBase::CreateShader()` also prepends `#version 330` or `#versi
 | D3D11 | HLSL, e.g. `Shaders/VS_Mesh.hlsl`, `Shaders/FS_Mesh.hlsl` | `D3DCompile()` to `vs_5_0` / `ps_5_0`. |
 | D3D12 | HLSL | Default DXC to the highest supported SM6 profile (up to 6.6) and DXIL; `legacyHLSL` uses `D3DCompile()` SM5/DXBC. |
 | Vulkan | HLSL | glslang with `EShSourceHlsl` to SPIR-V, entry points `VS` and `FS`. |
+| Metal (macOS / iOS) | native `.metal` first (hand-written MSL), HLSL fallback (macOS default) or native-only (iOS / `T850_METAL_NATIVE_ONLY`) | `MetalShaderTranslator` compiles the resolved native file (`Shaders/targets/<target>/<Stem>.metal` for target stems, else `Shaders/<Stem>.metal`) directly with the Metal runtime compiler; `auto` falls back per shader to HLSL → glslang/SPIR-V → SPIRV-Cross/MSL. `--shaderFlow auto|metal|spirv`. See [native Metal shaders](metal-shaders.md). |
 | OpenGL | GLSL, e.g. `Shaders/VS_Mesh.glsl`, `Shaders/FS_Mesh.glsl` | GL shader compile/link or program-binary cache. |
 
 Although D3D12 and Vulkan share the same HLSL source files, they do not share the same compiler or final shader representation. D3D12 defaults to DXIL through DXC, while Vulkan compiles HLSL to SPIR-V through glslang with automatic binding/location mapping and SPIR-V reflection. Treat shared HLSL as shared intent, not proof of identical raster/depth behavior.
 
 Depth-sensitive shaders need extra care across these two backends. Prefer API-rasterized fragment depth (`SV_POSITION.z` in the pixel shader, or `gl_FragCoord.z` in GLSL) when comparing against sampled depth textures. Avoid manually passing clip depth through a regular interpolated varying and recomputing `z / w` for overlay depth tests; tiny meshes can expose Vulkan/D3D differences as shell-like wireframe artifacts.
+
+Mesh fragment shaders (`FS_Mesh.*`) do not write fragment depth in the forward, G-buffer,
+shadow-map or depth-pre passes: depth is the API-rasterized depth. `G_BUFFER_PASS` has no
+`SV_Depth`/`gl_FragDepth`/`frag_depth`/`[[depth(any)]]`; `SHADOW_MAP_PASS` and
+`DEPTH_PRE_PASS` return `void` in HLSL/MSL/WGSL and keep `ApplyAlphaMask` (the alpha-mask
+discard still runs). `RADIAL_DEPTH_PASS` (GLSL) keeps its own `gl_FragDepth` radial value.
+Desktop GL uses `glClipControl(GL_ZERO_TO_ONE)` (`GLDriver.cpp`), so its raster depth equals
+`Pos.z / Pos.w`; GLES 3.0/3.1 has no clip-control call and keeps `gl_FragDepth` under
+`#ifdef GL_ES` (the desktop `#version 330` shader also defines `ES_30`, so `GL_ES`
+distinguishes the real ES compiler). WebGPU reflection still records `writesDepth` from Tint
+`frag_depth_used` (`WebGPUShaderCompiler.cpp`); the mesh stages now report false and the
+ShaderProbe native/WGSL output comparison still checks it. No mesh pipeline sets a depth bias
+or slope-scaled depth bias, so removing the depth write does not enable one.
 
 Important shader assets:
 
@@ -748,6 +815,7 @@ Important shader assets:
 - `VS_W.*` / `FS_W.*`
 - `FS_WireMesh.*`
 - `FS_LineFlat.*`
+- `*.metal` and `targets/<target>/*.metal` — hand-written native Metal twins of every `.hlsl` file (90 shared top-level files plus four target-specific `FS_Mesh`/`FS_Quad` files; see [native Metal shaders](metal-shaders.md))
 - `shader_permutations.json`
 
 ## Backend compilation and reflection
@@ -758,10 +826,21 @@ Important shader assets:
 
 - vertex shader entry point: `VS`, target `vs_5_0`;
 - pixel shader entry point: `FS`, target `ps_5_0`;
-- compiled artifacts are cached as `vs.dxbc` and `fs.dxbc`;
+- compiled artifacts are cached as `vs.dxbc` and `fs.dxbc` (compute kernels use `cs.dxbc`, below);
 - D3D reflection collects cbuffer bind slots;
 - VS reflection builds `D3D11_INPUT_ELEMENT_DESC` entries and creates the input layout;
 - `Set()` binds VS, PS, and input layout.
+
+`D3D11ComputePipeline::Create` (`D3D11Compute.cpp`) compiles compute kernels as `cs_5_0` through
+the same `ShaderDiskCache`. Its key uses `MakeComputeKey` with API `d3d11`, the shared driver
+signature (which includes the `d3dcompiler_47.dll` FXC file version plus adapter and driver
+identity), the compute name, entry point, a profile string with the `cs_5_0` target and the
+Debug/Release compile flags and configuration, and the full source after permutation defines are
+prepended. A missing, damaged or stale `cs.dxbc` falls back to a fresh compile instead of failing;
+hits and misses use the same `shader.cache.hits` / `shader.cache.misses` telemetry counters as
+D3D11 graphics and D3D12 compute. `scripts/validation/check_d3d11_compute_shader_cache.ps1` checks
+a warm start and `--backyard-restart-test` restarts against `shader.cache.misses` and
+`shader.compile` telemetry.
 
 ### D3D12
 
@@ -774,7 +853,11 @@ the prior SM5 FXC/DXBC path. In both flows reflection is used heavily:
 - VS reflection builds the input layout and vertex stride.
 - VS/FS reflection collects CBV/SRV/sampler resources.
 - `BuildRootSignature()` creates inline root CBV parameters and descriptor tables for SRV/samplers.
-- `Set()` binds descriptor heaps, root signature, and a cached PSO.
+- `Set()` binds descriptor heaps, the root signature and a cached PSO, and skips each
+  when its handle matches the last one bound; graphics root descriptor tables are cached
+  the same way. The caches reset with the command list, a root-signature change and
+  `D3D12Driver::InvalidatePipelineStateCache()` (called after direct ImGui binds or a
+  mid-frame command-list reset); a real descriptor-heap change clears the cached tables.
 
 The D3D12 PSO key includes:
 
@@ -868,16 +951,21 @@ The cache key includes:
 
 - cache format/version string,
 - API name,
-- driver signature,
+- driver signature (D3D12 carries the DXC version and flow; D3D11 carries the `d3dcompiler_47.dll` FXC file version; both include adapter/device/driver identity),
 - `ShaderKey::bits`,
 - VS/FS names,
 - VS/FS source text after defines are prepended.
+
+Compute shaders use the compute key form instead of `ShaderKey::bits` and VS/FS names: the
+compute name, entry point, target profile with compile flags/configuration (D3D12 uses the
+DXC/legacy flow and `cs.dxil`/`cs.dxbc`; D3D11 uses `cs_5_0` with Debug/Release flags), and the
+full source text after permutation defines are prepended.
 
 The cache stores API-specific artifacts:
 
 | API | Artifact |
 |---|---|
-| D3D11 | `vs.dxbc`, `fs.dxbc` |
+| D3D11 | `vs.dxbc`, `fs.dxbc`, `cs.dxbc` (compute) |
 | D3D12 default | `vs.dxil`, `fs.dxil`, plus stage reflection artifacts |
 | D3D12 compute default | `cs.dxil`, plus reflection artifact |
 | D3D12 `legacyHLSL` | `vs.dxbc`, `fs.dxbc`, `cs.dxbc` |
@@ -912,6 +1000,14 @@ or with JSON config fields:
 ```
 
 `DayScene/App.cpp` starts recording before app/framework creation and flushes after creation instead of running the normal update loop. The version-2 output JSON keeps the established graphics convention homogeneous under `permutations`: every object key is a hexadecimal `ShaderKey`, with matching `key`, `bits`, pass, VS, FS, and defines. Compute entries live separately under `compute_permutations`, use `<file>:<entry-point>:<permutation>` identities, repeat that identity in `key`, and record `kind`, `computeShader`, `entryPoint`, `permutation`, and sorted unique `defines`. One identity has one canonical define set: the recorder rejects conflicting duplicates, and a define-distinct variant requires a different registered permutation name. Compute entries deliberately omit a backend profile: D3D `cs_5_0` and Vulkan SPIR-V are artifacts of the same source permutation and are identified in backend cache manifests/logs. Existing entries of either section are merged by identity; legacy mixed `compute:` entries are migrated when a dump is rewritten.
+
+Permutation dumps also record the pipeline target: an optional `"target"`
+field on manifest entries (set from the active target via `ShaderPermutationDump::SetTarget()`,
+which Metal calls with the active target name), omitted for the default. There is **no manifest version bump** and the
+checked-in `Assets/Shaders/shader_permutations.json` is not regenerated; the
+hex dictionary key format is preserved so `ShaderPrecompiler` (which ignores
+the unknown `"target"` field) and the in-repo validation scripts keep reading
+the manifest unchanged.
 
 The checked-in `Assets/Shaders/shader_permutations.json` is an offline inventory
 and prewarm input. `ShaderPrecompiler` compiles both sections: graphics entries
@@ -1009,8 +1105,8 @@ render-state pipeline combination or final GPU machine code.
 Compute entries require the canonical bare filename identity, `kind=compute`, a
 sorted unique define list, and the exact `<filename>:<entry>:<permutation>` key.
 The registry rejects an unrecognized kernel or entry-point mismatch before asking
-a backend to compile it. The current checked-in manifest contains 291 records:
-281 graphics permutations and ten compute permutations. It completes with
+a backend to compile it. The current checked-in manifest contains 552 records:
+512 graphics permutations and 40 compute permutations. It completes with
 `DayScene.exe --compileShaders --api webgpu --shaderFlow spirv`.
 
 The **Compile Shaders** button in both Windows launchers runs all four native APIs
@@ -1083,7 +1179,7 @@ When adding shader features:
 - `EMISSIVE_MAP` aliases `REFLECT_MAP`, so emissive/reflect behavior shares one bit and define path.
 - `ShaderKey::VERTEX_ATTRIB_MASK` covers UV0-UV3 only; adding more UV channels requires new bits and layout handling.
 - D3D11 targets SM5. D3D12 defaults to the highest supported packaged DXC SM6 profile up to 6.6; `legacyHLSL` retains FXC SM5.
-- D3D11 compute targets `cs_5_0`; D3D12 compute follows the selected DXC/legacy flow. Vulkan compute compiles the same HLSL entry point to SPIR-V 1.0 with an explicit API-neutral binding layout.
+- D3D11 compute targets `cs_5_0` and caches `cs.dxbc` through `ShaderDiskCache`; D3D12 compute follows the selected DXC/legacy flow. Vulkan compute compiles the same HLSL entry point to SPIR-V 1.0 with an explicit API-neutral binding layout.
 - D3D11 enables texture compute only at feature level 11 or newer when RGBA8 and RGBA16F expose typed UAV support. Vulkan requires a present-capable graphics queue that also supports compute and explicitly formatted storage-image support for both formats. D3D12 supports the required bindings directly. A failed capability gate selects the raster fallback.
 - Desktop OpenGL compute requires a 4.3 or newer compatibility context. The GL backend gates both compute capability reporting and its pipeline/buffer/dispatch methods on `GLEW_VERSION_4_3`; the Windows 3.3 context and OpenGL ES are raster-only fallbacks.
 - D3D12 and Vulkan share HLSL sources, but Vulkan's HLSL-to-SPIR-V path can expose differences in interpolation, semantics, resource mapping, and depth behavior.

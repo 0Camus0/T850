@@ -21,10 +21,27 @@
 //   6. CS_PbfUpdateVelocity  v = (x* - x)/dt, XSPH viscosity (eq 17), commit x = x*
 //   7. CS_PbfSurface         particle cloud -> the width x depth RGBA16F heightfield the
 //                            existing water mesh renderer consumes, unchanged
+//
+// Sorted alternative for steps 2-6 (chosen by capability, not platform): once
+// CS_PbfIntegrate has run, CS_PbfSortClear/Count/Sums/Blocks/Cells/Scatter
+// counting-sort x* (and the velocities) by grid cell into sorted arrays with
+// a CellStart[] prefix table, CS_PbfSortedDensity / CS_PbfSortedSolve run the
+// same maths over sorted cell ranges, CS_PbfUnsort copies the final sorted
+// positions/lambdas back by original id and CS_PbfSortedVelocity does the
+// XSPH update on the sorted arrays. CS_PbfSortedAnisotropy / SortedWhitewater /
+// SortedDiffuse reuse those sorted positions, ids and CellStart for the
+// per-frame anisotropy and whitewater neighbour scans, so the sorted path
+// skips the fixed-capacity grid clear/build in ComputeAnisotropy and
+// ComputeWhitewater too. The fixed-capacity grid above stays as the fallback
+// when a device cannot run the sorted kernels (missing pipeline or a binding
+// limit below the kernels' counts); if a sorted dispatch fails before the
+// unsort, that substep falls back to the grid path from the untouched
+// Predicted buffer, and the next anisotropy/whitewater call rebuilds the grid.
 
 #include <core/Core.h>
 #include <video/BaseDriver.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -53,7 +70,8 @@ namespace t850 {
     // measures exactly 1 (see restDensityScale).
     float restDensity = 1.0f;
     // Multiplier on the normalised rest density: 1.0 is the neutral lattice, >1 contracts
-    // the fluid, <1 lets it expand.
+    // the fluid, <1 lets it expand. Scene 8's JSON loader requires it to be finite and in
+    // (0, 2]; solver.restDensityScale and every device-level override share that check.
     float restDensityScale = 1.0f;
     float stiffnessEps = 0.05f;      // CFM relaxation on the normalised denominator (eq 11)
     float artPressureK = 0.0f;       // eq 13; 0 with the unilateral constraint (see Backyard8Scene.cpp)
@@ -177,10 +195,11 @@ namespace t850 {
     // the generic particle renderer can draw them. Call after seeding and after any reset.
     void PublishParticleBuffers(const std::string& positionName, const std::string& velocityName,
                                 const std::string& anisotropyName = std::string());
-    // Rebuilds the neighbour grid from the current positions and writes the anisotropic
-    // particle shapes (three float4 per particle, see CS_PbfAnisotropy.hlsl). Call once per
-    // rendered frame, after the last Step; the buffer keeps its address while the particle
-    // buffers do.
+    // Writes the anisotropic particle shapes (three float4 per particle, see
+    // CS_PbfAnisotropy.hlsl / CS_PbfSortedAnisotropy.hlsl). Call once per rendered frame,
+    // after the last Step; the buffer keeps its address while the particle buffers do. The
+    // fixed-capacity grid is rebuilt from the current positions only on the grid path; the
+    // sorted path reads the sorted arrays left by the last substep.
     bool ComputeAnisotropy(BaseDriver* driver);
     void SetAnisotropy(const PbfAnisotropySettings& settings) { m_anisotropySettings = settings; }
     const PbfAnisotropySettings& Anisotropy() const { return m_anisotropySettings; }
@@ -189,8 +208,9 @@ namespace t850 {
     void SetWhitewaterBufferNames(const std::string& whitewater, const std::string& diffuse,
                                   const std::string& caustics, const std::string& wetness);
     // Updates foam/aeration, emits and moves secondary particles, dries and wets the deck and
-    // rebuilds the caustic field. Call once per rendered frame after ComputeAnisotropy (it
-    // reuses the grid built from the committed positions), with the simulated time of the frame.
+    // rebuilds the caustic field. Call once per rendered frame after ComputeAnisotropy (the
+    // grid path reuses the grid it built from the committed positions; the sorted path reads
+    // the sorted arrays left by the last substep), with the simulated time of the frame.
     bool ComputeWhitewater(BaseDriver* driver, float frameSeconds);
     void SetWhitewater(const PbfWhitewaterSettings& settings);
     const PbfWhitewaterSettings& Whitewater() const { return m_whitewaterSettings; }
@@ -258,9 +278,25 @@ namespace t850 {
 
   private:
     bool CreatePipelines(BaseDriver* driver);
+    // Sorted-path scratch: created lazily on the first sorted substep, sized
+    // to the live particle count (bins = cells + 2 sentinel bins).
+    bool EnsureSortedBuffers(BaseDriver* driver);
+    // Runs one substep through the sorted kernels. Returns false with
+    // fallbackToGrid set when EnsureSortedBuffers or a dispatch failed
+    // before CS_PbfUnsort (Predicted is still untouched, so the caller
+    // can run the grid path for this substep; only a scratch-allocation
+    // failure also disables the sorted path, until the next
+    // CreatePipelines, while a dispatch failure retries it next substep);
+    // once the unsort has run, a failure is reported by returning true only
+    // if velocity also finished, otherwise false with Predicted already final.
+    bool StepSorted(BaseDriver* driver, const std::vector<uint32_t>& constants,
+                    bool& fallbackToGrid);
     bool CreateFieldBuffers(BaseDriver* driver);
     bool CreateWhitewaterBuffers(BaseDriver* driver);
     bool RebuildGridFromPositions(BaseDriver* driver);
+    // True when StepSorted left the sorted positions/ids/CellStart matching the committed
+    // particle count for this frame's anisotropy/whitewater passes.
+    bool HasSortedPostState() const;
     void PublishWhitewaterBuffers();
     // Creates the six particle buffers. An empty (or wrong-sized) velocity vector seeds
     // zero velocities; otherwise the pool's settled velocities are preserved.
@@ -270,6 +306,16 @@ namespace t850 {
     std::vector<uint32_t> BuildConstants(uint32_t iteration) const;
     bool LoadPoolLayout(const char* path);
     std::unique_ptr<ComputePipeline> CreatePipeline(BaseDriver* driver, const char* source);
+    // Owner/registration guard: every owned ComputePipeline/ComputeBuffer
+    // slot is registered once at its creation site. Shutdown resets all
+    // tracked slots (idempotent); the destructor releases any tracked slot
+    // still alive without running its destructor, so a forgotten member
+    // cannot dereference a driver that quit-time teardown already deleted.
+    void TrackPipeline(std::unique_ptr<ComputePipeline>* slot);
+    void TrackBuffer(std::unique_ptr<ComputeBuffer>* slot);
+    void ResetTrackedResources();
+    std::vector<std::unique_ptr<ComputePipeline>*> m_trackedPipelines;
+    std::vector<std::unique_ptr<ComputeBuffer>*> m_trackedBuffers;
 
     PbfSettings m_settings;
     BaseDriver* m_driver = nullptr;
@@ -334,6 +380,35 @@ namespace t850 {
     std::unique_ptr<ComputePipeline> m_buildGrid;
     std::unique_ptr<ComputePipeline> m_density;
     std::unique_ptr<ComputePipeline> m_solve;
+    // Sorted-by-cell path (see the pipeline comment at the top). Enabled in
+    // CreatePipelines only when every pipeline (including the sorted
+    // anisotropy/whitewater/diffuse post passes) exists and the driver's
+    // UAV / storage-buffer / dynamic-storage-buffer, storage-binding and
+    // threadgroup limits cover the widest sorted kernel; those limits are
+    // checked before any sorted pipeline is created.
+    enum SortedKernel {
+      kSortedSortClear = 0, kSortedSortCount, kSortedSortSums, kSortedSortBlocks,
+      kSortedSortCells, kSortedSortScatter, kSortedSortedDensity, kSortedSortedSolve,
+      kSortedUnsort, kSortedSortedVelocity, kSortedSortedAnisotropy,
+      kSortedSortedWhitewater, kSortedSortedDiffuse, kSortedSortedSync,
+      kSortedKernelCount
+    };
+    std::array<std::unique_ptr<ComputePipeline>, kSortedKernelCount> m_sortedPipelines;
+    bool m_useSortedPipelines = false;
+    bool m_sortedArraysValid = false;  // last substep finished on the sorted path
+    // A sorted post dispatch failed at runtime; anisotropy/whitewater use the grid kernels
+    // from then on until CreatePipelines runs again (re-seed/init).
+    bool m_sortedPostFallback = false;
+    uint32_t m_sortedFinalIndex = 0;   // m_sortedPositions index holding the final sort
+    std::unique_ptr<ComputeBuffer> m_sortCounts;     // uint[bins]
+    std::unique_ptr<ComputeBuffer> m_sortStart;      // uint[bins]
+    std::unique_ptr<ComputeBuffer> m_sortBlockSums;  // uint[max(blocks, 256)]
+    std::unique_ptr<ComputeBuffer> m_sortSlots;      // uint2[particles]
+    std::array<std::unique_ptr<ComputeBuffer>, 2> m_sortedPositions;  // ping-pong
+    std::unique_ptr<ComputeBuffer> m_sortedVelocities;
+    std::unique_ptr<ComputeBuffer> m_sortedIds;
+    std::unique_ptr<ComputeBuffer> m_sortedLambda;
+    uint32_t m_sortedCapacity = 0;  // particle count the scratch above is sized for
     std::unique_ptr<ComputePipeline> m_updateVelocity;
     std::unique_ptr<ComputePipeline> m_surface;
     std::unique_ptr<ComputePipeline> m_clearHeights;

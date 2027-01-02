@@ -31,7 +31,7 @@ The key architectural idea is that platform loops and graphics APIs are behind `
 | Scene contract | `T850/Framework/include/core/Core.h` — `SceneBase` | Runtime scene lifecycle and per-frame functions. Owns a `SceneProps` instance. |
 | Platform framework | `T850/Framework/include/core/Core.h` — `RootFramework` | Abstract platform/application loop and API switching interface. |
 | Windows framework | `T850/Framework/src/core/windows/Win32Framework.cpp` | SDL window, Win32 details, D3D11/D3D12/GL/Vulkan/WebGPU runtime selection, input polling, resize, gamepads. |
-| Linux/Steam Deck framework | `T850/Framework/src/core/LinuxFramework.cpp` | SDL + Vulkan-only runtime for Linux/Steam Deck. |
+| Linux/Steam Deck/macOS/iOS framework | `T850/Framework/src/core/LinuxFramework.cpp` | SDL3 runtime for Linux/Steam Deck (Vulkan only), macOS (Metal default, `--api vulkan` MoltenVK fallback) and iOS (Metal only, fullscreen, bundle/Application Support paths; compiled as Objective-C++ on Apple). |
 | Android framework | `T850/Framework/src/core/android/AndroidFramework.cpp` | Native activity glue, Vulkan-only runtime, native window lifecycle, touch/key input. |
 | Global context | `T850/Framework/include/core/EngineContext.h`, `T850/Framework/src/core/EngineContext.cpp` | Lightweight global access to driver/device/context/physics/thread pool/config. |
 | Dev layer | `T850/Framework/include/core/DevLayer.h`, `T850/Framework/src/core/DevLayer.cpp` | Runtime scene forwarding, pause toggle, culling debug visualization, input forwarding. |
@@ -107,6 +107,7 @@ classDiagram
   class BaseDriver {
     +InitDriver()
     +DestroyDriver()
+    +WaitForFrameSlot()
     +BeginFrame()
     +EndFrame()
     +CompleteFrame()
@@ -147,8 +148,8 @@ Graphics API switches remain only at composition boundaries where an implementat
 
 Platform implementations:
 
-- `Win32Framework` supports D3D11, D3D12, OpenGL, Vulkan, and native Dawn/WebGPU for DayScene. T8ditor intentionally supports only the first four.
-- `LinuxFramework` forces Vulkan and is used for Steam Deck/Linux.
+- `Win32Framework` supports D3D11, D3D12, OpenGL, Vulkan, and native Dawn/WebGPU for DayScene. T8ditor intentionally supports only the first four on Windows; on Apple hosts it runs on Metal (the macOS default) or the MoltenVK Vulkan fallback, and not WebGPU.
+- `LinuxFramework` forces Vulkan on Linux/Steam Deck, selects Metal by default on macOS (falling back to Vulkan/MoltenVK for `--api vulkan`, or Metal only in `T850_METAL_NATIVE_ONLY` builds) and forces Metal and fullscreen on iOS.
 - `AndroidFramework` forces Vulkan and is driven by native app glue events.
 
 ### `AppBase`
@@ -234,7 +235,9 @@ Important details:
 - `main()` builds an `ApplicationDesc` from config/CLI.
 - `Win32Framework::OnCreateApplication()` initializes SDL, input/gamepads, thread pool, telemetry, navigation backend logging, then calls `ChangeAPI`.
 - `ChangeAPI()` creates or recreates the graphics driver/window and calls `AppBase::CreateAssets()`.
+- `Win32Framework` and `LinuxFramework` call `BaseDriver::WaitForFrameSlot()` before `ProcessInput()` (D3D12, Vulkan and Metal), and `BeginFrame()` reuses that wait (one wait per frame); `AndroidFramework` and `WebFramework` have no early call, so Android Vulkan waits in `BeginFrame()` after input and WebGPU uses the no-op default; see [Platform event loop](platform-event-loop.md).
 - Runtime app may enter `UpdateApplication()` immediately; the editor is also driven by the framework loop.
+- Normal shutdown and a quit during loading both call `BaseDriver::FlushGPUResources()`, then `AppBase::DestroyAssets()` (which shuts ImGui down while the driver is alive), then `BaseDriver::DestroyDriver()`; `LinuxFramework` tracks `m_assetsCreated` because `m_inited` is false when a quit arrives during `CreateAssets()`.
 - `BaseDriver`, API objects, resource registries and `ShaderProgramCache` are render-thread-affine. Worker jobs prepare owned CPU data and return it to this thread for GPU creation, mutation and destruction; Debug builds assert shader-cache affinity.
 
 ## Per-frame flow: runtime app
@@ -378,6 +381,8 @@ This is why GPU-owned resources should be created in `CreateAssets()` or later a
 |---|---|---|---|
 | Windows | `Win32Framework` | D3D11, D3D12, OpenGL, Vulkan, WebGPU runtime | SDL window, Win32 icon/mouse confinement, gamepad handling, API switching; T8ditor excludes WebGPU. |
 | Linux / Steam Deck | `LinuxFramework` | Vulkan only | SDL window, Steam Deck detection, Vulkan-only backend. |
+| macOS | `LinuxFramework` (ObjC++) | Metal (default), Vulkan via MoltenVK (`--api vulkan`) | SDL3/CAMetalLayer window, Metal/Vulkan driver, CMake arm64 target. |
+| iOS | `LinuxFramework` (ObjC++) | Metal only (translator-free) | SDL3 fullscreen drawable, bundle + Application Support paths, background pause, `SDL_main`. |
 | Android | `AndroidFramework` | Vulkan only | Native activity window lifecycle, `ANativeWindow`, Android input/touch/back handling. |
 
 See [platform-event-loop.md](platform-event-loop.md) for details.

@@ -769,6 +769,14 @@ fn SampleCoCDepth(uv: vec2<f32>) -> f32 {
     let volume = textureSample(tex0, SS, input.texture0);
     return vec4<f32>(color.rgb + pow(volume.rgb, vec3<f32>(2.2)) * 1.6, 1.0);
 }
+#elif defined(PARTICLE_COMPOSITE)
+@fragment fn FS(input: FragmentInput) -> @location(0) vec4<f32> {
+    let scene = textureSample(tex1, SS1, input.texture0);
+    let particles = textureSample(tex0, SS, input.texture0);
+    let a = clamp(particles.a, 0.0, 1.0);
+    let rgb = particles.rgb * a + scene.rgb * (1.0 - a);
+    return vec4<f32>(rgb, max(scene.a, a));
+}
 #elif defined(DEPTH_PRE_PASS)
 @fragment fn FS(input: FragmentInput) -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
 #elif defined(FSQUAD_2_TEX)

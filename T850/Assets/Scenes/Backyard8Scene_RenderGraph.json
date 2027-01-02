@@ -60,16 +60,7 @@
   "render_targets": [
     {
       "name": "GBuffer",
-      "color_count": 7,
-      "color_formats": [
-        "RGBA8",
-        "RGBA16F",
-        "RGBA8",
-        "RGBA8",
-        "RGBA16F",
-        "RGBA8",
-        "RGBA8"
-      ],
+      "layout": "gbuffer",
       "depth_format": "F32",
       "size": [
         0,

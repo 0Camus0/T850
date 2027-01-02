@@ -54,11 +54,48 @@ void	Camera::InitOrtho(XVECTOR3 position, float W, float H, float np, float fp, 
 	CreatePojection();
 }
 
+float	Camera::ProjectionFov() const {
+	if (PortraitHorizontalFov && AspectRatio > 0.0f && AspectRatio < 1.0f) {
+		// Upright phone: keep the authored angle as horizontal FOV.
+		return 2.0f * std::atan(std::tan(Fov * 0.5f) / AspectRatio);
+	}
+	return Fov;
+}
+
+void	Camera::SetPortraitHorizontalFov(bool enabled) {
+	if (PortraitHorizontalFov == enabled) {
+		return;
+	}
+	PortraitHorizontalFov = enabled;
+	CreatePojection();
+	VP = View * Projection;
+}
+
+bool	Camera::SetViewportSize(int width, int height) {
+	if (width <= 0 || height <= 0) {
+		return false;
+	}
+	const float aspect = static_cast<float>(width) / static_cast<float>(height);
+	const bool orthoHeightDriven = Ortho && Width > 0.0f;
+	const float orthoHeight = orthoHeightDriven ? Width / aspect : Height;
+	if (AspectRatio == aspect && (!orthoHeightDriven || Height == orthoHeight)) {
+		return false;
+	}
+	AspectRatio = aspect;
+	if (orthoHeightDriven) {
+		Height = orthoHeight;
+	}
+	CreatePojection();
+	VP = View * Projection;
+	return true;
+}
+
 void	Camera::CreatePojectionPerspective() {
+	const float fov = ProjectionFov();
 	if(LeftHanded)
-		XMatPerspectiveLH(Projection, Fov, AspectRatio, NPlane, FPlane);
+		XMatPerspectiveLH(Projection, fov, AspectRatio, NPlane, FPlane);
 	else
-		XMatPerspectiveRH(Projection, Fov, AspectRatio, NPlane, FPlane);
+		XMatPerspectiveRH(Projection, fov, AspectRatio, NPlane, FPlane);
 }
 
 void	Camera::CreatePojectionOrtho() {
@@ -241,6 +278,7 @@ void	Camera::Reset() {
 	MaxYaw = 0.0f;
 	LeftHanded = true;
 	Ortho = false;
+	PortraitHorizontalFov = false;
 	Width = 1280.0f;
 	Height = 720.0f;
 	Position.Identity();

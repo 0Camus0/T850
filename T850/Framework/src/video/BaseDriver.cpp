@@ -13,10 +13,12 @@
 * ** Enjoy, learn and share.
 *********************************************************/
 #include <video/BaseDriver.h>
+#include <scene/RenderMesh.h>
 #include <utils/cil.h>
 #include <utils/Log.h>
 #include <utils/ShaderPermutationDump.h>
 #include <utils/ResourceLocator.h>
+#include <utils/RuntimeProfile.h>
 #include <debug/RenderTrace.h>
 #include <debug/LoadingProgress.h>
 #include <core/Config.h>
@@ -111,8 +113,81 @@ namespace t850 {
     return true;
   }
 
+  namespace {
+    constexpr std::size_t kInlineComputeBindings = 32;
+
+    // Same rules as the generic path below for at most 32 bindings: a consumed-bit mask
+    // and fixed stacks instead of three unordered_sets per dispatch.
+    bool ValidateBindingsInline(const std::vector<ComputeBindingDesc>& bindings,
+                                const std::vector<ComputeBindingLayoutDesc>& bindingLayout) {
+      uint32_t consumed = 0;
+      const void* reads[kInlineComputeBindings];
+      const void* writes[kInlineComputeBindings];
+      std::size_t readCount = 0;
+      std::size_t writeCount = 0;
+      const auto addWrite = [&](const void* resource) {
+        for (std::size_t i = 0; i < writeCount; ++i)
+          if (writes[i] == resource) return false;
+        writes[writeCount++] = resource;
+        return true;
+      };
+      for (const auto& binding : bindings) {
+        const ComputeBindingLayoutDesc* layout = nullptr;
+        std::size_t layoutIndex = 0;
+        for (std::size_t candidate = 0; candidate < bindingLayout.size(); ++candidate) {
+          if (bindingLayout[candidate].type == binding.type &&
+              bindingLayout[candidate].shaderRegister == binding.shaderRegister) {
+            layout = &bindingLayout[candidate];
+            layoutIndex = candidate;
+          }
+        }
+        if (!layout || (consumed & (uint32_t(1) << layoutIndex)) != 0) return false;
+        consumed |= uint32_t(1) << layoutIndex;
+        if (binding.type == ComputeBindingType::Constants32) {
+          if (!binding.constants || !binding.constantCount || binding.constantCount != layout->constantCount) return false;
+        } else if (binding.type == ComputeBindingType::ReadOnlyBuffer && !binding.buffer) {
+          if (!binding.inlineData || !binding.inlineBytes || !binding.inlineStride ||
+              binding.inlineBytes % binding.inlineStride) return false;
+        } else if (binding.type == ComputeBindingType::ReadOnlyBuffer || binding.type == ComputeBindingType::ReadWriteBuffer) {
+          if (!binding.buffer || (binding.type == ComputeBindingType::ReadWriteBuffer &&
+              binding.buffer->descriptor.access != ComputeBufferAccess::ReadWrite)) return false;
+          if (binding.type == ComputeBindingType::ReadWriteBuffer) {
+            if (!addWrite(binding.buffer)) return false;
+          } else {
+            reads[readCount++] = binding.buffer;
+          }
+        } else {
+          const bool volume = layout->dimension == ComputeTextureDimension::Tex3D;
+          const void* resource = volume
+            ? static_cast<const void*>(binding.texture3D)
+            : static_cast<const void*>(binding.texture);
+          if (!resource) return false;
+          if (binding.type == ComputeBindingType::ReadWriteTexture) {
+            if (!addWrite(resource)) return false;
+          } else if (binding.type == ComputeBindingType::ReadOnlyTexture) {
+            reads[readCount++] = resource;
+          } else {
+            bool paired = false;
+            for (const auto& sampled : bindings)
+              if (sampled.type == ComputeBindingType::ReadOnlyTexture &&
+                  sampled.shaderRegister == binding.shaderRegister &&
+                  (volume ? sampled.texture3D == binding.texture3D : sampled.texture == binding.texture))
+                paired = true;
+            if (!paired) return false;
+          }
+        }
+      }
+      for (std::size_t w = 0; w < writeCount; ++w)
+        for (std::size_t r = 0; r < readCount; ++r)
+          if (writes[w] == reads[r]) return false;
+      return true;
+    }
+  } // namespace
+
   bool ComputePipeline::ValidateBindings(const std::vector<ComputeBindingDesc>& bindings) const {
     if (bindings.size() != bindingLayout.size()) return false;
+    if (bindings.size() <= kInlineComputeBindings)
+      return ValidateBindingsInline(bindings, bindingLayout);
     std::unordered_set<const ComputeBindingLayoutDesc*> consumed;
     std::unordered_set<const void*> reads, writes;
     for (const auto& binding : bindings) {
@@ -158,6 +233,16 @@ namespace t850 {
   DeviceContext*    T8DeviceContext; // Context to set and manipulate the resources
 
 #include <utils/Checker.h>
+
+  namespace {
+    bool BaseDriverHasDevice(const char* operation) {
+      if (T8Device)
+        return true;
+      T8_LOG_ERROR("[BaseDriver] %s: graphics device is null (driver initialization failed or driver was destroyed)",
+                   operation);
+      return false;
+    }
+  }
 
 #if T850_DUMP_TEXTURE_UPLOADS
   namespace {
@@ -691,6 +776,7 @@ namespace t850 {
       if (key.has(ShaderKey::OMNI_SHADOWS))   Defines += "#define OMNIDIRECTIONAL_SH\n\n";
       if (key.has(ShaderKey::NO_ENVIRONMENT)) Defines += "#define NO_ENVIRONMENT\n\n";
       if (key.has(ShaderKey::FLUID_SURFACE))  Defines += "#define FLUID_SURFACE\n\n";
+      if (key.has(ShaderKey::NO_ALPHA_TEST))  Defines += "#define NO_ALPHA_TEST\n\n";
 
       // Effect toggles
       if (key.has(ShaderKey::PARALLAX))       Defines += "#define ENABLE_PARALLAX\n\n";
@@ -756,37 +842,44 @@ namespace t850 {
   }
   Texture * BaseDriver::GetRTTexture(int id, int index)
   {
-    if (id < 0 || id >= (int)RTs.size())
-      exit(666);
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id]) {
+      T8_LOG_ERROR("[BaseDriver] GetRTTexture: invalid RT handle %d (count=%d)", id, (int)RTs.size());
+      return nullptr;
+    }
 
     if (index == DEPTH_ATTACHMENT) {
       return RTs[id]->pDepthTexture;
     }
-    else {
-      return RTs[id]->vColorTextures[index];
+    if (index < 0 || index >= (int)RTs[id]->vColorTextures.size()) {
+      T8_LOG_ERROR("[BaseDriver] GetRTTexture: RT %d has no color attachment %d (count=%d)",
+                   id, index, (int)RTs[id]->vColorTextures.size());
+      return nullptr;
     }
+    return RTs[id]->vColorTextures[index];
   }
   ShaderBase* BaseDriver::GetShader(ShaderKey key, ShaderFamilyId family)
   {
-    const ShaderProgramKey programKey{family, key.bits, GetShaderProgramFlow()};
+    const ShaderProgramKey programKey{family, key.bits, GetShaderProgramFlow(), GetShaderProgramTargetId()};
     return GetShader(programKey);
   }
   ShaderBase* BaseDriver::GetShader(const ShaderProgramKey& programKey)
   {
     if (ShaderBase* shader = m_shaderPrograms.Find(programKey))
       return shader;
-    fprintf(stderr, "[ShaderProgramKey] GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu\n",
+    fprintf(stderr, "[ShaderProgramKey] GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu target=%u\n",
             static_cast<unsigned long long>(programKey.family.vertex),
             static_cast<unsigned long long>(programKey.family.fragment),
             static_cast<unsigned long long>(programKey.permutation),
             ShaderKey(programKey.permutation).getPass(),
-            static_cast<unsigned long long>(programKey.flow));
-    T8_LOG_ERROR("GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu",
+            static_cast<unsigned long long>(programKey.flow),
+            programKey.target);
+    T8_LOG_ERROR("GetShader miss: family 0x%016llX:0x%016llX key 0x%016llX (pass=%d) flow=%llu target=%u",
                  static_cast<unsigned long long>(programKey.family.vertex),
                  static_cast<unsigned long long>(programKey.family.fragment),
                  static_cast<unsigned long long>(programKey.permutation),
                  ShaderKey(programKey.permutation).getPass(),
-                 static_cast<unsigned long long>(programKey.flow));
+                 static_cast<unsigned long long>(programKey.flow),
+                 programKey.target);
     return nullptr;
   }
   ShaderBase * BaseDriver::GetShaderIdx(int id)
@@ -807,8 +900,38 @@ namespace t850 {
 
     return Textures[id];
   }
+  void BaseDriver::RecordFrameSlotWaitTelemetry(double elapsedMs) {
+    if (!(elapsedMs > 0.0)) return;
+    static const auto scope = RuntimeTelemetry::RegisterScope("gpu.frame_slot_wait");
+    if (RuntimeTelemetry::IsFrameActive()) {
+      RuntimeTelemetry::RecordScope(scope, elapsedMs);
+      return;
+    }
+    m_pendingFrameSlotWaitMs += elapsedMs;
+    m_hasPendingFrameSlotWaitTelemetry = true;
+  }
+
+  void BaseDriver::PublishPendingFrameSlotWaitTelemetry() {
+    if (!m_hasPendingFrameSlotWaitTelemetry) return;
+    // The early slot wait runs between telemetry frames, and an offscreen benchmark fast path
+    // (or a host with no telemetry frame at all) calls BeginFrame before any frame/token is
+    // active; RecordScope would silently discard the sample. Keep it pending until a detailed
+    // telemetry frame is active, then record it once.
+    if (!RuntimeTelemetry::IsFrameActive()) return;
+    const double elapsedMs = m_pendingFrameSlotWaitMs;
+    m_pendingFrameSlotWaitMs = 0.0;
+    m_hasPendingFrameSlotWaitTelemetry = false;
+    static const auto scope = RuntimeTelemetry::RegisterScope("gpu.frame_slot_wait");
+    RuntimeTelemetry::RecordScope(scope, elapsedMs);
+  }
+
   void BaseDriver::DestroyShaders()
   {
+    // Every backend's DestroyDriver() calls DestroyShaders() after its last GPU
+    // work and before destroying the device, Vulkan allocator or WebGPU context/state.
+    // The shared frame constant buffers are process-global GPU objects and must not
+    // outlive the backend that created them.
+    RenderMesh::SharedFrameConstants::ReleaseAll();
     for (unsigned int i = 0; i < m_shaders.size(); i++) {
       if (!m_shaders[i])
         continue;
@@ -829,6 +952,15 @@ namespace t850 {
       pRT = nullptr;
     }
     RTs.clear();
+    // Offscreen targets live in RTs too; drop their handles so the next
+    // BeginFrame/Clear recreates them instead of pointing at unrelated RTs
+    // allocated by a new render graph (offscreen T8ditor/loading progress).
+    CurrentRT = -1;
+    m_offscreenRTs.clear();
+    m_offscreenWidth = 0;
+    m_offscreenHeight = 0;
+    m_offscreenFrameIndex = 0;
+    m_offscreenFrameCounter = 0;
   }
   int BaseDriver::CreateTechnique(std::string path)
   {
@@ -843,8 +975,12 @@ namespace t850 {
   }
   void BaseDriver::PushRT(int id)
   {
-    if (id < 0 || id >= (int)RTs.size())
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id])
       return;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] PushRT(%d): device context is null", id);
+      return;
+    }
 
     if (IsCurrentOffscreenTarget() && CurrentRT != id)
       CurrentRT = -1;
@@ -866,8 +1002,12 @@ namespace t850 {
 
   void BaseDriver::PushRTLoad(int id)
   {
-    if (id < 0 || id >= (int)RTs.size())
+    if (id < 0 || id >= (int)RTs.size() || !RTs[id])
       return;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] PushRTLoad(%d): device context is null", id);
+      return;
+    }
 
     if (IsCurrentOffscreenTarget() && CurrentRT != id)
       CurrentRT = -1;
@@ -963,6 +1103,8 @@ namespace t850 {
         return i;
       }
     }
+    if (!BaseDriverHasDevice("CreateTexture"))
+      return -1;
     LoadingProgress::SetCurrent("Loading texture", path, "Creating GPU texture");
     LoadingProgress::ScopedStep loadingStep("Loading texture", path, 0.8f, false);
     Texture *pTex = T8Device->CreateTexture(path);
@@ -1002,6 +1144,8 @@ namespace t850 {
       if (Textures[i]->filepath == key) return static_cast<int>(i);
     }
 
+    if (!BaseDriverHasDevice("CreateTextureFromMemory"))
+      return -1;
     Texture* texture = T8Device->CreateTextureFromMemory(
       data, width, height, channels, key);
     if (!texture) {
@@ -1024,6 +1168,8 @@ namespace t850 {
 
   int BaseDriver::CreateCubeMap(const unsigned char * buff, int w, int h)
   {
+    if (!BaseDriverHasDevice("CreateCubeMap"))
+      return -1;
     Texture *pTex = T8Device->CreateCubeMap(buff,w,h);
     Textures.push_back(pTex);
     T8_TRACE_REGISTER_TEXTURE(pTex, "cubemap");
@@ -1031,6 +1177,8 @@ namespace t850 {
   }
   int BaseDriver::CreateFloatTexture(int w, int h, const float* data)
   {
+    if (!BaseDriverHasDevice("CreateFloatTexture"))
+      return -1;
     Texture *pTex = T8Device->CreateFloatTexture(w, h, data);
     if (!pTex)
       return -1;
@@ -1041,6 +1189,8 @@ namespace t850 {
   }
   int BaseDriver::CreateFloatCubeMap(int size, int mipCount, const float* data)
   {
+    if (!BaseDriverHasDevice("CreateFloatCubeMap"))
+      return -1;
     Texture *pTex = T8Device->CreateFloatCubeMap(size, mipCount, data);
     if (!pTex)
       return -1;
@@ -1051,8 +1201,13 @@ namespace t850 {
   }
   int BaseDriver::CreateShader(std::string src_vs, std::string src_fs, ShaderKey key, const std::string& vs_name, const std::string& fs_name)
   {
+    const uint32_t targetId = GetShaderProgramTargetId();
+    if (targetId != 0) {
+      // Target-qualified programs record the active target in permutation manifests.
+      ShaderPermutationDump::SetTarget(GetActiveProfileTarget().name);
+    }
     const ShaderProgramKey programKey{
-      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, GetShaderProgramFlow()};
+      IdentifyShaderFamily(src_vs, src_fs, vs_name, fs_name), key.bits, GetShaderProgramFlow(), targetId};
     if (key.isValid()) {
       if (ShaderBase* cached = m_shaderPrograms.Find(programKey)) {
         // Already compiled — find its index
@@ -1066,6 +1221,8 @@ namespace t850 {
       (!vs_name.empty() || !fs_name.empty())
         ? (vs_name + " / " + fs_name)
         : std::string("runtime shader");
+    if (!BaseDriverHasDevice("CreateShader"))
+      return -1;
     LoadingProgress::SetCurrent("Compiling shader", shaderName, "Creating API shader/pipeline state");
     LoadingProgress::ScopedStep loadingStep("Compiling shader", shaderName, 0.45f, false);
     ShaderBase* shader = T8Device->CreateShader(src_vs, src_fs, key, vs_name, fs_name);
@@ -1095,6 +1252,8 @@ namespace t850 {
       T8_LOG_ERROR("%s", diagnostic.c_str());
       return -1;
     }
+    if (!BaseDriverHasDevice("CreateRT"))
+      return -1;
     LoadingProgress::ScopedStep loadingStep(
       "Creating render target",
       std::to_string(w) + "x" + std::to_string(h) + " (" + std::to_string(nrt) + " color)",
@@ -1128,6 +1287,8 @@ namespace t850 {
       T8_LOG_ERROR("%s", diagnostic.c_str());
       return -1;
     }
+    if (!BaseDriverHasDevice("CreateRT"))
+      return -1;
     LoadingProgress::ScopedStep loadingStep(
       "Creating render target",
       std::to_string(w) + "x" + std::to_string(h) + " (" + std::to_string(nrt) + " color)",
@@ -1167,6 +1328,8 @@ namespace t850 {
       T8_LOG_ERROR("[ModifyRT] invalid target=%d %s", RTID, diagnostic.c_str());
       return;
     }
+    if (!BaseDriverHasDevice("ModifyRT"))
+      return;
     BaseRT	*pRT = T8Device->CreateRT(nrt, cf, df, w, h, genMips);
     if (!pRT) return;
     pRT->number_RT = nrt;
@@ -1270,6 +1433,10 @@ namespace t850 {
     const int rt = GetActiveOffscreenRT();
     if (rt < 0 || rt >= static_cast<int>(RTs.size()) || !RTs[rt])
       return false;
+    if (!T8DeviceContext) {
+      T8_LOG_ERROR("[BaseDriver] BindOffscreenTarget: device context is null");
+      return false;
+    }
 
     CurrentRT = rt;
     if (clear)

@@ -36,19 +36,21 @@ try {
         '^web/CloudAssets/routes\.json$',
         '^web/assets/Scenes/.+'
     )) {
-        if (-not ($entries | Where-Object Path -Match $pattern | Select-Object -First 1)) {
+        if (-not ($entries | Where-Object { $_.Path -match $pattern } | Select-Object -First 1)) {
             throw "Browser release package is missing an entry matching '$pattern'"
         }
     }
 
-    $wasm = $entries | Where-Object Path -EQ 'web/site/DayScene.wasm' | Select-Object -First 1
+    $wasm = $entries | Where-Object { $_.Path -eq 'web/site/DayScene.wasm' } | Select-Object -First 1
     if ($wasm.Entry.Length -lt 1MB) { throw 'Browser WebAssembly binary is unexpectedly small.' }
-    $forbidden = @($entries | Where-Object Path -Match '^web/assets/.+\.(bin|dds|glb|gltf|t8ibl|zip)$')
+    $forbidden = @($entries | Where-Object { $_.Path -match '^web/assets/.+\.(bin|dds|glb|gltf|t8ibl|zip)$' })
     if ($forbidden.Count) { throw "Heavy cloud asset payloads were bundled: $($forbidden.Path -join ', ')" }
-    $assetBytes = ($entries | Where-Object Path -Like 'web/assets/*' | Measure-Object { $_.Entry.Length } -Sum).Sum
+    # ScriptBlock properties for Measure-Object exist only in PowerShell 6+;
+    # Windows PowerShell 5.1 -Property is String[], so project the lengths first.
+    $assetBytes = ($entries | Where-Object { $_.Path -like 'web/assets/*' } | ForEach-Object { $_.Entry.Length } | Measure-Object -Sum).Sum
     if ($assetBytes -gt 40MB) { throw "Tracked browser metadata exceeds 40 MiB: $assetBytes bytes" }
 
-    $routeEntry = ($entries | Where-Object Path -EQ 'web/CloudAssets/routes.json' | Select-Object -First 1).Entry
+    $routeEntry = ($entries | Where-Object { $_.Path -eq 'web/CloudAssets/routes.json' } | Select-Object -First 1).Entry
     $reader = [IO.StreamReader]::new($routeEntry.Open())
     try { $catalog = $reader.ReadToEnd() | ConvertFrom-Json }
     finally { $reader.Dispose() }

@@ -37,29 +37,23 @@ namespace t850 {
   static constexpr unsigned BoneTextureSlot = 24;
 
   namespace {
-    bool SphereIntersectsFrustum(const XVECTOR3 planes[6], const XVECTOR3& center, float radius) {
-      for (int i = 0; i < 6; ++i) {
-        const float distance = planes[i].x * center.x +
-                               planes[i].y * center.y +
-                               planes[i].z * center.z +
-                               planes[i].w;
-        if (distance < -radius)
-          return false;
-      }
-      return true;
-    }
-
     bool IsForwardOnlySubset(const RenderMesh::SubSetInfo& subInfo) {
+      // Match RenderMesh: MaterialAsset is the source of truth when present.
+      if (const MaterialAsset* mat = subInfo.matAsset) {
+        const MaterialParams& mp = mat->params;
+        return mp.alphaMode == 2 || mp.transmissionFactor > 0.0f;
+      }
       return subInfo.AlphaMode == 2 || subInfo.TransmissionFactor > 0.0f;
     }
 
-    bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass) {
+    bool ShouldDrawSubsetInPass(const RenderMesh::SubSetInfo& subInfo, uint8_t pass,
+                                bool forwardDrawsAll = false) {
       const bool forwardOnly = IsForwardOnlySubset(subInfo);
       if (pass == PassType::GBUFFER || pass == PassType::SHADOW_MAP || pass == PassType::RADIAL_DEPTH) {
         return !forwardOnly;
       }
       if (pass == PassType::FORWARD) {
-        return forwardOnly;
+        return forwardDrawsAll || forwardOnly;
       }
       return true;
     }
@@ -77,8 +71,17 @@ namespace t850 {
       return dx*dx + dy*dy + dz*dz;
     }
 
-    int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
-      return subInfo.TransmissionFactor > 0.0f ? 0 : 1;
+    int ForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo, bool forwardDrawsAll = false) {
+      const bool transmission = [&]() {
+        if (const MaterialAsset* mat = subInfo.matAsset) {
+          return mat->params.transmissionFactor > 0.0f;
+        }
+        return subInfo.TransmissionFactor > 0.0f;
+      }();
+      if (!forwardDrawsAll) return transmission ? 0 : 1;
+      // One-pass forward fallback: opaque/masked first, then transmission, then blend.
+      if (!IsForwardOnlySubset(subInfo)) return 0;
+      return transmission ? 1 : 2;
     }
 
     int NonForwardSubsetGroup(const RenderMesh::SubSetInfo& subInfo) {
@@ -100,11 +103,12 @@ namespace t850 {
       return hasMaskedSubset ? 1 : 0;
     }
 
-    int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo) {
-      int group = 2;
+    int GeometryForwardGroup(const RenderMesh::MeshInfo& meshInfo, bool forwardDrawsAll = false) {
+      int group = forwardDrawsAll ? 3 : 2;
       for (const auto& subInfo : meshInfo.SubSets) {
-        if (IsForwardOnlySubset(subInfo)) {
-          int subsetGroup = ForwardSubsetGroup(subInfo);
+        if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                            : IsForwardOnlySubset(subInfo)) {
+          int subsetGroup = ForwardSubsetGroup(subInfo, forwardDrawsAll);
           if (subsetGroup < group)
             group = subsetGroup;
         }
@@ -112,10 +116,12 @@ namespace t850 {
       return group;
     }
 
-    float GeometryForwardDistanceSq(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye) {
+    float GeometryForwardDistanceSq(const RenderMesh::MeshInfo& meshInfo, const XMATRIX44& world, const XVECTOR3& eye,
+                                    bool forwardDrawsAll = false) {
       float distanceSq = -1.0f;
       for (const auto& subInfo : meshInfo.SubSets) {
-        if (IsForwardOnlySubset(subInfo)) {
+        if (forwardDrawsAll ? ShouldDrawSubsetInPass(subInfo, PassType::FORWARD, true)
+                            : IsForwardOnlySubset(subInfo)) {
           float subsetDistanceSq = SubsetDistanceSqToCamera(subInfo, world, eye);
           if (subsetDistanceSq > distanceSq)
             distanceSq = subsetDistanceSq;
@@ -131,7 +137,14 @@ namespace t850 {
       dst.TimeParams = src.TimeParams;
     }
 
-    void ExtractMeshFrameCB(RenderMesh::MeshFrameCBuffer& dst, const RenderMesh::CBuffer& src) {
+    void CopyInstanceToCombined(RenderMesh::CBuffer& dst, const RenderMesh::MeshInstanceCBuffer& src) {
+      dst.WVP = src.WVP;
+      dst.World = src.World;
+      dst.WorldView = src.WorldView;
+      dst.TimeParams = src.TimeParams;
+    }
+
+    void CopyFrameToCombined(RenderMesh::CBuffer& dst, const RenderMesh::MeshFrameCBuffer& src) {
       dst.Light0Pos = src.Light0Pos;
       dst.Light0Col = src.Light0Col;
       dst.CameraPos = src.CameraPos;
@@ -149,7 +162,7 @@ namespace t850 {
       dst.CameraVP = src.CameraVP;
     }
 
-    void ExtractMeshMaterialCB(RenderMesh::MeshMaterialCBuffer& dst, const RenderMesh::CBuffer& src) {
+    void CopyMaterialToCombined(RenderMesh::CBuffer& dst, const RenderMesh::MeshMaterialCBuffer& src) {
       dst.AmbientColor = src.AmbientColor;
       dst.DiffuseColor = src.DiffuseColor;
       dst.SpecularColor = src.SpecularColor;
@@ -194,6 +207,7 @@ namespace t850 {
       dst.TransmissionUVTransform1 = src.TransmissionUVTransform1;
       dst.LightmapUVTransform0 = src.LightmapUVTransform0;
       dst.LightmapUVTransform1 = src.LightmapUVTransform1;
+      dst.WaterParams = src.WaterParams;
     }
 
     static constexpr unsigned kSkeletonBoneVertexCount = 6;
@@ -592,7 +606,7 @@ namespace t850 {
 
       for (auto& meshInfo : Info) {
         for (auto& subset : meshInfo.SubSets) {
-          ShaderKey matKey = subset.key;
+          const ShaderKey matKey = subset.key;
           g_pBaseDriver->CreateShader(vstr, fstr, matKey, vsName, fsName);
           static const uint8_t passes[] = {
             PassType::FORWARD, PassType::GBUFFER,
@@ -1261,21 +1275,29 @@ namespace t850 {
     m_totalSubsets = m_drawnSubsets = m_culledMeshes = 0;
 
     uint8_t currentPass = gKey.getPass();
+    const bool forwardDrawsAll = m_forwardPassDrawsAll && currentPass == PassType::FORWARD;
     MeshDrawStateTracker& tracker = MeshDrawStateTracker::Get();
     const bool ownsScope = !tracker.InScope();
     if (ownsScope) tracker.Begin();
+    const bool usesGLSL = g_pBaseDriver->UsesGLSL();
+    const float parallaxSettings[8] = {
+        m_fParallaxLowSamples, m_fParallaxHighSamples, m_fParallaxHeight, m_fParallaxEnabled,
+        m_fParallaxShadowMinLayers, m_fParallaxShadowMaxLayers, m_fParallaxShadowSoftness,
+        m_fParallaxShadowStrength};
+    RenderMesh::SharedFrameConstants* sharedFrame = nullptr;
+    bool sharedFrameResolved = false;
 
     std::vector<std::size_t> geometryOrder(Info.size());
     for (std::size_t i = 0; i < Info.size(); i++) geometryOrder[i] = i;
     if (currentPass == PassType::FORWARD) {
       std::stable_sort(geometryOrder.begin(), geometryOrder.end(),
         [&](std::size_t a, std::size_t b) {
-          int groupA = GeometryForwardGroup(Info[a]);
-          int groupB = GeometryForwardGroup(Info[b]);
+          int groupA = GeometryForwardGroup(Info[a], forwardDrawsAll);
+          int groupB = GeometryForwardGroup(Info[b], forwardDrawsAll);
           if (groupA != groupB)
             return groupA < groupB;
-          float da = GeometryForwardDistanceSq(Info[a], transform, pActualCamera->Eye);
-          float db = GeometryForwardDistanceSq(Info[b], transform, pActualCamera->Eye);
+          float da = GeometryForwardDistanceSq(Info[a], transform, pActualCamera->Eye, forwardDrawsAll);
+          float db = GeometryForwardDistanceSq(Info[b], transform, pActualCamera->Eye, forwardDrawsAll);
           return da > db;
         });
       } else if (currentPass == PassType::GBUFFER || currentPass == PassType::SHADOW_MAP || currentPass == PassType::RADIAL_DEPTH) {
@@ -1290,74 +1312,33 @@ namespace t850 {
       MeshInfo *it_MeshInfo = &Info[i];
       if (!it_MeshInfo->visible) continue;
 
-      // Fill base CBuffer (no bone data — that's in the texture)
-      RenderMesh::CBuffer baseCB;
-      XMATRIX44 WVP = transform * VP;
-      XMATRIX44 WorldView = transform * pActualCamera->View;
-      XVECTOR3 infoCam = XVECTOR3(pActualCamera->NPlane, pActualCamera->FPlane, pActualCamera->Fov, 1.0f);
+      // Frame constants are shared per view/pass; the per-mesh instance and material blocks
+      // carry the geometry and material values.
+      RenderMesh::MeshInstanceCBuffer& instanceCB = it_MeshInfo->InstanceCB;
+      instanceCB.WVP = transform * VP;
+      instanceCB.World = transform;
+      instanceCB.WorldView = transform * pActualCamera->View;
+      instanceCB.TimeParams = XVECTOR3(pScProp->TimeSeconds,
+                                       pScProp->Water.vertexWaveScale,
+                                       pScProp->Water.displacementScale,
+                                       pScProp->Water.fakeRipplesEnabled ? 1.0f : 0.0f);
 
-      baseCB.WVP = WVP;
-      baseCB.World = transform;
-      baseCB.WorldView = WorldView;
-      if (pScProp) {
-        baseCB.Light0Pos = pScProp->Lights[0].Position;
-        baseCB.Light0Col = pScProp->Lights[0].Color;
-        baseCB.CameraPos = pActualCamera->Eye;
-        unsigned int numLights = static_cast<unsigned int>(pScProp->ActiveLights);
-        if (numLights > pScProp->Lights.size())
-          numLights = static_cast<unsigned int>(pScProp->Lights.size());
-        if (numLights > 128u) numLights = 128u;
-        baseCB.Light0Dir = pScProp->Lights[0].Direction;
-        for (int li = 0; li < 128; li++) {
-          baseCB.LightPositions[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
-          baseCB.LightColors[li] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
+      if (!usesGLSL && !sharedFrameResolved) {
+        bool fill = false;
+        sharedFrame = RenderMesh::SharedFrameConstants::Acquire(
+            T8Device, RenderMesh::SharedFrameConstants::Kind::Static,
+            *pActualCamera, *pScProp, parallaxSettings, fill);
+        if (sharedFrame && fill) {
+          RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Static,
+                                               *pActualCamera, *pScProp, parallaxSettings, sharedFrame->data);
+          sharedFrame->Commit(*T8DeviceContext);
         }
-        for (int ri = 0; ri < 32; ri++) {
-          baseCB.LightRadius[ri] = XVECTOR3(0.0f, 0.0f, 0.0f, 0.0f);
-        }
-
-        XVECTOR3 lightFrustumPlanes[6];
-        RenderMesh::ExtractFrustumPlanes(pActualCamera->VP, lightFrustumPlanes);
-        unsigned int packedLights = 0;
-        for (unsigned int li = 0; li < numLights; li++) {
-          Light& light = pScProp->Lights[li];
-          if (!light.Enabled)
-            continue;
-          if (light.Type == LIGHT_POINT && !pScProp->PointLightsEnabled)
-            continue;
-
-          const float effectiveRadius = light.Type == LIGHT_POINT ? light.radius * (std::max)(0.0f, pScProp->LightRadiusScale) : light.radius;
-          const float effectiveIntensity = light.Intensity * (std::max)(0.0f, pScProp->LightIntensityScale);
-          if (effectiveIntensity <= 0.0f)
-            continue;
-
-          const unsigned int packedIndex = packedLights++;
-          if (light.Type == LIGHT_DIRECTIONAL) {
-            baseCB.LightPositions[packedIndex] = XVECTOR3(light.Direction.x, light.Direction.y, light.Direction.z, 0.0f);
-          } else {
-            const float shaderRange = effectiveRadius * 2.0f;
-            if (shaderRange <= 0.0f || !SphereIntersectsFrustum(lightFrustumPlanes, light.Position, shaderRange)) {
-              --packedLights;
-              continue;
-            }
-            baseCB.LightPositions[packedIndex] = XVECTOR3(light.Position.x, light.Position.y, light.Position.z, 1.0f);
-          }
-          baseCB.LightColors[packedIndex] = XVECTOR3(light.Color.x, light.Color.y, light.Color.z, effectiveIntensity);
-          XVECTOR3& radiusPack = baseCB.LightRadius[packedIndex >> 2];
-          if ((packedIndex & 3u) == 0u) radiusPack.x = effectiveRadius;
-          else if ((packedIndex & 3u) == 1u) radiusPack.y = effectiveRadius;
-          else if ((packedIndex & 3u) == 2u) radiusPack.z = effectiveRadius;
-          else radiusPack.w = effectiveRadius;
-        }
-        infoCam.w = static_cast<float>(packedLights);
-        baseCB.CameraInfo = infoCam;
+        sharedFrameResolved = true;
       }
-      baseCB.ParallaxSettings = XVECTOR3(m_fParallaxLowSamples, m_fParallaxHighSamples, m_fParallaxHeight);
-      baseCB.ParallaxSettings.w = m_fParallaxEnabled;
-      baseCB.ParallaxShadowSettings = XVECTOR3(m_fParallaxShadowMinLayers, m_fParallaxShadowMaxLayers, m_fParallaxShadowSoftness);
-      baseCB.ParallaxShadowSettings.w = m_fParallaxShadowStrength;
-      ExtractMeshInstanceCB(it_MeshInfo->InstanceCB, baseCB);
-      ExtractMeshFrameCB(it_MeshInfo->FrameCB, baseCB);
+      if (usesGLSL || !sharedFrame) {
+        RenderMesh::FillSharedFrameConstants(RenderMesh::SharedFrameConstants::Kind::Static,
+                                             *pActualCamera, *pScProp, parallaxSettings, it_MeshInfo->FrameCB);
+      }
 
       unsigned int stride = it_MeshInfo->VertexSize;
       unsigned int offset = 0;
@@ -1386,8 +1367,8 @@ namespace t850 {
       std::stable_sort(drawOrder.begin(), drawOrder.end(),
         [&](std::size_t a, std::size_t b) {
           if (currentPass == PassType::FORWARD) {
-            int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a]);
-            int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b]);
+            int groupA = ForwardSubsetGroup(it_MeshInfo->SubSets[a], forwardDrawsAll);
+            int groupB = ForwardSubsetGroup(it_MeshInfo->SubSets[b], forwardDrawsAll);
             if (groupA != groupB)
               return groupA < groupB;
             float da = SubsetDistanceSqToCamera(it_MeshInfo->SubSets[a], transform, pActualCamera->Eye);
@@ -1410,7 +1391,7 @@ namespace t850 {
         m_totalSubsets++;
         SubSetInfo *sub_info = &it_MeshInfo->SubSets[k];
 
-        if (!ShouldDrawSubsetInPass(*sub_info, currentPass))
+        if (!ShouldDrawSubsetInPass(*sub_info, currentPass, forwardDrawsAll))
           continue;
 
         // Bind-pose CPU AABBs are not conservative for GPU-skinned vertices.
@@ -1420,24 +1401,25 @@ namespace t850 {
         // MaterialAsset. Mirrors RenderMesh::Draw.
         const MaterialAsset* mat = sub_info->matAsset;
         const MaterialParams* mp = mat ? &mat->params : nullptr;
+        RenderMesh::MeshMaterialCBuffer& materialCB = sub_info->MaterialCB;
         if (mp) {
-          FillCBufferFromMaterial(baseCB, *mp);
-          baseCB.Intensities.w = (float)sub_info->MatID;
+          FillCBufferFromMaterial(materialCB, *mp);
+          materialCB.Intensities.w = (float)sub_info->MatID;
         } else {
-          baseCB.AmbientColor = sub_info->AmbientColor;
-          baseCB.DiffuseColor = sub_info->DiffuseColor;
-          baseCB.SpecularColor = sub_info->SpecularColor;
-          baseCB.PBRParams = sub_info->PBRParams;
-          baseCB.Intensities = sub_info->Intensities;
-          baseCB.Intensities.w = (float)sub_info->MatID;
-          baseCB.EmissiveColor = sub_info->EmissiveColor;
-          baseCB.AlphaParams = XVECTOR3((float)sub_info->AlphaMode, sub_info->AlphaCutoff, sub_info->DoubleSided ? 1.0f : 0.0f, sub_info->TransmissionFactor);
-          baseCB.TexCoordSets = XVECTOR3((float)sub_info->DiffuseTexCoord, (float)sub_info->NormalTexCoord, (float)sub_info->MetallicTexCoord, (float)sub_info->EmissiveTexCoord);
-          baseCB.MaterialParams9 = XVECTOR3((float)sub_info->SpecularColorTexCoord, sub_info->NormalScale, (float)sub_info->LightmapTexCoord, sub_info->LightmapIntensity);
-          baseCB.LightmapUVTransform0 = sub_info->LightmapUVTransform0;
-          baseCB.LightmapUVTransform1 = sub_info->LightmapUVTransform1;
+          materialCB.AmbientColor = sub_info->AmbientColor;
+          materialCB.DiffuseColor = sub_info->DiffuseColor;
+          materialCB.SpecularColor = sub_info->SpecularColor;
+          materialCB.PBRParams = sub_info->PBRParams;
+          materialCB.Intensities = sub_info->Intensities;
+          materialCB.Intensities.w = (float)sub_info->MatID;
+          materialCB.EmissiveColor = sub_info->EmissiveColor;
+          materialCB.AlphaParams = XVECTOR3((float)sub_info->AlphaMode, sub_info->AlphaCutoff, sub_info->DoubleSided ? 1.0f : 0.0f, sub_info->TransmissionFactor);
+          materialCB.TexCoordSets = XVECTOR3((float)sub_info->DiffuseTexCoord, (float)sub_info->NormalTexCoord, (float)sub_info->MetallicTexCoord, (float)sub_info->EmissiveTexCoord);
+          materialCB.MaterialParams9 = XVECTOR3((float)sub_info->SpecularColorTexCoord, sub_info->NormalScale, (float)sub_info->LightmapTexCoord, sub_info->LightmapIntensity);
+          materialCB.LightmapUVTransform0 = sub_info->LightmapUVTransform0;
+          materialCB.LightmapUVTransform1 = sub_info->LightmapUVTransform1;
         }
-        baseCB.ForwardParams = XVECTOR3((float)g_pBaseDriver->width, (float)g_pBaseDriver->height, Textures[7] ? 1.0f : 0.0f, mp ? mp->ior : sub_info->IOR);
+        materialCB.ForwardParams = XVECTOR3((float)g_pBaseDriver->width, (float)g_pBaseDriver->height, Textures[7] ? 1.0f : 0.0f, mp ? mp->ior : sub_info->IOR);
         float emissiveMul = pScProp ? pScProp->MaterialEmissiveIntensity : 1.0f;
         float transmissionMul = pScProp ? pScProp->MaterialTransmissionMultiplier : 1.0f;
         float refractionStrength = pScProp ? pScProp->MaterialRefractionStrength : 0.03f;
@@ -1447,34 +1429,33 @@ namespace t850 {
         float iblDiffuseMipLevel = pScProp ? pScProp->IBLDiffuseMipLevel : 4.0f;
         float iblBrdfLutEnabled = pScProp ? pScProp->IBLBRDFLUTEnabled : 0.0f;
         if (mp) {
-          baseCB.MaterialParams  = XVECTOR3(mp->clearcoatFactor, mp->clearcoatRoughness, mp->unlit ? 1.0f : 0.0f, emissiveMul);
-          baseCB.MaterialParams5 = XVECTOR3(mat->textures[(int)MatTexSlot::SheenColor]     ? 1.0f : 0.0f,
+          materialCB.MaterialParams  = XVECTOR3(mp->clearcoatFactor, mp->clearcoatRoughness, mp->unlit ? 1.0f : 0.0f, emissiveMul);
+          materialCB.MaterialParams5 = XVECTOR3(mat->textures[(int)MatTexSlot::SheenColor]     ? 1.0f : 0.0f,
                                              mat->textures[(int)MatTexSlot::SheenRoughness] ? 1.0f : 0.0f,
                                              static_cast<float>(mp->sheenColorTexCoord),
                                              static_cast<float>(mp->sheenRoughTexCoord));
-          baseCB.MaterialParams6 = XVECTOR3(mat->textures[(int)MatTexSlot::Clearcoat]          ? 1.0f : 0.0f,
+          materialCB.MaterialParams6 = XVECTOR3(mat->textures[(int)MatTexSlot::Clearcoat]          ? 1.0f : 0.0f,
                                              mat->textures[(int)MatTexSlot::ClearcoatRoughness] ? 1.0f : 0.0f,
                                              static_cast<float>(mp->clearcoatTexCoord),
                                              static_cast<float>(mp->clearcoatRoughTexCoord));
-          baseCB.MaterialParams7 = XVECTOR3(mat->textures[(int)MatTexSlot::Occlusion] ? 1.0f : 0.0f,
+          materialCB.MaterialParams7 = XVECTOR3(mat->textures[(int)MatTexSlot::Occlusion] ? 1.0f : 0.0f,
                                              mp->occlusionStrength,
                                              static_cast<float>(mp->occlusionTexCoord),
                                              mat->textures[(int)MatTexSlot::Transmission] ? 1.0f : 0.0f);
-          baseCB.MaterialParams8 = XVECTOR3(static_cast<float>(mp->transmissionTexCoord),
+          materialCB.MaterialParams8 = XVECTOR3(static_cast<float>(mp->transmissionTexCoord),
                                              mat->textures[(int)MatTexSlot::SpecularFactor] ? 1.0f : 0.0f,
                                              static_cast<float>(mp->specFactorTexCoord),
                                              mat->textures[(int)MatTexSlot::SpecularColor]  ? 1.0f : 0.0f);
         } else {
-          baseCB.MaterialParams = XVECTOR3(sub_info->ClearcoatFactor, sub_info->ClearcoatRoughness, sub_info->Unlit ? 1.0f : 0.0f, emissiveMul);
-          baseCB.MaterialParams5 = XVECTOR3(sub_info->SheenColorTex ? 1.0f : 0.0f, sub_info->SheenRoughnessTex ? 1.0f : 0.0f, (float)sub_info->SheenColorTexCoord, (float)sub_info->SheenRoughnessTexCoord);
-          baseCB.MaterialParams6 = XVECTOR3(sub_info->ClearcoatTex ? 1.0f : 0.0f, sub_info->ClearcoatRoughnessTex ? 1.0f : 0.0f, (float)sub_info->ClearcoatTexCoord, (float)sub_info->ClearcoatRoughnessTexCoord);
-          baseCB.MaterialParams7 = XVECTOR3(sub_info->OcclusionTex ? 1.0f : 0.0f, sub_info->OcclusionStrength, (float)sub_info->OcclusionTexCoord, sub_info->TransmissionTex ? 1.0f : 0.0f);
-          baseCB.MaterialParams8 = XVECTOR3((float)sub_info->TransmissionTexCoord, sub_info->SpecularFactorTex ? 1.0f : 0.0f, (float)sub_info->SpecularFactorTexCoord, sub_info->SpecularColorTex ? 1.0f : 0.0f);
+          materialCB.MaterialParams = XVECTOR3(sub_info->ClearcoatFactor, sub_info->ClearcoatRoughness, sub_info->Unlit ? 1.0f : 0.0f, emissiveMul);
+          materialCB.MaterialParams5 = XVECTOR3(sub_info->SheenColorTex ? 1.0f : 0.0f, sub_info->SheenRoughnessTex ? 1.0f : 0.0f, (float)sub_info->SheenColorTexCoord, (float)sub_info->SheenRoughnessTexCoord);
+          materialCB.MaterialParams6 = XVECTOR3(sub_info->ClearcoatTex ? 1.0f : 0.0f, sub_info->ClearcoatRoughnessTex ? 1.0f : 0.0f, (float)sub_info->ClearcoatTexCoord, (float)sub_info->ClearcoatRoughnessTexCoord);
+          materialCB.MaterialParams7 = XVECTOR3(sub_info->OcclusionTex ? 1.0f : 0.0f, sub_info->OcclusionStrength, (float)sub_info->OcclusionTexCoord, sub_info->TransmissionTex ? 1.0f : 0.0f);
+          materialCB.MaterialParams8 = XVECTOR3((float)sub_info->TransmissionTexCoord, sub_info->SpecularFactorTex ? 1.0f : 0.0f, (float)sub_info->SpecularFactorTexCoord, sub_info->SpecularColorTex ? 1.0f : 0.0f);
         }
-        baseCB.MaterialParams9.w *= lightmapMul;
-        baseCB.MaterialParams2 = XVECTOR3(transmissionMul, refractionStrength, Textures[9] ? 1.0f : 0.0f, iblFactor);
-        baseCB.MaterialParams3 = XVECTOR3(iblMipCount, iblBrdfLutEnabled, iblDiffuseMipLevel, 0.0f);
-        ExtractMeshMaterialCB(sub_info->MaterialCB, baseCB);
+        materialCB.MaterialParams9.w *= lightmapMul;
+        materialCB.MaterialParams2 = XVECTOR3(transmissionMul, refractionStrength, Textures[9] ? 1.0f : 0.0f, iblFactor);
+        materialCB.MaterialParams3 = XVECTOR3(iblMipCount, iblBrdfLutEnabled, iblDiffuseMipLevel, 0.0f);
 
         // Phase A.5 step 3: bind shared IB pool.
         IndexBuffer* ibToBind = sub_info->IB;
@@ -1511,6 +1492,12 @@ namespace t850 {
         s = g_pBaseDriver->GetShader(finalKey, m_shaderFamily);
         if (!s) continue;
 
+        // Match RenderMesh's one-pass forward fallback blend selection.
+        if (forwardDrawsAll) {
+          g_pBaseDriver->SetBlendState(IsForwardOnlySubset(*sub_info)
+              ? BaseDriver::ALPHA_BLEND : BaseDriver::BLEND_OPAQUE);
+        }
+
         BaseDriver::FaceCulling prevCull = g_pBaseDriver->m_FaceCulling;
         bool changedCull = sub_info->DoubleSided && prevCull != BaseDriver::FRONT_AND_BACK;
         if (changedCull) {
@@ -1519,13 +1506,21 @@ namespace t850 {
 
         s->Set(*T8DeviceContext);
         tracker.OnShaderChanged(s);
-        if (g_pBaseDriver->UsesGLSL()) {
+        if (usesGLSL) {
+          RenderMesh::CBuffer combined;
+          CopyInstanceToCombined(combined, it_MeshInfo->InstanceCB);
+          CopyFrameToCombined(combined, it_MeshInfo->FrameCB);
+          CopyMaterialToCombined(combined, sub_info->MaterialCB);
           tracker.UpdateAndBindConstantBuffer(*T8DeviceContext, it_MeshInfo->CB, 0,
-                                              &baseCB, sizeof(RenderMesh::CBuffer));
+                                              &combined, sizeof(RenderMesh::CBuffer));
         } else {
-          tracker.UpdateAndBindConstantBuffer(*T8DeviceContext, it_MeshInfo->FrameCBGPU, 0,
-                                              &it_MeshInfo->FrameCB,
-                                              sizeof(RenderMesh::MeshFrameCBuffer));
+          if (sharedFrame) {
+            tracker.BindConstantBuffer(*T8DeviceContext, sharedFrame->gpu, 0);
+          } else {
+            tracker.UpdateAndBindConstantBuffer(*T8DeviceContext, it_MeshInfo->FrameCBGPU, 0,
+                                                &it_MeshInfo->FrameCB,
+                                                sizeof(RenderMesh::MeshFrameCBuffer));
+          }
           tracker.UpdateAndBindConstantBuffer(*T8DeviceContext, it_MeshInfo->InstanceCBGPU, 1,
                                               &it_MeshInfo->InstanceCB,
                                               sizeof(RenderMesh::MeshInstanceCBuffer));

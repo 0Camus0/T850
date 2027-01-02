@@ -8,14 +8,14 @@
 
 #if defined(OS_WINDOWS)
 #include <windows.h>
-#elif defined(OS_LINUX)
+#elif defined(OS_LINUX) || defined(OS_MAC)
 #include <fstream>
 #endif
 
 namespace t850 {
   namespace {
-#if defined(OS_LINUX) || defined(OS_WINDOWS)
-    // Only the two desktop platforms probe anything; Android and Emscripten return the default.
+#if defined(OS_LINUX) || (defined(OS_MAC) && !defined(OS_IOS)) || defined(OS_WINDOWS)
+    // Only the desktop platforms probe anything; Android, iOS and Emscripten return the default.
     // The helper block is compiled out there so a warnings-as-errors toolchain cannot complain
     // about unused static functions.
     std::string ToLowerAscii(std::string value) {
@@ -40,7 +40,7 @@ namespace t850 {
     }
 #endif
 
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || (defined(OS_MAC) && !defined(OS_IOS))
     std::string ReadFirstLine(const char* path) {
       std::ifstream file(path);
       std::string value;
@@ -71,7 +71,7 @@ namespace t850 {
     }
 #endif
 
-#if defined(OS_LINUX) || defined(OS_WINDOWS)
+#if defined(OS_LINUX) || (defined(OS_MAC) && !defined(OS_IOS)) || defined(OS_WINDOWS)
     // A Steam Deck reports Valve as the vendor with a `Jupiter` (LCD) or `Galileo` (OLED)
     // product/board. Both fields are checked because the OLED sets product and board to the same
     // value while third-party skins and some BIOS revisions only populate one of them. The vendor
@@ -93,7 +93,7 @@ namespace t850 {
 
     DeviceInfo ProbeDeviceInfo() {
       DeviceInfo info;
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || (defined(OS_MAC) && !defined(OS_IOS))
       info.systemVendor = ReadFirstLine("/sys/devices/virtual/dmi/id/sys_vendor");
       info.systemProduct = ReadFirstLine("/sys/devices/virtual/dmi/id/product_name");
       info.systemBoard = ReadFirstLine("/sys/devices/virtual/dmi/id/board_name");

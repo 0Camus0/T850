@@ -142,6 +142,13 @@ and license notices for executable outputs. These DLLs remain required even
 with the static Dawn triplet. The audit records the revision, package versions,
 features, ABI metadata hashes, recipe hashes, checkout location and generated
 link-property hashes; rerun setup after those inputs change or the checkout moves.
+Recipe files are `cmake/vcpkg-overlays/**`, `cmake/dawn-package/*` (including
+`CMakeLists.txt` and the probe sources), `scripts/SetupDawn.ps1` and the translator
+sources (`WebGPUShaderCompiler.*`, `ShaderPreprocessor.*`, `Librerias/simplecpp/*`).
+After a recipe file changes, `SetupDawn.ps1 -Mode Check` (and the Developer
+Build/Rebuild preflight) fails with `Dawn setup changed (<file>)` until
+`SetupDawn.ps1` runs again and rewrites `build/dawn-package/package-audit.json`;
+it does not rebuild unchanged dependency packages.
 Setup also generates/audits `T850DawnShaderConfig.h` from Dawn/glslang package ABIs
 and translator sources. Rerun setup after changing the translator to refresh its
 cache identity. This does not rebuild unchanged dependency packages.
@@ -203,11 +210,34 @@ From the source root, after setup:
 
 ```powershell
 cmake --build .\build\dawn-package --config Debug --target DawnShaderProbe ShaderPreprocessorProbe --parallel 4
-ctest --test-dir .\build\dawn-package -C Debug --output-on-failure
+ctest --test-dir .\build\dawn-package -C Debug --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
 cmake --build .\build\dawn-package --config Release --target DawnShaderProbe ShaderPreprocessorProbe --parallel 4
-ctest --test-dir .\build\dawn-package -C Release --output-on-failure
+ctest --test-dir .\build\dawn-package -C Release --output-on-failure --parallel $env:NUMBER_OF_PROCESSORS
 .\build\dawn-package\Release\DawnShaderProbe.exe .\Assets\Shaders .\build\dawn-package\hardware-cache gpu
 ```
+
+The two permutation tests run as four parallel parts each (`WgslVertexPermutationsPart1..4`
+and `WgslRecordedPermutationsPart1..4`, configurable with `-DT850_DAWN_PROBE_PARTS=N`), each
+with its own `ctest-*-<Config>/partN` cache directory. The vertex split uses round-robin task
+ownership with a rotation every partCount tasks, not four contiguous blocks: the 1,027 vertex
+tasks split 257/257/257/256 and every part gets 64 `USE_SKINNING` mesh variants (the whole
+`USE_SKINNING` block was the slow 57 s part of the old split). Each part prints its entry/stage
+count and writes a result file; `WgslVertexPermutationsSum` and `WgslRecordedPermutationsSum`
+wait for all parts and verify the counts cover every entry exactly once and each result carries
+the run id from the run-start marker. The recorded-permutation parts translate each distinct
+preprocessed stage source once while still preprocessing and contract-checking every entry; the
+vertex parts translate each task directly. Before any part runs, the CTest fixture setup tests
+`WgslVertexPermutationsRunStart` and `WgslRecordedPermutationsRunStart` write a fresh random
+`run=<id>` (128-bit hex) to `ctest-*-<Config>/partition-run-start.txt`. Each part reads that
+marker before starting, writes the id it read at its start as `run=<id>` in its result, and
+removes only its own `permutations-result.txt`/`corpus-result.txt` before doing any work, so a
+failed part cannot leave its old result; a part that never starts deletes nothing, but Sum
+rejects its old result because its `run=` id differs from the current marker (and rejects a
+missing marker, a missing `run=` line, or a result from another run). `WgslPartitionStaleResult`
+checks the another-run-id, missing-run-line, missing-marker and failed-part paths and the vertex
+task coverage and balance without translating shaders. Part tests have a
+900 s timeout (more than twice the slowest expected part on the
+4-core x64/ARM64 GitHub runners); the sum checks and setup tests have 120 s.
 
 Without a test-mode argument, the probe now uses the same WGSL-first/fallback
 policy as `LoadShaderFiles`. Explicit flow selection is available without rebuilding:
@@ -242,14 +272,15 @@ loading; see [runtime selection](runtime-configuration.md#webgpu-shader-flow).
 T8ditor WebGPU support is still pending. Selecting a strict flow does not bypass
 shader compatibility failures.
 
-By default CTest runs nine CPU-only checks, including all 17 HLSL/WGSL stage
-counterparts, cache corruption/invalidation, fresh-process warm loads, 1,027 vertex
-feature combinations, 257 recorded/additional graphics permutations, default-flow
-loading and isolated fallback/override tests. Native
-HLSL and WGSL resource/constant/output contracts are compared without rendering.
-CI builds/runs these tests for x64 Debug/Release; remote CI was not executed locally.
-The reset fixture touches only its generated test cache. `test` and `gpu` use
-isolated cache subfolders; do not pass a production cache as the probe's cache root.
+By default CTest runs 18 CPU-only checks (with the two permutation tests split into four
+parts plus a sum check each), including all 17 HLSL/WGSL stage counterparts, cache
+corruption/invalidation, fresh-process warm loads, 1,027 vertex feature combinations,
+527 recorded/additional graphics permutations (1,054 stages), default-flow loading and
+isolated fallback/override tests. Native HLSL and WGSL resource/constant/output contracts
+are compared without rendering. CI builds/runs these tests for x64 and ARM64 Debug/Release
+with `ctest --parallel`; remote CI was not executed locally. The reset fixture touches only
+its generated test cache. `test` and `gpu` use isolated cache subfolders; do not pass a
+production cache as the probe's cache root.
 
 Enable the hardware-only CTests locally (shader numerics and surface lifecycle):
 
@@ -823,15 +854,24 @@ Set-Location .\bin\x64\Release
 Supported editor arguments:
 
 ```text
---api d3d11|d3d12|vulkan|gl
+--api d3d11|d3d12|vulkan|gl[|metal on Apple hosts]
+--shaderFlow auto|metal|wgsl|spirv|legacyHLSL
 --width N --height N
 --mesh PATH
 --sceneFile PATH | --t8scene PATH
 --dump-frame N | --dumpFrame N
+--offscreen
+--unattended
 --logLevel error|info|debug|verbose|trace|0..4
 --logFile PATH
 --d3d12debug
 ```
+
+`--offscreen` is accepted on every platform; on macOS it creates a hidden window at the exact requested size (normal macOS windows clamp to the visible screen), while Windows/Linux keep their normal window type. `--api metal` is accepted on Apple hosts only (ignored elsewhere); `--shaderFlow` maps like DayScene and an invalid value prints `Invalid shader flow ...` and exits 2. `--unattended` (also implied by `--dump-frame`, the editor self-tests and `--tutorial-step`) keeps automatic editor runs off the Dock and out of the foreground on macOS.
+
+The accepted `--logLevel` words are `error`, `info`, `debug`, `verbose`, `trace` and `0..4`;
+`warn` is not a level. An unknown value prints `[config] Unknown logLevel ...` on stderr and keeps
+the previous level (use `--logLevel error` for timing runs).
 
 ## Windows Deployment and CI Artifacts
 

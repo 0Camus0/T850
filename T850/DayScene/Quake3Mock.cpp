@@ -3242,7 +3242,11 @@ void Quake3Mock::ResizeRenderTargets(int width, int height, int finalOutputRT) {
     return;
   }
   m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
-  m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height);
+  if (!m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, width, height)) {
+    T8_LOG_ERROR("[Quake3Mock] Failed to recreate render graph targets at %dx%d", width, height);
+    // Still refresh the handles below so stale handles resolve to -1
+    // instead of pointing at the destroyed targets.
+  }
   t850::sandbox::RefreshDeferredPassHandles(
       m_renderGraph,
       GBufferPass,
@@ -3271,6 +3275,13 @@ int Quake3Mock::RenderViewportHeight() const {
 }
 
 void Quake3Mock::UpdateCameraProjectionForRenderViewport() {
+  const bool explicitSize = m_renderWidth > 0 && m_renderHeight > 0;
+  const bool driverSize = g_pBaseDriver && g_pBaseDriver->width > 1 && g_pBaseDriver->height > 1;
+  // Keep the authored aspect until a real viewport exists (not the 1x1 fallback
+  // used before the device is created); CreateAssets() applies the real size.
+  if (!explicitSize && !driverSize) {
+    return;
+  }
   const int width = RenderViewportWidth();
   const int height = RenderViewportHeight();
   if (width <= 0 || height <= 0) {
@@ -3286,8 +3297,8 @@ void Quake3Mock::UpdateCameraProjectionForRenderViewport() {
 }
 
 void Quake3Mock::InitVars() {
-
-
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
 
   // Free camera
   Cam.InitPerspective(XVECTOR3(0.0f, 1.0f, 10.0f), Deg2Rad(46.8f), 1280.0f / 720.0f, 0.1f, 5000.0f);
@@ -5711,15 +5722,20 @@ void Quake3Mock::UpdateNavTestAgents(float dtSecs) {
 }
 
 void Quake3Mock::CreateAssets() {
+  // The device now exists: apply the real viewport aspect before any map or
+  // profile camera is loaded so those camera selections still win.
+  UpdateCameraProjectionForRenderViewport();
   if (!m_renderGraph.Load("Scenes/Quake3Mock_RenderGraph.json")) {
     T8_LOG_ERROR("[Quake3Mock] Failed to load render graph");
     return;
   }
   m_renderGraph.DisablePass("Light Add");
-  if (m_renderWidth > 0 && m_renderHeight > 0) {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight);
-  } else {
-    m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  const bool renderTargetsCreated = (m_renderWidth > 0 && m_renderHeight > 0)
+      ? m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp, m_renderWidth, m_renderHeight)
+      : m_renderGraph.CreateRenderTargets(pFramework->pVideoDriver, SceneProp);
+  if (!renderTargetsCreated) {
+    T8_LOG_ERROR("[Quake3Mock] Failed to create render graph targets");
+    return; // Meshes/quads/debug text stay unbound; DestroyAssets() is null-safe
   }
 
   t850::sandbox::RefreshDeferredPassHandles(
@@ -6046,6 +6062,8 @@ void Quake3Mock::DestroyAssets() {
   m_navMesh.Clear();
   m_navMeshBuildAttempted = false;
   PrimitiveMgr.DestroyPrimitives();
+  for (auto& instance : Meshes) instance.pBase = nullptr;
+  for (auto& instance : Quads) instance.pBase = nullptr;
   if (pFramework && pFramework->pVideoDriver) {
     m_renderGraph.DestroyRenderTargets(pFramework->pVideoDriver);
   }
@@ -15335,6 +15353,7 @@ void Quake3Mock::LoadSandboxProfile(bool embeddedInScene) {
 
   const t850::SandboxProfileDesc* baseProfile = nullptr;
   const t850::SandboxProfileDesc* runtimeProfile = nullptr;
+  bool runtimeProfileFallback = false;
   int bestRuntimeScore = -1;
   for (const auto& profile : m_controlSetup.descriptor.profiles) {
     const bool modelSpecific = !profile.model.empty();
@@ -15350,10 +15369,12 @@ void Quake3Mock::LoadSandboxProfile(bool embeddedInScene) {
       continue;
     }
 
-    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey);
+    bool usedFallback = false;
+    int score = t850::ScoreSceneProfileMatch(profile, m_profileModelKey, &usedFallback);
     if (score > bestRuntimeScore) {
       bestRuntimeScore = score;
       runtimeProfile = &profile;
+      runtimeProfileFallback = usedFallback;
     }
   }
 
@@ -15361,13 +15382,37 @@ void Quake3Mock::LoadSandboxProfile(bool embeddedInScene) {
   if (runtimeProfile && runtimeProfile != baseProfile) ApplySandboxProfileState(*runtimeProfile);
   CaptureSandboxProfileState(m_profileSavedState);
 
+  const t850::SandboxProfileDesc* appliedProfile = nullptr;
+  bool appliedFallback = false;
+  if (runtimeProfile && runtimeProfile != baseProfile) {
+    appliedProfile = runtimeProfile;
+    appliedFallback = runtimeProfileFallback;
+  } else if (baseProfile) {
+    appliedProfile = baseProfile;
+  }
+  const std::string profileScope = embeddedInScene ? m_loadedEditorScenePath : m_profileModelKey;
+  const char* appliedName = "";
+  if (appliedProfile) appliedName = appliedProfile->name.empty() ? "<unnamed>" : appliedProfile->name.c_str();
+
   const auto& runtime = t850::GetRuntimeProfileInfo();
-  T8_LOG_INFO("[Quake3Mock] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d",
-              embeddedInScene ? m_loadedEditorScenePath.c_str() : m_profileModelKey.c_str(),
+  T8_LOG_INFO("[Quake3Mock] Profile scope='%s' runtime='%s' platform=%s arch=%s gpu='%s' family=%s base=%d runtime=%d applied='%s' fallback=%d",
+              profileScope.c_str(),
               runtime.recommendedProfile.c_str(),
               runtime.platform.c_str(),
               runtime.architecture.c_str(),
-              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0);
+              runtime.gpuName.c_str(), runtime.gpuFamily.c_str(), baseProfile ? 1 : 0, runtimeProfile ? 1 : 0,
+              appliedName, appliedFallback ? 1 : 0);
+
+  const auto& profiles = m_controlSetup.descriptor.profiles;
+  if (!profiles.empty() && !baseProfile && !runtimeProfile) {
+    std::string names;
+    for (const auto& profile : profiles) {
+      if (!names.empty()) names += ", ";
+      names += profile.name.empty() ? std::string("<unnamed>") : profile.name;
+    }
+    T8_LOG_INFO("[Quake3Mock] WARNING: No scene profile applied for platform '%s' (scope='%s'); profiles: %s",
+                runtime.platform.c_str(), profileScope.c_str(), names.c_str());
+  }
 }
 
 void Quake3Mock::SaveSandboxProfile() {

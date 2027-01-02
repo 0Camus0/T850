@@ -4,8 +4,9 @@
 #include <video/vulkan/VulkanCompute.h>
 #include <video/vulkan/VulkanTexture.h>
 #include <video/vulkan/VulkanUtils.h>
+#include <video/SpirvTypeRename.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
@@ -204,9 +205,20 @@ bool VulkanComputePipeline::Create(VulkanDriver* driver, const ComputePipelineDe
                  desc.debugName.c_str(), desc.bindings.size(), reflected.size());
     return false;
   }
+  // MoltenVK's SPIRV-Cross gives a shared SPIR-V block type the same name as its SSBO
+  // member (`struct Positions` + member `Positions`); rename a copy for module creation
+  // only so reflection and the cached SPIR-V keep their original words. Other
+  // Vulkan drivers receive the original module words unchanged.
+  std::vector<uint32_t> renamedSpirv;
+  const std::vector<uint32_t>* moduleWords = &spirv;
+  if (driver->HasPortabilitySubset()) {
+    renamedSpirv = spirv;
+    RenameTypeNames(renamedSpirv);
+    moduleWords = &renamedSpirv;
+  }
   VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-  moduleInfo.codeSize = spirv.size() * sizeof(uint32_t);
-  moduleInfo.pCode = spirv.data();
+  moduleInfo.codeSize = moduleWords->size() * sizeof(uint32_t);
+  moduleInfo.pCode = moduleWords->data();
   VkShaderModule module = VK_NULL_HANDLE;
   if (T8_TELEMETRY_CALL("shader.module.create", vkCreateShaderModule(driver->GetDevice(), &moduleInfo, nullptr, &module)) != VK_SUCCESS) return false;
 
@@ -266,6 +278,8 @@ bool VulkanComputeBuffer::Create(VulkanDriver* driver, const ComputeBufferDesc& 
   VmaAllocationCreateInfo allocationInfo{};
   allocationInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
   if (vmaCreateBuffer(driver->GetAllocator(), &info, &allocationInfo, &buffer, &allocation, nullptr) != VK_SUCCESS) return false;
+  vmaSetAllocationName(driver->GetAllocator(), allocation,
+                       desc.debugName.empty() ? "T850 compute buffer" : desc.debugName.c_str());
   if (initialData) driver->UploadBufferData(buffer, initialData, desc.byteWidth);
   return true;
 }
@@ -307,6 +321,8 @@ bool VulkanComputeTexture3D::Create(VulkanDriver* driver, const ComputeTexture3D
   allocationInfo.usage = VMA_MEMORY_USAGE_GPU_ONLY;
   if (vmaCreateImage(driver->GetAllocator(), &imageInfo, &allocationInfo, &image, &allocation, nullptr) != VK_SUCCESS)
     return false;
+  vmaSetAllocationName(driver->GetAllocator(), allocation,
+                       desc.debugName.empty() ? "T850 compute volume" : desc.debugName.c_str());
 
   VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
   viewInfo.image = image;
@@ -596,7 +612,8 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
   PendingReadback& slot = *slotPtr;
   if (!slot.buffer || slot.byteCount != byteCount) {
     if (slot.buffer) {
-      vmaUnmapMemory(m_allocator, slot.allocation);
+      // The staging allocation is persistently mapped (VMA_ALLOCATION_CREATE_MAPPED_BIT);
+      // vmaDestroyBuffer unmaps it, and vmaUnmapMemory would assert on a persistent map.
       vmaDestroyBuffer(m_allocator, slot.buffer, slot.allocation);
       slot = PendingReadback{};
     }
@@ -612,6 +629,7 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
     if (vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &slot.buffer, &slot.allocation,
                         &info) != VK_SUCCESS)
       return -1;
+    vmaSetAllocationName(m_allocator, slot.allocation, "T850 compute readback");
     slot.mapped = info.pMappedData;
     slot.byteCount = byteCount;
   }
@@ -633,17 +651,21 @@ int VulkanDriver::RequestComputeReadback(ComputeBuffer& bufferBase, size_t byteC
 
 bool VulkanDriver::ConsumeComputeReadback(int ticket, void* destination, size_t byteCount) {
   if (ticket <= 0 || !destination) return false;
-  for (uint32_t frame = 0; frame < kBackBufferCount; ++frame)
+  for (uint32_t frame = 0; frame < m_framesInFlight; ++frame)
   for (uint32_t index = 0; index < kReadbackSlotsPerFrame; ++index) {
     PendingReadback& slot = m_pendingReadbacks[frame][index];
     if (!slot.pending || slot.ticket != ticket || slot.byteCount < byteCount || !slot.mapped) continue;
-    if (m_frameStarted && frame == m_currentFrame) return false;
-    // On a GPU-bound device the fence is signaled only briefly before BeginFrame resets it
-    // for the next frame in this slot, so polling it alone could miss every completion.
+    // Strict delivery rule, the same as Metal: deliver only when this frame slot has been waited
+    // for again (BeginFrame advances m_frameSlotWaits after the fence wait), never earlier on a
+    // fence-status poll and never by waiting here. Polling the fence made arrival depend on GPU
+    // speed and changed seeded scene 7 pictures between identical runs.
     const bool slotWaitedSince = m_frameSlotWaits[frame] > slot.slotWaitsAtRequest;
-    if (!slotWaitedSince &&
-        (!m_inFlightFences[frame] || vkGetFenceStatus(m_device, m_inFlightFences[frame]) != VK_SUCCESS))
-      return false;
+    if (!slotWaitedSince) return false;
+    // A waited slot is accepted even while it is the current frame's slot: BeginFrame already
+    // waited for this slot's previous submission before resetting its fence.
+    // VMA AUTO + HOST_ACCESS_RANDOM only requires HOST_VISIBLE (it prefers HOST_CACHED, which
+    // is not necessarily HOST_COHERENT); invalidate before reading the GPU-written lines.
+    vmaInvalidateAllocation(m_allocator, slot.allocation, 0, byteCount);
     std::memcpy(destination, slot.mapped, byteCount);
     slot.pending = false;
     return true;
@@ -661,6 +683,7 @@ bool VulkanDriver::ReadComputeBuffer(ComputeBuffer& bufferBase, void* destinatio
   allocationInfo.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
   VkBuffer staging = VK_NULL_HANDLE; VmaAllocation allocation = VK_NULL_HANDLE; VmaAllocationInfo mapped{};
   if (vmaCreateBuffer(GetAllocator(), &info, &allocationInfo, &staging, &allocation, &mapped) != VK_SUCCESS) return false;
+  vmaSetAllocationName(GetAllocator(), allocation, "T850 ReadComputeBuffer staging");
   const bool frameOpen = m_frameStarted;
   const bool passOpen = m_renderPassActive;
   const int target = CurrentRT;

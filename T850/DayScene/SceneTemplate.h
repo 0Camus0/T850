@@ -144,6 +144,10 @@ public:
   int MeshCapacity() const { return static_cast<int>(Meshes.size()); }
   t850::PrimitiveInst Quads[10];
   int m_meshCount = 0;
+  // True only after CreateAssets() ran to completion. OnUpdate()/OnDraw()
+  // return early while false (e.g. no --sceneFile, render-graph/RT load
+  // failure) so they never index empty scene state or freed primitives.
+  bool m_assetsCreated = false;
   int m_finalOutputRT = -1;
   int m_renderWidth = 0;
   int m_renderHeight = 0;

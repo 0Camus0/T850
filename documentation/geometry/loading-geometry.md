@@ -139,7 +139,7 @@ Important lifetime rules:
 - `RenderMesh::Load()` also acquires a path-keyed `MeshAsset` from `MeshAssetCache`; `RenderMesh::Destroy()` releases it.
 - `MeshAsset` owns shared metadata only. GPU pool buffers live on `MeshAssetCache`, not on one `RenderMesh` instance.
 - `MaterialAssetCache::Acquire()` deduplicates immutable material parameter/texture records. `SubSetInfo` stores a borrowed `MaterialAsset*`.
-- `RenderMesh::Info` and `SubSetInfo` remain per-instance because they contain per-instance constant buffers and draw-time state.
+- `RenderMesh::Info` and `SubSetInfo` remain per-instance because they contain per-instance constant buffers and draw-time state; frame constants are shared per camera/light/parallax key on non-GL backends (per-geometry frame buffers remain for GL and fallback). The shared cache's GPU buffers are process-global and are released by `SharedFrameConstants::ReleaseAll()` from `BaseDriver::DestroyShaders()` before device/allocator/context teardown.
 
 ## Entry points
 

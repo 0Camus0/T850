@@ -5,9 +5,31 @@
  *                   pipeline management, rendering operations.
  *********************************************************/
 
+#include <utils/Log.h>
+#include <cstdarg>
+#include <cstdio>
+// Anything still allocated when a VMA memory block is destroyed is reported through
+// T8_LOG_ERROR in every build (Debug also keeps VMA's leak assert). The macro must be
+// defined before the first vk_mem_alloc.h include (VulkanDriver.h includes it).
+// VMA expands it inside vk_mem_alloc.h, so go through this helper: T8_LOG_ERROR's
+// __FILE__ stays at VulkanDriver.cpp instead of embedding the third-party header path.
+namespace t850 {
+  namespace {
+    void LogVmaLeak(const char* format, ...) {
+      char message[2048];
+      va_list args;
+      va_start(args, format);
+      std::vsnprintf(message, sizeof(message), format, args);
+      va_end(args);
+      T8_LOG_ERROR("%s", message);
+    }
+  }
+}
+#define VMA_LEAK_LOG_FORMAT(format, ...) t850::LogVmaLeak("[Vulkan][VMA] " format, __VA_ARGS__)
+
 #include <video/vulkan/VulkanDriver.h>
 
-#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
 
 #define VMA_IMPLEMENTATION
 #if __has_include(<vma/vk_mem_alloc.h>)
@@ -21,7 +43,7 @@
 #include <glslang/Public/resource_limits_c.h>
 #endif
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
 #include <SDL3/SDL_vulkan.h>
 #elif defined(OS_ANDROID)
 #include <android/native_window.h>
@@ -39,13 +61,32 @@
 #include <fstream>
 #include <string>
 #include <cassert>
+#include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <algorithm>
 #include <utility>
 
 namespace t850 {
 
   namespace {
+    uint32_t VulkanFramesInFlightEnv() {
+      const char* value = std::getenv("T850_VULKAN_FRAMES");
+      if (!value || !value[0]) return VulkanDriver::kFramesInFlight;
+      char* end = nullptr;
+      const long parsed = std::strtol(value, &end, 10);
+      if (!end || end == value || *end != '\0') {
+        T8_LOG_ERROR("[Vulkan] Invalid T850_VULKAN_FRAMES='%s'; expected 1|2|3, using %u",
+                     value, VulkanDriver::kFramesInFlight);
+        return VulkanDriver::kFramesInFlight;
+      }
+      const long clamped = (std::min)((std::max)(parsed, 1L),
+                                      static_cast<long>(VulkanDriver::kBackBufferCount));
+      if (clamped != parsed)
+        T8_LOG_ERROR("[Vulkan] T850_VULKAN_FRAMES='%s' out of range; clamping to %ld", value, clamped);
+      return static_cast<uint32_t>(clamped);
+    }
+
     std::string GetVulkanDriverCacheSignature(VkPhysicalDevice physicalDevice) {
       std::ostringstream sig;
       sig << "vulkan;shaderCompiler=glslang-hlsl-spv1.0;pipelineCache=1";
@@ -107,7 +148,7 @@ namespace t850 {
     bool ShouldRecreateSwapchainAfterSuboptimal(VkPhysicalDevice physicalDevice,
                                                 VkSurfaceKHR surface,
                                                 VkExtent2D swapchainExtent) {
-#if defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
       if (!physicalDevice || !surface)
         return true;
 
@@ -130,7 +171,7 @@ namespace t850 {
     }
 
     void LogIgnoredStableSuboptimalSwapchainOnce() {
-#if defined(OS_ANDROID) || defined(OS_LINUX)
+#if defined(OS_ANDROID) || defined(OS_LINUX) || defined(OS_MAC)
       static bool logged = false;
       if (!logged) {
         T8_LOG_INFO("[Vulkan] Swapchain is suboptimal but surface extent is unchanged; keeping it to avoid per-frame recreation");
@@ -410,21 +451,41 @@ namespace t850 {
       vkCmdSetScissor(m_commandBuffers[m_currentFrame], 0, 1, &m_scissorRect);
   }
 
+  uint32_t VulkanDriver::MaxComputeStorageBuffersPerStage() const {
+    if (!m_physicalDevice) return BaseDriver::MaxComputeStorageBuffersPerStage();
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(m_physicalDevice, &props);
+    return props.limits.maxPerStageDescriptorStorageBuffers > 0
+        ? props.limits.maxPerStageDescriptorStorageBuffers
+        : BaseDriver::MaxComputeStorageBuffersPerStage();
+  }
+
   void VulkanDriver::CreateInstance() {
     VkApplicationInfo appInfo = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
     appInfo.pApplicationName = "T850 Engine";
     appInfo.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
     appInfo.pEngineName = "T850";
     appInfo.engineVersion = VK_MAKE_VERSION(1, 0, 0);
+#if defined(OS_MAC)
+    // MoltenVK is a portability driver and exposes Vulkan 1.4; 1.1 is the first
+    // version that formally allows VK_KHR_portability_enumeration.
+    appInfo.apiVersion = VK_API_VERSION_1_1;
+#else
     appInfo.apiVersion = VK_API_VERSION_1_0;
+#endif
 
     std::vector<const char*> extensions;
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
     // Get SDL-required extensions
     uint32_t sdlExtCount = 0;
     const char* const* sdlExts = SDL_Vulkan_GetInstanceExtensions(&sdlExtCount);
     for (uint32_t i = 0; i < sdlExtCount; i++)
       extensions.push_back(sdlExts[i]);
+#if defined(OS_MAC)
+    // macOS has no system Vulkan; the loader only enumerates MoltenVK when the
+    // portability enumeration extension and instance flag are requested.
+    extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
 #elif defined(OS_ANDROID)
     extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
     extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
@@ -456,6 +517,9 @@ namespace t850 {
     ci.pApplicationInfo = &appInfo;
     ci.enabledExtensionCount = (uint32_t)extensions.size();
     ci.ppEnabledExtensionNames = extensions.data();
+#if defined(OS_MAC)
+    ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#endif
 
 #ifdef T8_VULKAN_VALIDATION
     if (validationAvailable) {
@@ -562,10 +626,31 @@ namespace t850 {
     queueCI.queueCount = 1;
     queueCI.pQueuePriorities = &queuePriority;
 
-    const char* deviceExtensions[] = {
+    std::vector<const char*> deviceExtensions = {
       VK_KHR_SWAPCHAIN_EXTENSION_NAME,
       VK_KHR_MAINTENANCE1_EXTENSION_NAME,  // negative viewport height for Y-flip
     };
+#if defined(OS_MAC)
+    // MoltenVK advertises VK_KHR_portability_subset and the Vulkan spec requires it
+    // to be enabled whenever the implementation supports it.
+    uint32_t deviceExtCount = 0;
+    vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &deviceExtCount, nullptr);
+    std::vector<VkExtensionProperties> deviceExtProps(deviceExtCount);
+    vkEnumerateDeviceExtensionProperties(m_physicalDevice, nullptr, &deviceExtCount, deviceExtProps.data());
+    // The name macro only lives in vulkan_beta.h; use the literal so this stays on core headers.
+    constexpr const char* kPortabilitySubsetExtensionName = "VK_KHR_portability_subset";
+    m_hasPortabilitySubset = false;
+    for (const auto& ext : deviceExtProps) {
+      if (std::strcmp(ext.extensionName, kPortabilitySubsetExtensionName) == 0) {
+        deviceExtensions.push_back(kPortabilitySubsetExtensionName);
+        m_hasPortabilitySubset = true;
+        break;
+      }
+    }
+    if (m_hasPortabilitySubset) {
+      T8_LOG_INFO("[Vulkan] VK_KHR_portability_subset enabled; shader modules rename SPIR-V type names");
+    }
+#endif
 
     VkPhysicalDeviceFeatures deviceFeatures = {};
     deviceFeatures.samplerAnisotropy = supportedFeatures.samplerAnisotropy ? VK_TRUE : VK_FALSE;
@@ -573,8 +658,8 @@ namespace t850 {
     VkDeviceCreateInfo deviceCI = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     deviceCI.queueCreateInfoCount = 1;
     deviceCI.pQueueCreateInfos = &queueCI;
-    deviceCI.enabledExtensionCount = 2;
-    deviceCI.ppEnabledExtensionNames = deviceExtensions;
+    deviceCI.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
+    deviceCI.ppEnabledExtensionNames = deviceExtensions.data();
     deviceCI.pEnabledFeatures = &deviceFeatures;
 
     VkResult res = vkCreateDevice(m_physicalDevice, &deviceCI, nullptr, &m_device);
@@ -618,7 +703,7 @@ namespace t850 {
     if (!m_nativeWindow || !m_instance) return false;
     if (m_surface) return true;
 
-#if defined(OS_WINDOWS) || defined(OS_LINUX)
+#if defined(OS_WINDOWS) || defined(OS_LINUX) || defined(OS_MAC)
     SDL_Window* sdlWin = (SDL_Window*)m_nativeWindow;
     if (!SDL_Vulkan_CreateSurface(sdlWin, m_instance, nullptr, &m_surface)) {
       T8_LOG_ERROR("[Vulkan] SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
@@ -692,6 +777,7 @@ namespace t850 {
     m_swapChainExtent = {};
     m_imageIndex = 0;
     m_currentFrame = 0;
+    m_frameSlotWaited = false;
     m_swapchainNeedsRecreate = false;
   }
 
@@ -727,6 +813,7 @@ namespace t850 {
     m_scissorRect = { {0, 0}, m_swapChainExtent };
     m_currentFrame = 0;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
     m_renderPassActive = false;
     m_activeRenderPass = VK_NULL_HANDLE;
     m_swapchainNeedsRecreate = false;
@@ -944,6 +1031,7 @@ namespace t850 {
       T8_LOG_ERROR("[Vulkan] Depth image creation failed res=%d", res);
       return;
     }
+    vmaSetAllocationName(m_allocator, m_depthAllocation, "T850 swapchain depth image");
 
     VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     ivCI.image = m_depthImage;
@@ -1017,7 +1105,8 @@ namespace t850 {
       vkCreateSemaphore(m_device, &semCI, nullptr, &m_renderFinishedSemaphores[i]);
       vkCreateFence(m_device, &fenceCI, nullptr, &m_inFlightFences[i]);
     }
-    T8_LOG_INFO("[Vulkan] Sync objects created (%u frames in flight)", kBackBufferCount);
+    T8_LOG_INFO("[Vulkan] Sync objects created (%u frames in flight, %u swapchain images)",
+                FramesInFlight(), kBackBufferCount);
   }
 
   void VulkanDriver::CreateSwapchainImageSemaphores(uint32_t imageCount) {
@@ -1080,6 +1169,8 @@ namespace t850 {
   void VulkanDriver::InitDriver() {
     T8Device = new VulkanDevice;
     T8DeviceContext = new VulkanDeviceContext;
+    m_framesInFlight = VulkanFramesInFlightEnv();
+    m_frameSlotWaited = false;
 
     CreateInstance();
 
@@ -1164,6 +1255,9 @@ namespace t850 {
         VmaAllocationInfo allocInfo = {};
         vmaCreateBuffer(m_allocator, &bufInfo, &allocCI,
                         &m_cbRingBuffers[i], &m_cbRingAllocations[i], &allocInfo);
+        char ringName[48];
+        std::snprintf(ringName, sizeof(ringName), "T850 CB ring slot %u", i);
+        vmaSetAllocationName(m_allocator, m_cbRingAllocations[i], ringName);
         m_cbRingMapped[i] = allocInfo.pMappedData;
       }
       T8_LOG_INFO("[Vulkan] CB ring buffers created (%u KB x %u)", kCBRingBufferSize / 1024, kBackBufferCount);
@@ -1255,6 +1349,7 @@ namespace t850 {
     // Reset frame state
     m_currentFrame = 0;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
     m_renderPassActive = false;
     m_swapchainNeedsRecreate = false;
 
@@ -1285,6 +1380,34 @@ namespace t850 {
 
   void VulkanDriver::DestroyDriver() {
     FlushGPUResources();
+    // GPU is idle now: release every pending asynchronous readback staging buffer before the VMA
+    // allocator (and device) is destroyed. Pending tickets are dropped with the driver.
+    if (m_allocator) {
+      for (auto& frameSlots : m_pendingReadbacks) {
+        for (PendingReadback& slot : frameSlots) {
+          if (slot.buffer) {
+            // Persistently mapped (VMA_ALLOCATION_CREATE_MAPPED_BIT): vmaDestroyBuffer unmaps
+            // the block; calling vmaUnmapMemory here asserts on a persistent map.
+            vmaDestroyBuffer(m_allocator, slot.buffer, slot.allocation);
+          }
+          slot = PendingReadback{};
+        }
+      }
+    }
+    // An active (unended) resource upload batch: the GPU is idle after FlushGPUResources, so
+    // release its command buffer and staging allocations too (EndResourceUploadBatch never ran).
+    if (m_uploadBatchCmd || !m_uploadBatchBuffers.empty() || m_uploadBatchDepth > 0) {
+      T8_LOG_ERROR("[Vulkan] DestroyDriver: releasing an active upload batch (depth=%d, staging=%zu)",
+                   m_uploadBatchDepth, m_uploadBatchBuffers.size());
+      if (m_uploadBatchCmd)
+        vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &m_uploadBatchCmd);
+      m_uploadBatchCmd = VK_NULL_HANDLE;
+      for (const DeferredBuffer& buffer : m_uploadBatchBuffers)
+        vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
+      m_uploadBatchBuffers.clear();
+      m_uploadBatchDepth = 0;
+      m_uploadBatchCommandCount = 0;
+    }
     for (PendingUploadBatch& batch : m_pendingUploadBatches) {
       if (batch.commandBuffer)
         vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &batch.commandBuffer);
@@ -1390,10 +1513,19 @@ namespace t850 {
 
     if (m_instance) { vkDestroyInstance(m_instance, nullptr); m_instance = VK_NULL_HANDLE; }
 
-    T8Device->release();
-    T8DeviceContext->release();
-    delete T8Device;   T8Device = nullptr;
-    delete T8DeviceContext; T8DeviceContext = nullptr;
+    // InitDriver() allocates these first, so either can still be null if
+    // a bad_alloc (or an early InitDriver failure) left DestroyDriver
+    // running in the catch -- guard both; normal drivers have both set.
+    if (T8Device) {
+      T8Device->release();
+      delete T8Device;
+      T8Device = nullptr;
+    }
+    if (T8DeviceContext) {
+      T8DeviceContext->release();
+      delete T8DeviceContext;
+      T8DeviceContext = nullptr;
+    }
 
     T8_LOG_INFO("[Vulkan] Driver destroyed");
   }
@@ -1432,13 +1564,44 @@ namespace t850 {
   }
 
   void VulkanDriver::RetireComputeResource(std::function<void()> release) {
-    const uint32_t slot = m_frameStarted ? m_currentFrame : (m_currentFrame + kBackBufferCount - 1) % kBackBufferCount;
+    const uint32_t slot = m_frameStarted ? m_currentFrame : (m_currentFrame + m_framesInFlight - 1) % m_framesInFlight;
     m_retiredCompute[slot].push_back(std::move(release));
   }
 
   void VulkanDriver::WaitForGPU() {
     if (m_device) {
       vkDeviceWaitIdle(m_device);
+      // WaitForFrameSlot (called before input) resets the current slot's fence. If the frame is
+      // then abandoned without a submit - a resize or background transition inside ProcessInput,
+      // FlushGPUResources between frames - that fence is left unsignaled although the GPU is
+      // idle, and the next WaitForFrameSlot would wait forever. Signal idle resets with an empty
+      // submit; mid-frame calls keep the fence for the frame's own pending submission.
+      if (!m_frameStarted && m_graphicsQueue) {
+        VkSubmitInfo emptySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+        bool submitted = false;
+        for (uint32_t i = 0; i < kBackBufferCount; ++i) {
+          VkFence fence = m_inFlightFences[i];
+          if (fence && vkGetFenceStatus(m_device, fence) == VK_NOT_READY) {
+            vkQueueSubmit(m_graphicsQueue, 1, &emptySubmit, fence);
+            submitted = true;
+          }
+        }
+        // Leave the GPU idle and the fences signaled again; the next WaitForFrameSlot then
+        // resets and reuses its slot normally.
+        if (submitted) {
+          vkQueueWaitIdle(m_graphicsQueue);
+          // The early WaitForFrameSlot already consumed this frame's slot wait, but the empty
+          // submit re-signaled the fence it reset. Clear the flag so BeginFrame's
+          // WaitForFrameSlot waits (immediately, the fence is signaled), resets the fence again
+          // and the frame submit uses an unsignaled fence. Mid-frame calls keep the flag and
+          // the fence for the frame's own pending submission.
+          // The extra m_frameSlotWaits increment from that second slot wait is harmless:
+          // RequestComputeReadback records the current count when the frame is open, so the
+          // next visit to the slot still advances it once for that request (same delivery
+          // frame as without the interruption).
+          m_frameSlotWaited = false;
+        }
+      }
       m_gpuCompletedSubmissionSerial = m_gpuSubmissionSerial;
     }
   }
@@ -1447,9 +1610,28 @@ namespace t850 {
   //  VulkanDriver — Frame lifecycle
   // ══════════════════════════════════════════════════════
 
+  void VulkanDriver::WaitForFrameSlot() {
+    if (m_frameStarted || m_frameSlotWaited || !m_device ||
+        !m_inFlightFences[m_currentFrame]) return;
+    const auto started = std::chrono::steady_clock::now();
+    WaitForFence(m_currentFrame);
+    // Strict readback delivery: only this slot's fence wait advances its generation.
+    ++m_frameSlotWaits[m_currentFrame];
+  #if T850_ENABLE_GPU_PROFILING
+    m_gpuCompletedSubmissionSerial = (std::max)(
+      m_gpuCompletedSubmissionSerial, m_frameGpuSubmissionSerial[m_currentFrame]);
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->Poll();
+  #endif
+    vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+    m_frameSlotWaited = true;
+    RecordFrameSlotWaitTelemetry(std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count());
+  }
+
   void VulkanDriver::BeginFrame(FrameTargetMode target) {
     if (m_frameStarted)
       return;
+    PublishPendingFrameSlotWaitTelemetry();
 
     const bool useSwapchain = target == FrameTargetMode::Swapchain && !IsOffscreenEnabled();
     m_frameUsesSwapchain = useSwapchain;
@@ -1471,14 +1653,7 @@ namespace t850 {
     {
       T8_PROFILE_CPU_SCOPE(t850::g_profiler, "VK_FenceWait");
       T8_TELEMETRY_SCOPE("gpu.gpu_wait");
-      WaitForFence(m_currentFrame);
-      ++m_frameSlotWaits[m_currentFrame];
-    #if T850_ENABLE_GPU_PROFILING
-      m_gpuCompletedSubmissionSerial = (std::max)(
-        m_gpuCompletedSubmissionSerial, m_frameGpuSubmissionSerial[m_currentFrame]);
-      if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->Poll();
-    #endif
-      vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+      WaitForFrameSlot();
     }
 
     for (auto iterator = m_retiredBuffers.begin(); iterator != m_retiredBuffers.end();) {
@@ -1509,7 +1684,11 @@ namespace t850 {
         // After recreation, fences are re-signaled by WaitForGPU inside ResizeSwapchain.
         // Reset the fence for the current frame before re-acquiring.
         WaitForFence(m_currentFrame);
+        // ResizeSwapchain reset m_currentFrame to 0; this wait reuses that slot, so advance its
+        // readback generation the same way WaitForFrameSlot does.
+        ++m_frameSlotWaits[m_currentFrame];
         vkResetFences(m_device, 1, &m_inFlightFences[m_currentFrame]);
+        m_frameSlotWaited = true;
         // Re-acquire after recreation
         res = vkAcquireNextImageKHR(m_device, m_swapChain, UINT64_MAX,
                                     m_imageAvailableSemaphores[m_currentFrame],
@@ -1535,12 +1714,12 @@ namespace t850 {
 
     for (auto iterator = m_pendingUploadBatches.begin();
          iterator != m_pendingUploadBatches.end();) {
-      if (vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
+      if (iterator->fence && vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
         ++iterator;
         continue;
       }
       vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &iterator->commandBuffer);
-      vkDestroyFence(m_device, iterator->fence, nullptr);
+      if (iterator->fence) vkDestroyFence(m_device, iterator->fence, nullptr);
       for (const DeferredBuffer& buffer : iterator->buffers)
         vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
       iterator = m_pendingUploadBatches.erase(iterator);
@@ -1634,7 +1813,7 @@ namespace t850 {
   void VulkanDriver::EndFrame() {}
 
   void VulkanDriver::RetireBuffer(Buffer* buffer) {
-    if (buffer) m_retiredBuffers.push_back(RetiredEngineBuffer{buffer, kBackBufferCount});
+    if (buffer) m_retiredBuffers.push_back(RetiredEngineBuffer{buffer, m_framesInFlight});
   }
 
   VkCommandBuffer VulkanDriver::GetTransientCommandBuffer() {
@@ -1673,12 +1852,12 @@ namespace t850 {
 
     for (auto iterator = m_pendingUploadBatches.begin();
          iterator != m_pendingUploadBatches.end();) {
-      if (vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
+      if (iterator->fence && vkGetFenceStatus(m_device, iterator->fence) != VK_SUCCESS) {
         ++iterator;
         continue;
       }
       vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &iterator->commandBuffer);
-      vkDestroyFence(m_device, iterator->fence, nullptr);
+      if (iterator->fence) vkDestroyFence(m_device, iterator->fence, nullptr);
       for (const DeferredBuffer& buffer : iterator->buffers)
         vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
       iterator = m_pendingUploadBatches.erase(iterator);
@@ -1689,18 +1868,30 @@ namespace t850 {
 
       VkFence fence = VK_NULL_HANDLE;
       VkFenceCreateInfo fenceInfo = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-      vkCreateFence(m_device, &fenceInfo, nullptr, &fence);
+      if (vkCreateFence(m_device, &fenceInfo, nullptr, &fence) != VK_SUCCESS)
+        fence = VK_NULL_HANDLE;
 
       VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
       submitInfo.commandBufferCount = 1;
       submitInfo.pCommandBuffers = &m_uploadBatchCmd;
-      vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
-      PendingUploadBatch pending;
-      pending.commandBuffer = m_uploadBatchCmd;
-      pending.fence = fence;
-      pending.buffers = std::move(m_uploadBatchBuffers);
-      m_pendingUploadBatches.push_back(std::move(pending));
-      T8_LOG_INFO("[Vulkan] Resource upload batch submitted: %u copy operation(s)", m_uploadBatchCommandCount);
+      if (fence) {
+        vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, fence);
+        PendingUploadBatch pending;
+        pending.commandBuffer = m_uploadBatchCmd;
+        pending.fence = fence;
+        pending.buffers = std::move(m_uploadBatchBuffers);
+        m_pendingUploadBatches.push_back(std::move(pending));
+        T8_LOG_INFO("[Vulkan] Resource upload batch submitted: %u copy operation(s)", m_uploadBatchCommandCount);
+      } else {
+        // No fence to wait on: submit, wait idle and release the batch now instead of
+        // queueing a pending entry with an invalid null fence.
+        T8_LOG_ERROR("[Vulkan] Upload batch fence creation failed; submitting and waiting idle");
+        vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+        vkQueueWaitIdle(m_graphicsQueue);
+        vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &m_uploadBatchCmd);
+        for (const DeferredBuffer& buffer : m_uploadBatchBuffers)
+          vmaDestroyBuffer(m_allocator, buffer.buffer, buffer.alloc);
+      }
       m_uploadBatchCmd = VK_NULL_HANDLE;
     }
     m_uploadBatchBuffers.clear();
@@ -1797,9 +1988,6 @@ namespace t850 {
     }
 
     VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
-  #if T850_ENABLE_GPU_PROFILING
-    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
-  #endif
     std::vector<VkClearAttachment> attachments;
     VkClearRect clearRect = {};
     clearRect.rect.offset = { 0, 0 };
@@ -2074,6 +2262,27 @@ namespace t850 {
     }
     VkCommandBuffer cmd = m_commandBuffers[m_currentFrame];
 
+    // A frame submission requires an unsignaled fence (VUID-vkQueueSubmit-fence-00063).
+    // WaitForFrameSlot resets it before the frame opens; an already-signaled fence means the
+    // wait/reset bookkeeping missed a path (for example an early wait whose fence WaitForGPU
+    // re-signaled), and waiting on it later would return while this frame is still running.
+    // Report it in every build and recover so the submission stays valid.
+    const auto ensureFrameFenceUnsignaled = [this](const char* path) {
+      const VkFence fence = m_inFlightFences[m_currentFrame];
+      if (!m_device || !fence) return;
+      const VkResult status = vkGetFenceStatus(m_device, fence);
+      // Only VK_SUCCESS means signaled. VK_NOT_READY is the normal case; errors such as
+      // VK_ERROR_DEVICE_LOST pass through to vkQueueSubmit, whose result path handles them,
+      // instead of reporting a signaled fence and aborting in Debug.
+      if (status != VK_SUCCESS) return;
+      T8_LOG_ERROR("[Vulkan] Frame fence already signaled before %s submit: slot=%u "
+                   "status=%d frameSlotWaited=%d; resetting fence",
+                   path, m_currentFrame, static_cast<int>(status),
+                   m_frameSlotWaited ? 1 : 0);
+      assert(false && "Vulkan frame fence already signaled before submit");
+      vkResetFences(m_device, 1, &fence);
+    };
+
     if (mode == FrameCompletionMode::Present && !IsOffscreenEnabled()) EnsureFrameSwapchainImage();
     // Presenting an image this frame never acquired (or a swap chain the surface already
     // rejected) leaves the window black on drivers that answer OUT_OF_DATE forever.
@@ -2087,6 +2296,9 @@ namespace t850 {
         m_activeRenderPass = VK_NULL_HANDLE;
       }
 
+    #if T850_ENABLE_GPU_PROFILING
+      if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+    #endif
       VkResult endRes = vkEndCommandBuffer(cmd);
       if (endRes != VK_SUCCESS) {
         T8_LOG_ERROR("[Vulkan] vkEndCommandBuffer failed res=%d", endRes);
@@ -2102,6 +2314,7 @@ namespace t850 {
       submitInfo.commandBufferCount = 1;
       submitInfo.pCommandBuffers = &cmd;
 
+      ensureFrameFenceUnsignaled("offscreen");
       VkResult submitRes;
       {
         T8_TELEMETRY_SCOPE("gpu.submit");
@@ -2123,12 +2336,13 @@ namespace t850 {
             }
 
       m_frameStarted = false;
+      m_frameSlotWaited = false;
       if (IsOffscreenEnabled()) {
         CompleteOffscreenFrame();
       } else {
         CurrentRT = -1;
       }
-      m_currentFrame = (m_currentFrame + 1) % kBackBufferCount;
+      m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
       return;
     }
 
@@ -2164,6 +2378,9 @@ namespace t850 {
                           VK_IMAGE_ASPECT_COLOR_BIT);
 
     // End command buffer
+  #if T850_ENABLE_GPU_PROFILING
+    if (g_gpuTimestampProfiler) g_gpuTimestampProfiler->EndFrame();
+  #endif
     VkResult endRes = vkEndCommandBuffer(cmd);
     if (endRes != VK_SUCCESS) {
       T8_LOG_ERROR("[Vulkan] vkEndCommandBuffer failed res=%d", endRes);
@@ -2190,6 +2407,7 @@ namespace t850 {
     submitInfo.signalSemaphoreCount = 1;
     submitInfo.pSignalSemaphores = signalSemaphores;
 
+    ensureFrameFenceUnsignaled("present");
     VkResult submitRes;
     {
       T8_TELEMETRY_SCOPE("gpu.submit");
@@ -2243,8 +2461,9 @@ namespace t850 {
                    m_swapChainExtent.width, m_swapChainExtent.height);
     }
 
-    m_currentFrame = (m_currentFrame + 1) % kBackBufferCount;
+    m_currentFrame = (m_currentFrame + 1) % m_framesInFlight;
     m_frameStarted = false;
+    m_frameSlotWaited = false;
   }
 
   void VulkanDriver::SetBlendState(BlendStates state) {
@@ -2363,72 +2582,89 @@ namespace t850 {
     VmaAllocationCreateInfo allocCI = {};
     allocCI.usage = VMA_MEMORY_USAGE_AUTO;
     allocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-    VkBuffer stagingBuf;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &bufInfo, &allocCI, &stagingBuf, &stagingAlloc, &stagingAllocInfo);
+    {
+      VkBuffer stagingBuf = VK_NULL_HANDLE;
+      VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+      VmaAllocationInfo stagingAllocInfo = {};
+      if (vmaCreateBuffer(m_allocator, &bufInfo, &allocCI, &stagingBuf, &stagingAlloc,
+                          &stagingAllocInfo) != VK_SUCCESS || !stagingAllocInfo.pMappedData) {
+        T8_LOG_ERROR("[Vulkan] SaveScreenshot staging allocation failed (%llu bytes)",
+                     static_cast<unsigned long long>(bufSize));
+        if (stagingBuf) vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTColorFloat staging");
 
-    // Record copy command
-    VkCommandBuffer copyCmd;
-    VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-    cmdAlloc.commandPool = m_transientCommandPool;
-    cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cmdAlloc.commandBufferCount = 1;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
+      // Record copy command
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
+      VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+      cmdAlloc.commandPool = m_transientCommandPool;
+      cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+      cmdAlloc.commandBufferCount = 1;
+      VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+      beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginInfo) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] SaveScreenshot copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
 
+      // Transition swapchain image to TRANSFER_SRC (image is in COLOR_ATTACHMENT after render pass)
+      TransitionImageLayout(copyCmd, srcImage,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+      VkBufferImageCopy region = {};
+      region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      region.imageSubresource.layerCount = 1;
+      region.imageExtent = { w, h, 1 };
+      vkCmdCopyImageToBuffer(copyCmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             stagingBuf, 1, &region);
+
+      // Transition back to COLOR_ATTACHMENT (we restart the render pass next)
+      TransitionImageLayout(copyCmd, srcImage,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_ASPECT_COLOR_BIT);
+
+      vkEndCommandBuffer(copyCmd);
+      VkSubmitInfo copySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+      copySubmit.commandBufferCount = 1;
+      copySubmit.pCommandBuffers = &copyCmd;
+      vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
+      vkQueueWaitIdle(m_graphicsQueue);
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bufSize);
+
+      // Read pixels and write PPM
+      const uint8_t* pixels = (const uint8_t*)stagingAllocInfo.pMappedData;
+      std::vector<uint8_t> rgb(w * h * 3);
+      for (uint32_t i = 0; i < w * h; i++) {
+        rgb[i * 3 + 0] = pixels[i * 4 + 0]; // R (or B if BGRA)
+        rgb[i * 3 + 1] = pixels[i * 4 + 1]; // G
+        rgb[i * 3 + 2] = pixels[i * 4 + 2]; // B (or R if BGRA)
+      }
+
+      // Check if format is BGRA and swap
+      if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapChainFormat == VK_FORMAT_B8G8R8A8_SRGB) {
+        for (uint32_t i = 0; i < w * h; i++) {
+          std::swap(rgb[i * 3 + 0], rgb[i * 3 + 2]);
+        }
+      }
+
+      std::ofstream out(path + ".ppm", std::ios::binary);
+      out << "P6\n" << w << " " << h << "\n255\n";
+      out.write((const char*)rgb.data(), rgb.size());
+      T8_LOG_INFO("[Vulkan] Saved %s.ppm (%ux%u)", path.c_str(), w, h);
+
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+      vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+    }
+
+reopen:
+    // Reopen command buffer for continued rendering
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(copyCmd, &beginInfo);
-
-    // Transition swapchain image to TRANSFER_SRC (image is in COLOR_ATTACHMENT after render pass)
-    TransitionImageLayout(copyCmd, srcImage,
-      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-      VK_IMAGE_ASPECT_COLOR_BIT);
-
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { w, h, 1 };
-    vkCmdCopyImageToBuffer(copyCmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                           stagingBuf, 1, &region);
-
-    // Transition back to COLOR_ATTACHMENT (we restart the render pass next)
-    TransitionImageLayout(copyCmd, srcImage,
-      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-      VK_IMAGE_ASPECT_COLOR_BIT);
-
-    vkEndCommandBuffer(copyCmd);
-    VkSubmitInfo copySubmit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    copySubmit.commandBufferCount = 1;
-    copySubmit.pCommandBuffers = &copyCmd;
-    vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
-    vkQueueWaitIdle(m_graphicsQueue);
-
-    // Read pixels and write PPM
-    const uint8_t* pixels = (const uint8_t*)stagingAllocInfo.pMappedData;
-    std::vector<uint8_t> rgb(w * h * 3);
-    for (uint32_t i = 0; i < w * h; i++) {
-      rgb[i * 3 + 0] = pixels[i * 4 + 0]; // R (or B if BGRA)
-      rgb[i * 3 + 1] = pixels[i * 4 + 1]; // G
-      rgb[i * 3 + 2] = pixels[i * 4 + 2]; // B (or R if BGRA)
-    }
-
-    // Check if format is BGRA and swap
-    if (m_swapChainFormat == VK_FORMAT_B8G8R8A8_UNORM || m_swapChainFormat == VK_FORMAT_B8G8R8A8_SRGB) {
-      for (uint32_t i = 0; i < w * h; i++) {
-        std::swap(rgb[i * 3 + 0], rgb[i * 3 + 2]);
-      }
-    }
-
-    std::ofstream out(path + ".ppm", std::ios::binary);
-    out << "P6\n" << w << " " << h << "\n255\n";
-    out.write((const char*)rgb.data(), rgb.size());
-    T8_LOG_INFO("[Vulkan] Saved %s.ppm (%ux%u)", path.c_str(), w, h);
-
-    vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
-    vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
-
-    // Reopen command buffer for continued rendering
     vkResetCommandBuffer(m_commandBuffers[m_currentFrame], 0);
     vkBeginCommandBuffer(m_commandBuffers[m_currentFrame], &beginInfo);
 
@@ -2506,21 +2742,33 @@ namespace t850 {
       VmaAllocationCreateInfo allocCI = {};
       allocCI.usage = VMA_MEMORY_USAGE_AUTO;
       allocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
-      VkBuffer stagingBuf;
-      VmaAllocation stagingAlloc;
-      VmaAllocationInfo stagingInfo;
-      vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc, &stagingInfo);
+      VkBuffer stagingBuf = VK_NULL_HANDLE;
+      VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+      VmaAllocationInfo stagingInfo = {};
+      if (vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc,
+                          &stagingInfo) != VK_SUCCESS || !stagingInfo.pMappedData) {
+        T8_LOG_ERROR("[Vulkan] SaveRTToFile staging allocation failed (%llu bytes)",
+                     static_cast<unsigned long long>(bufSize));
+        if (stagingBuf) vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 SaveRTToFile staging");
 
       // Record copy
-      VkCommandBuffer copyCmd;
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
       VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
       cmdAlloc.commandPool = m_transientCommandPool;
       cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
       cmdAlloc.commandBufferCount = 1;
-      vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
       VkCommandBufferBeginInfo beginCI = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
       beginCI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-      vkBeginCommandBuffer(copyCmd, &beginCI);
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginCI) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] SaveRTToFile copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen;
+      }
 
       TransitionImageLayout(copyCmd, srcImage, srcLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect);
 
@@ -2538,6 +2786,7 @@ namespace t850 {
       copySubmit.pCommandBuffers = &copyCmd;
       vkQueueSubmit(m_graphicsQueue, 1, &copySubmit, VK_NULL_HANDLE);
       vkQueueWaitIdle(m_graphicsQueue);
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bufSize);
 
       // Convert to RGB PPM
       const uint8_t* pixels = (const uint8_t*)stagingInfo.pMappedData;
@@ -2683,16 +2932,22 @@ reopen:
       VmaAllocationInfo stagingInfo = {};
       if (vmaCreateBuffer(m_allocator, &bufCI, &allocCI, &stagingBuf, &stagingAlloc, &stagingInfo) != VK_SUCCESS)
         goto reopen_read_float;
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 ReadRTColorFloat staging");
 
-      VkCommandBuffer copyCmd;
+      VkCommandBuffer copyCmd = VK_NULL_HANDLE;
       VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
       cmdAlloc.commandPool = m_transientCommandPool;
       cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
       cmdAlloc.commandBufferCount = 1;
-      vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd);
       VkCommandBufferBeginInfo beginCI = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
       beginCI.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-      vkBeginCommandBuffer(copyCmd, &beginCI);
+      if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &copyCmd) != VK_SUCCESS || !copyCmd ||
+          vkBeginCommandBuffer(copyCmd, &beginCI) != VK_SUCCESS) {
+        T8_LOG_ERROR("[Vulkan] ReadRTColorFloat copy command buffer setup failed");
+        if (copyCmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &copyCmd);
+        vmaDestroyBuffer(m_allocator, stagingBuf, stagingAlloc);
+        goto reopen_read_float;
+      }
 
       TransitionImageLayout(copyCmd, srcImage, srcLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
       VkBufferImageCopy region = {};
@@ -2714,6 +2969,7 @@ reopen:
         T8_TELEMETRY_SCOPE("gpu.vulkan.read_rt_wait_idle");
         vkQueueWaitIdle(m_graphicsQueue);
       }
+      vmaInvalidateAllocation(m_allocator, stagingAlloc, 0, bpp);
 
       auto h2f = [](uint16_t h) -> float {
         uint32_t sign = (h >> 15) & 1;
@@ -2790,10 +3046,17 @@ reopen:
     stagingAllocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
-    VkBuffer stagingBuffer;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingAllocInfo = {};
+    if (vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc,
+                        &stagingAllocInfo) != VK_SUCCESS || !stagingAllocInfo.pMappedData) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData staging allocation failed (%llu bytes)",
+                   static_cast<unsigned long long>(dataSize));
+      if (stagingBuffer) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
+    vmaSetAllocationName(m_allocator, stagingAlloc, "T850 UploadBufferData staging");
     memcpy(stagingAllocInfo.pMappedData, data, static_cast<size_t>(dataSize));
     RuntimeTelemetry::RecordActiveStaging(dataSize, 1);
     vmaFlushAllocation(m_allocator, stagingAlloc, 0, dataSize);
@@ -2818,6 +3081,11 @@ reopen:
 
     if (IsResourceUploadBatchActive()) {
       VkCommandBuffer cmd = GetResourceUploadCommandBuffer();
+      if (!cmd) {
+        T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot allocate the resource upload batch command buffer");
+        vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+        return;
+      }
       recordCopy(cmd);
       KeepResourceUploadBuffer(stagingBuffer, stagingAlloc);
       ++m_uploadBatchCommandCount;
@@ -2830,12 +3098,22 @@ reopen:
     cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdAlloc.commandBufferCount = 1;
 
-    VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd);
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd) != VK_SUCCESS ||
+        !cmd) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot allocate a upload command buffer");
+      vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
 
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    if (vkBeginCommandBuffer(cmd, &beginInfo) != VK_SUCCESS) {
+      T8_LOG_ERROR("[Vulkan] UploadBufferData: cannot begin the upload command buffer");
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+      vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      return;
+    }
 
     recordCopy(cmd);
 
@@ -3150,6 +3428,7 @@ reopen:
     allocCI.usage = VMA_MEMORY_USAGE_AUTO;
 
     vmaCreateImage(m_allocator, &imgCI, &allocCI, &m_dummyImage, &m_dummyAllocation, nullptr);
+    if (m_dummyAllocation) vmaSetAllocationName(m_allocator, m_dummyAllocation, "T850 dummy texture");
 
     // Upload pixel via staging buffer
     VkBufferCreateInfo stagingInfo = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -3161,51 +3440,68 @@ reopen:
     stagingAllocCI.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                            VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
-    VkBuffer stagingBuffer;
-    VmaAllocation stagingAlloc;
-    VmaAllocationInfo stagingAllocInfo;
-    vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer, &stagingAlloc, &stagingAllocInfo);
-    memcpy(stagingAllocInfo.pMappedData, pixel, 4);
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stagingAllocInfo = {};
+    bool stagingReady = vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocCI, &stagingBuffer,
+                                        &stagingAlloc, &stagingAllocInfo) == VK_SUCCESS &&
+                        stagingAllocInfo.pMappedData;
+    if (stagingReady) {
+      vmaSetAllocationName(m_allocator, stagingAlloc, "T850 dummy texture staging");
+      memcpy(stagingAllocInfo.pMappedData, pixel, 4);
+    } else {
+      T8_LOG_ERROR("[Vulkan] CreateDummyTexture staging allocation failed");
+      if (stagingBuffer) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+    }
 
     VkCommandBufferAllocateInfo cmdAlloc = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
     cmdAlloc.commandPool = m_transientCommandPool;
     cmdAlloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cmdAlloc.commandBufferCount = 1;
 
-    VkCommandBuffer cmd;
-    vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd);
-
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkCommandBufferBeginInfo beginInfo = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &beginInfo);
+    if (vkAllocateCommandBuffers(m_device, &cmdAlloc, &cmd) == VK_SUCCESS && cmd &&
+        vkBeginCommandBuffer(cmd, &beginInfo) == VK_SUCCESS) {
+      TransitionImageLayout(cmd, m_dummyImage,
+                            VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
 
-    TransitionImageLayout(cmd, m_dummyImage,
-                          VK_IMAGE_LAYOUT_UNDEFINED,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          VK_IMAGE_ASPECT_COLOR_BIT);
+      if (stagingReady) {
+        VkBufferImageCopy region = {};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = { 1, 1, 1 };
+        vkCmdCopyBufferToImage(cmd, stagingBuffer, m_dummyImage,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      } else {
+        VkClearColorValue white = {{ 1.0f, 1.0f, 1.0f, 1.0f }};
+        VkImageSubresourceRange whiteRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(cmd, m_dummyImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             &white, 1, &whiteRange);
+      }
 
-    VkBufferImageCopy region = {};
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = { 1, 1, 1 };
-    vkCmdCopyBufferToImage(cmd, stagingBuffer, m_dummyImage,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      TransitionImageLayout(cmd, m_dummyImage,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_IMAGE_ASPECT_COLOR_BIT);
 
-    TransitionImageLayout(cmd, m_dummyImage,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                          VK_IMAGE_ASPECT_COLOR_BIT);
+      vkEndCommandBuffer(cmd);
 
-    vkEndCommandBuffer(cmd);
+      VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+      submitInfo.commandBufferCount = 1;
+      submitInfo.pCommandBuffers = &cmd;
+      vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+      vkQueueWaitIdle(m_graphicsQueue);
 
-    VkSubmitInfo submitInfo = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
-    submitInfo.commandBufferCount = 1;
-    submitInfo.pCommandBuffers = &cmd;
-    vkQueueSubmit(m_graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
-    vkQueueWaitIdle(m_graphicsQueue);
-
-    vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
-    vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
+      vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+    } else {
+      T8_LOG_ERROR("[Vulkan] CreateDummyTexture upload command buffer setup failed");
+      if (cmd) vkFreeCommandBuffers(m_device, m_transientCommandPool, 1, &cmd);
+    }
+    if (stagingReady) vmaDestroyBuffer(m_allocator, stagingBuffer, stagingAlloc);
 
     // Image view
     VkImageViewCreateInfo ivCI = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -3233,6 +3529,7 @@ reopen:
     VkImage dummyCubeImage = VK_NULL_HANDLE;
     VmaAllocation dummyCubeAlloc = VK_NULL_HANDLE;
     vmaCreateImage(m_allocator, &cubeCI, &allocCI, &dummyCubeImage, &dummyCubeAlloc, nullptr);
+    if (dummyCubeAlloc) vmaSetAllocationName(m_allocator, dummyCubeAlloc, "T850 dummy cubemap");
 
     // Transition cube to SHADER_READ_ONLY (clear first to avoid UNDEFINED→read-only warning)
     {
